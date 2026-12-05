@@ -113,7 +113,8 @@ border-radius: $radius-lg;
 ## Layout Conventions
 
 - **Sidebar:** `$sidebar-width` (16rem) fixed left
-- **Topbar:** `$topbar-height` (3.5rem) fixed top
+- **Topbar:** `$topbar-height` (3.5rem) fixed top, full width. It holds the project switcher on the left and the Workbench / Factory switch in the middle (`specs/16.0.0-workbench-and-factory.md`, 16.9.1, 16.12.6)
+- **Workbench:** no sidebar; three columns that stack below `$bp-lg`
 - **Content:** Scrollable main area, padded with `$space-6` to `$space-8`
 - Responsive breakpoints: `$bp-sm` (640), `$bp-md` (768), `$bp-lg` (1024), `$bp-xl` (1280)
 - Use mixins `@include sm`, `@include md`, etc. for media queries

@@ -9,11 +9,12 @@ use axum::response::{IntoResponse, Response};
 use fb_crypto::SecretBox;
 use fb_engine::Approvals;
 use fb_plugins::Registry;
+use fb_storage::GitHubAppStore;
 
 use crate::dashboard::Dashboard;
 use crate::http::ApiError;
 use crate::hub::Hub;
-use crate::ports::{BrainApi, Store, TaskDispatcher, TaskTokenResolver};
+use crate::ports::{BrainApi, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work};
 use crate::setup_guard::SetupGuard;
 
 /// Caller id when no bearer token is sent.
@@ -29,6 +30,9 @@ pub const AUDIENCE_PREFIX: &str = "tok:";
 pub struct Deps {
     /// All the REST stores.
     pub store: Arc<dyn Store>,
+    pub work: Arc<dyn Work>,
+    pub github_apps: Arc<dyn GitHubAppStore>,
+    pub github: Arc<dyn GitHub>,
     /// Providers and tools.
     pub registry: Arc<Registry>,
     /// Brain feature; `None` answers 503 on the brain routes.

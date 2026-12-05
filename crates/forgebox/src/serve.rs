@@ -282,6 +282,11 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
             Box::new(bus.subscribe()),
             Deps {
                 store: base.store.clone(),
+                work: base.store.clone(),
+                github_apps: base.store.clone(),
+                github: Arc::new(
+                    fb_github::Client::new(fb_github::API).context("build the GitHub client")?,
+                ),
                 registry: base.registry.clone(),
                 brain: Some(brain_api),
                 secret_box: Some(secret_box),

@@ -23,9 +23,10 @@
 		title?: string;
 		collapsed?: boolean;
 		footerLink?: NavItem;
+		brand?: boolean;
 	}
 
-	let { groups, title = 'ForgeBox', collapsed = $bindable(false), footerLink }: Props = $props();
+	let { groups, title = 'ForgeBox', collapsed = $bindable(false), footerLink, brand = true }: Props = $props();
 
 	function isActive(href: string, exact = false): boolean {
 		if (exact) return page.url.pathname === href;
@@ -54,7 +55,8 @@
 </script>
 
 <aside class="sb" class:sb--c={collapsed}>
-	<div class="sb__head">
+	<div class="sb__head" class:sb__head--bare={!brand}>
+		{#if brand}
 		<a href="/dashboard" class="sb__brand">
 			<div class="sb__logo">
 				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -65,6 +67,7 @@
 				<span class="sb__brand-name">{title}</span>
 			{/if}
 		</a>
+		{/if}
 		<button class="sb__toggle" onclick={() => { collapsed = !collapsed; }} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 				{#if collapsed}
@@ -219,6 +222,8 @@
 			flex-shrink: 0;
 			border-bottom: 1px solid $sb-border;
 			gap: $space-1;
+
+			&--bare { justify-content: flex-end; }
 
 			.sb--c & {
 				flex-direction: column;

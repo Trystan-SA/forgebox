@@ -1,8 +1,12 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
+	import ProjectForm from '$lib/components/work/ProjectForm.svelte';
 	import Sidebar from '$lib/components/Sidebar.svelte';
+	import TopBar from '$lib/components/TopBar.svelte';
 	import Toasts from '$lib/components/Toasts.svelte';
+	import { projectStore, loadProjects } from '$lib/stores/projects.svelte';
 	import { providersStore, loadProviders } from '$lib/stores/providers.svelte';
 	import type { Snippet } from 'svelte';
 
@@ -12,22 +16,28 @@
 
 	let { children }: Props = $props();
 
-	const isFullscreen = $derived(
+	const isWorkbench = $derived(page.url.pathname.startsWith('/workbench'));
+	const isEditor = $derived(
 		/^\/automations\/[^/]+$/.test(page.url.pathname) ||
 		/^\/apps\/new$/.test(page.url.pathname) ||
 		/^\/apps\/[^/]+$/.test(page.url.pathname)
 	);
+	const isFullscreen = $derived(isWorkbench || isEditor);
 	const isFlush = $derived(
 		/^\/agents\/[^/]+\/brain$/.test(page.url.pathname)
 	);
 	let sidebarCollapsed = $state(false);
+	let projectsError = $state<string | null>(null);
 	const hasProviders = $derived(!providersStore.loaded || providersStore.providers.length > 0);
 
 	$effect(() => {
-		if (isFullscreen) sidebarCollapsed = true;
+		if (isEditor) sidebarCollapsed = true;
 	});
 
 	onMount(() => {
+		loadProjects().catch((err) => {
+			projectsError = err instanceof Error ? err.message : 'Projects not loaded';
+		});
 		loadProviders().catch(() => {
 			// Treat fetch failure as "providers configured" so we don't show a
 			// misleading warning indicator on transient API errors.
@@ -38,6 +48,7 @@
 		{
 			label: 'Overview',
 			items: [
+				{ name: 'Factory', href: '/factory', icon: 'M3 21V10l6 4v-4l6 4V5h6v16H3z M8 17h2 M14 17h2' },
 				{ name: 'Dashboard', href: '/dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0h4' }
 			]
 		},
@@ -68,12 +79,34 @@
 </script>
 
 <div class="layout">
-	<Sidebar groups={navGroups} footerLink={settingsLink} bind:collapsed={sidebarCollapsed} />
-	<div class="layout__main">
-		<main class="layout__content" class:layout__content--fullscreen={isFullscreen} class:layout__content--flush={isFlush}>
-			{@render children()}
+	{#if projectsError}
+		<main class="layout__gate">
+			<p class="layout__error">{projectsError}</p>
 		</main>
-	</div>
+	{:else if !projectStore.loaded}
+		<main class="layout__gate"></main>
+	{:else if !projectStore.selectedId}
+		<main class="layout__gate">
+			<div class="layout__first">
+				<p>No project yet.</p>
+				<ProjectForm onadded={() => page.url.pathname === '/projects/new' && goto('/factory')} />
+			</div>
+		</main>
+	{:else}
+		<TopBar />
+		<div class="layout__body">
+			{#if !isWorkbench}
+				<Sidebar groups={navGroups} footerLink={settingsLink} brand={false} bind:collapsed={sidebarCollapsed} />
+			{/if}
+			<div class="layout__main">
+				<main class="layout__content" class:layout__content--fullscreen={isFullscreen} class:layout__content--flush={isFlush}>
+					{#key projectStore.selectedId}
+						{@render children()}
+					{/key}
+				</main>
+			</div>
+		</div>
+	{/if}
 </div>
 
 <Toasts />
@@ -81,11 +114,43 @@
 <style lang="scss">
 	.layout {
 		display: flex;
+		flex-direction: column;
 		height: 100vh;
 		overflow: hidden;
 
+		&__gate {
+			flex: 1;
+			@include flex-center;
+			padding: $space-6;
+			background: $neutral-50;
+		}
+
+		&__first {
+			@include card;
+			display: flex;
+			flex-direction: column;
+			gap: $space-4;
+			width: 100%;
+			max-width: 28rem;
+			padding: $space-8;
+			font-size: $text-sm;
+			color: $neutral-500;
+		}
+
+		&__error {
+			font-size: $text-sm;
+			color: $error-600;
+		}
+
+		&__body {
+			flex: 1;
+			display: flex;
+			min-height: 0;
+		}
+
 		&__main {
 			flex: 1;
+			min-width: 0;
 			display: flex;
 			flex-direction: column;
 			overflow: hidden;

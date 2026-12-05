@@ -1,5 +1,6 @@
 //! In-memory stand-ins for the stores, and a harness that drives the router.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -7,12 +8,18 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
+use chrono::Utc;
 use fb_events::Event;
+use fb_github::{Conversion, Repository, Secret};
 use fb_sdk::{
     AgentFilter, AgentRecord, AgentStore, AppFilter, AppRecord, AppStore, AutomationFilter,
     AutomationRecord, AutomationStore, Error, Message, ProviderRecord, ProviderStore, Result,
     SessionFilter, SessionRecord, SessionStore, TaskFilter, TaskRecord, TaskStore, UserRecord,
     UserStore,
+};
+use fb_storage::{
+    Addition, Direction, Edit, Factory, FactoryStore, GitHubApp, GitHubAppStore, Handoff, Move,
+    Place, Project, ProjectStore, Removal, Unit, UnitFilter, UnitState, UnitStore,
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -21,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use crate::dashboard::Dashboard;
-use crate::ports::{BrainApi, TaskDispatcher, TaskTokenResolver};
+use crate::ports::{BrainApi, GitHub, TaskDispatcher, TaskTokenResolver};
 use crate::server::Server;
 use crate::state::Deps;
 
@@ -328,6 +335,393 @@ impl AgentStore for MemStore {
     }
 }
 
+#[derive(Default)]
+pub struct MemWork {
+    state: Mutex<WorkState>,
+    pub fail: AtomicBool,
+}
+
+#[derive(Default)]
+pub struct WorkState {
+    pub projects: Vec<Project>,
+    pub units: Vec<Unit>,
+    pub handoffs: Vec<Handoff>,
+    pub factories: Vec<Factory>,
+}
+
+impl MemWork {
+    pub fn lock(&self) -> MutexGuard<'_, WorkState> {
+        self.state.lock().unwrap()
+    }
+
+    fn check(&self) -> fb_storage::Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            Err(fb_storage::Error::Data {
+                context: "fake work store",
+                message: "database is down".to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn change(
+        &self,
+        id: &str,
+        allowed: impl FnOnce(&Unit, &WorkState) -> bool,
+        apply: impl FnOnce(&mut Unit) -> Option<Handoff>,
+    ) -> fb_storage::Result<Move> {
+        self.check()?;
+        let mut st = self.lock();
+        let Some(index) = st.units.iter().position(|u| u.id == id) else {
+            return Ok(Move::Missing);
+        };
+        if !allowed(&st.units[index], &st) {
+            return Ok(Move::Refused(st.units[index].clone()));
+        }
+        let handoff = apply(&mut st.units[index]);
+        st.units[index].updated_at = Utc::now();
+        let unit = st.units[index].clone();
+        st.handoffs.extend(handoff);
+        Ok(Move::Moved(unit))
+    }
+}
+
+fn handoff(unit: &Unit, direction: Direction, user_id: &str) -> Handoff {
+    Handoff {
+        id: uuid::Uuid::new_v4().to_string(),
+        unit_id: unit.id.clone(),
+        direction,
+        user_id: user_id.to_owned(),
+        at: Utc::now(),
+        factory_id: unit.factory_id.clone(),
+        line_id: unit.line_id.clone(),
+        node_id: unit.node_id.clone(),
+        state: unit.state,
+        reason: unit.reason.clone(),
+    }
+}
+
+#[async_trait]
+impl UnitStore for MemWork {
+    async fn create_unit(&self, unit: &Unit) -> fb_storage::Result<()> {
+        self.check()?;
+        self.lock().units.push(unit.clone());
+        Ok(())
+    }
+
+    async fn get_unit(&self, id: &str) -> fb_storage::Result<Option<Unit>> {
+        self.check()?;
+        Ok(self.lock().units.iter().find(|u| u.id == id).cloned())
+    }
+
+    async fn list_units(&self, filter: &UnitFilter) -> fb_storage::Result<Vec<Unit>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .units
+            .iter()
+            .filter(|u| filter.keeps(u))
+            .cloned()
+            .collect())
+    }
+
+    async fn edit_unit(&self, id: &str, holder: &str, edit: &Edit) -> fb_storage::Result<Move> {
+        self.change(
+            id,
+            |unit, _| unit.on_workbench_of(holder),
+            |unit| {
+                if let Some(title) = &edit.title {
+                    unit.title.clone_from(title);
+                }
+                if let Some(request) = &edit.request {
+                    unit.request.clone_from(request);
+                }
+                if let Some(branch) = &edit.branch {
+                    unit.branch.clone_from(branch);
+                }
+                None
+            },
+        )
+    }
+
+    async fn take_unit(&self, id: &str, user_id: &str) -> fb_storage::Result<Move> {
+        self.change(
+            id,
+            |unit, _| {
+                unit.place == Place::Factory && unit.state.is_some_and(UnitState::can_be_taken)
+            },
+            |unit| {
+                let left = handoff(unit, Direction::Take, user_id);
+                unit.place = Place::Workbench;
+                unit.holder = user_id.to_owned();
+                unit.factory_id.clear();
+                unit.line_id.clear();
+                unit.node_id.clear();
+                unit.state = None;
+                Some(left)
+            },
+        )
+    }
+
+    async fn send_unit(
+        &self,
+        id: &str,
+        user_id: &str,
+        factory_id: &str,
+        line_id: &str,
+    ) -> fb_storage::Result<Move> {
+        self.change(
+            id,
+            |unit, st| {
+                unit.on_workbench_of(user_id)
+                    && st.factories.iter().any(|f| {
+                        f.id == factory_id && f.project_id == unit.project_id && f.has_line(line_id)
+                    })
+            },
+            |unit| {
+                unit.place = Place::Factory;
+                unit.holder.clear();
+                unit.factory_id = factory_id.to_owned();
+                unit.line_id = line_id.to_owned();
+                unit.node_id.clear();
+                unit.state = Some(UnitState::InProgress);
+                unit.reason.clear();
+                Some(handoff(unit, Direction::Send, user_id))
+            },
+        )
+    }
+
+    async fn reject_unit(&self, id: &str, reason: &str) -> fb_storage::Result<Move> {
+        self.change(
+            id,
+            |unit, _| {
+                unit.place == Place::Factory && unit.state.is_some_and(UnitState::can_be_rejected)
+            },
+            |unit| {
+                unit.state = Some(UnitState::Rejected);
+                unit.reason = reason.to_owned();
+                None
+            },
+        )
+    }
+
+    async fn list_handoffs(&self, unit_id: &str) -> fb_storage::Result<Vec<Handoff>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .handoffs
+            .iter()
+            .filter(|h| h.unit_id == unit_id)
+            .cloned()
+            .collect())
+    }
+}
+
+#[async_trait]
+impl ProjectStore for MemWork {
+    async fn create_project(&self, project: &Project) -> fb_storage::Result<Addition> {
+        self.check()?;
+        let mut st = self.lock();
+        if st
+            .projects
+            .iter()
+            .any(|p| p.repository == project.repository)
+        {
+            return Ok(Addition::Duplicate);
+        }
+        st.projects.push(project.clone());
+        Ok(Addition::Added)
+    }
+
+    async fn get_project(&self, id: &str) -> fb_storage::Result<Option<Project>> {
+        self.check()?;
+        Ok(self.lock().projects.iter().find(|p| p.id == id).cloned())
+    }
+
+    async fn list_projects(&self) -> fb_storage::Result<Vec<Project>> {
+        self.check()?;
+        Ok(self.lock().projects.clone())
+    }
+
+    async fn delete_project(&self, id: &str) -> fb_storage::Result<Removal> {
+        self.check()?;
+        let mut st = self.lock();
+        if !st.projects.iter().any(|p| p.id == id) {
+            return Ok(Removal::Missing);
+        }
+        if st.units.iter().any(|u| u.project_id == id)
+            || st.factories.iter().any(|f| f.project_id == id)
+        {
+            return Ok(Removal::InUse);
+        }
+        st.projects.retain(|p| p.id != id);
+        Ok(Removal::Removed)
+    }
+}
+
+#[async_trait]
+impl FactoryStore for MemWork {
+    async fn create_factory(&self, factory: &Factory) -> fb_storage::Result<()> {
+        self.check()?;
+        self.lock().factories.push(factory.clone());
+        Ok(())
+    }
+
+    async fn get_factory(&self, id: &str) -> fb_storage::Result<Option<Factory>> {
+        self.check()?;
+        Ok(self.lock().factories.iter().find(|f| f.id == id).cloned())
+    }
+
+    async fn list_factories<'a>(
+        &self,
+        project_id: Option<&'a str>,
+    ) -> fb_storage::Result<Vec<Factory>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .factories
+            .iter()
+            .filter(|f| project_id.is_none_or(|id| f.project_id == id))
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_factory(&self, id: &str) -> fb_storage::Result<Removal> {
+        self.check()?;
+        let mut st = self.lock();
+        if !st.factories.iter().any(|f| f.id == id) {
+            return Ok(Removal::Missing);
+        }
+        if st
+            .units
+            .iter()
+            .any(|u| u.place == Place::Factory && u.factory_id == id)
+        {
+            return Ok(Removal::InUse);
+        }
+        st.factories.retain(|f| f.id != id);
+        Ok(Removal::Removed)
+    }
+}
+
+#[derive(Default)]
+pub struct MemGitHubApps {
+    state: Mutex<Vec<GitHubApp>>,
+    pub fail: AtomicBool,
+}
+
+impl MemGitHubApps {
+    pub fn lock(&self) -> MutexGuard<'_, Vec<GitHubApp>> {
+        self.state.lock().unwrap()
+    }
+
+    fn check(&self) -> fb_storage::Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            Err(fb_storage::Error::Data {
+                context: "fake GitHub App store",
+                message: "database is down".to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait]
+impl GitHubAppStore for MemGitHubApps {
+    async fn create_github_app(&self, app: &GitHubApp) -> fb_storage::Result<Addition> {
+        self.check()?;
+        let mut apps = self.lock();
+        if apps.iter().any(|a| a.app_id == app.app_id) {
+            return Ok(Addition::Duplicate);
+        }
+        apps.push(app.clone());
+        Ok(Addition::Added)
+    }
+
+    async fn list_github_apps(&self) -> fb_storage::Result<Vec<GitHubApp>> {
+        self.check()?;
+        Ok(self.lock().clone())
+    }
+
+    async fn delete_github_app(&self, id: &str) -> fb_storage::Result<bool> {
+        self.check()?;
+        let mut apps = self.lock();
+        let before = apps.len();
+        apps.retain(|a| a.id != id);
+        Ok(apps.len() < before)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitHubFailure {
+    CodeRefused,
+    Status(u16),
+    Key,
+}
+
+impl From<GitHubFailure> for fb_github::Error {
+    fn from(failure: GitHubFailure) -> Self {
+        match failure {
+            GitHubFailure::CodeRefused => Self::CodeRefused,
+            GitHubFailure::Status(status) => Self::Status {
+                call: "fake call",
+                status,
+            },
+            GitHubFailure::Key => Self::Key,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct GitHubCalls {
+    pub conversion: Option<Result<Conversion, GitHubFailure>>,
+    pub repositories: HashMap<String, Result<Vec<Repository>, GitHubFailure>>,
+    pub codes: Vec<String>,
+    pub keys: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+pub struct FakeGitHub {
+    state: Mutex<GitHubCalls>,
+}
+
+impl FakeGitHub {
+    pub fn lock(&self) -> MutexGuard<'_, GitHubCalls> {
+        self.state.lock().unwrap()
+    }
+}
+
+#[async_trait]
+impl GitHub for FakeGitHub {
+    async fn convert(&self, code: &str) -> std::result::Result<Conversion, fb_github::Error> {
+        let mut calls = self.lock();
+        calls.codes.push(code.to_owned());
+        match calls.conversion.clone() {
+            Some(Ok(conversion)) => Ok(conversion),
+            Some(Err(failure)) => Err(failure.into()),
+            None => Err(fb_github::Error::CodeRefused),
+        }
+    }
+
+    async fn repositories(
+        &self,
+        client_id: &str,
+        pem: &Secret,
+    ) -> std::result::Result<Vec<Repository>, fb_github::Error> {
+        let mut calls = self.lock();
+        calls
+            .keys
+            .push((client_id.to_owned(), pem.expose().to_owned()));
+        match calls.repositories.get(client_id).cloned() {
+            Some(Ok(repositories)) => Ok(repositories),
+            Some(Err(failure)) => Err(failure.into()),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
 /// Everything a test may want to configure; defaults give a bare gateway.
 #[derive(Default)]
 pub struct Options {
@@ -367,6 +761,9 @@ impl Reply {
 pub struct TestApp {
     pub router: Router,
     pub store: Arc<MemStore>,
+    pub work: Arc<MemWork>,
+    pub github_apps: Arc<MemGitHubApps>,
+    pub github: Arc<FakeGitHub>,
     pub bus: mpsc::Sender<Event>,
     pub shutdown: CancellationToken,
     pub registry: Arc<fb_plugins::Registry>,
@@ -379,6 +776,9 @@ impl TestApp {
 
     pub fn with(options: Options) -> Self {
         let store = Arc::new(MemStore::default());
+        let work = Arc::new(MemWork::default());
+        let github_apps = Arc::new(MemGitHubApps::default());
+        let github = Arc::new(FakeGitHub::default());
         let registry = options.registry.unwrap_or_default();
         let (bus, events) = mpsc::channel(16);
         let server = Server::new(
@@ -386,6 +786,9 @@ impl TestApp {
             Box::new(events),
             Deps {
                 store: store.clone(),
+                work: work.clone(),
+                github_apps: github_apps.clone(),
+                github: github.clone(),
                 registry: registry.clone(),
                 brain: options.brain,
                 secret_box: options.secret_box,
@@ -402,6 +805,9 @@ impl TestApp {
         Self {
             router,
             store,
+            work,
+            github_apps,
+            github,
             bus,
             shutdown,
             registry,

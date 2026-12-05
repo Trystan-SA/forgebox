@@ -21,7 +21,19 @@ import type {
 	UpdateAgentRequest,
 	App,
 	CreateAppRequest,
-	UpdateAppRequest
+	UpdateAppRequest,
+	Unit,
+	UnitPlace,
+	UnitWithHistory,
+	CreateUnitRequest,
+	UpdateUnitRequest,
+	SendUnitRequest,
+	Factory,
+	CreateFactoryRequest,
+	Project,
+	CreateProjectRequest,
+	GitHubApp,
+	GitHubRepository
 } from './types';
 import { getBaseUrl } from '$lib/platform';
 import { subscribe as subscribeSocket } from '$lib/stores/socket.svelte';
@@ -297,4 +309,83 @@ export async function deleteApp(id: string): Promise<{ status: string }> {
 // --- Audit ---
 export async function listAuditEntries(): Promise<AuditEntry[]> {
 	return (await request<AuditEntry[] | null>('/audit')) ?? [];
+}
+
+export async function listProjects(): Promise<Project[]> {
+	return (await request<Project[] | null>('/projects')) ?? [];
+}
+
+export async function createProject(req: CreateProjectRequest): Promise<Project> {
+	return request('/projects', {
+		method: 'POST',
+		body: JSON.stringify(req)
+	});
+}
+
+export async function listGitHubApps(): Promise<GitHubApp[]> {
+	return (await request<GitHubApp[] | null>('/github/apps')) ?? [];
+}
+
+export async function connectGitHub(code: string): Promise<GitHubApp> {
+	return request('/github/apps', {
+		method: 'POST',
+		body: JSON.stringify({ code })
+	});
+}
+
+export async function listGitHubRepositories(): Promise<GitHubRepository[]> {
+	return (await request<GitHubRepository[] | null>('/github/repositories')) ?? [];
+}
+
+export async function listUnits(projectId: string, place: UnitPlace): Promise<Unit[]> {
+	const query = new URLSearchParams({ project_id: projectId, place });
+	return (await request<Unit[] | null>(`/units?${query}`)) ?? [];
+}
+
+export async function createUnit(req: CreateUnitRequest): Promise<Unit> {
+	return request('/units', {
+		method: 'POST',
+		body: JSON.stringify(req)
+	});
+}
+
+export async function getUnit(id: string): Promise<UnitWithHistory> {
+	return request(`/units/${id}`);
+}
+
+export async function updateUnit(id: string, req: UpdateUnitRequest): Promise<Unit> {
+	return request(`/units/${id}`, {
+		method: 'PUT',
+		body: JSON.stringify(req)
+	});
+}
+
+export async function takeUnit(id: string): Promise<Unit> {
+	return request(`/units/${id}/take`, { method: 'POST' });
+}
+
+export async function sendUnit(id: string, req: SendUnitRequest): Promise<Unit> {
+	return request(`/units/${id}/send`, {
+		method: 'POST',
+		body: JSON.stringify(req)
+	});
+}
+
+export async function rejectUnit(id: string, reason: string): Promise<Unit> {
+	return request(`/units/${id}/reject`, {
+		method: 'POST',
+		body: JSON.stringify({ reason })
+	});
+}
+
+export async function listFactories(projectId: string): Promise<Factory[]> {
+	const query = new URLSearchParams({ project_id: projectId });
+	return (await request<Factory[] | null>(`/factories?${query}`)) ?? [];
+}
+
+export async function createFactory(req: CreateFactoryRequest): Promise<Factory> {
+	return request('/factories', {
+		method: 'POST',
+		body: JSON.stringify(req)
+	});
 }

@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fb_events::Event;
+use fb_github::{Conversion, Repository, Secret};
 use fb_sdk::{
     AgentStore, AppStore, AutomationStore, BrainFile, BrainFileWithMeta, BrainGraph, BrainRecord,
     BrainStore, DreamProposal, DreamProposalStatus, ProviderStore, SessionStore, TaskStore,
     UserStore,
 };
+use fb_storage::{FactoryStore, ProjectStore, UnitStore};
 use tokio::sync::mpsc;
 
 /// Boxed error of a collaborator whose failures the handlers only log.
@@ -34,6 +36,36 @@ impl<T> Store for T where
         + AgentStore
 {
 }
+
+pub trait Work: UnitStore + FactoryStore + ProjectStore {}
+
+#[async_trait]
+pub trait GitHub: Send + Sync {
+    async fn convert(&self, code: &str) -> Result<Conversion, fb_github::Error>;
+
+    async fn repositories(
+        &self,
+        client_id: &str,
+        pem: &Secret,
+    ) -> Result<Vec<Repository>, fb_github::Error>;
+}
+
+#[async_trait]
+impl GitHub for fb_github::Client {
+    async fn convert(&self, code: &str) -> Result<Conversion, fb_github::Error> {
+        Self::convert(self, code).await
+    }
+
+    async fn repositories(
+        &self,
+        client_id: &str,
+        pem: &Secret,
+    ) -> Result<Vec<Repository>, fb_github::Error> {
+        Self::repositories(self, client_id, pem).await
+    }
+}
+
+impl<T> Work for T where T: UnitStore + FactoryStore + ProjectStore {}
 
 /// Maps a `fbtask_…` bearer token to the user it was issued for (specs 5.3.0).
 #[cfg_attr(test, mockall::automock)]

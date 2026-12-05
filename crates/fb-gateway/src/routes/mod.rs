@@ -7,10 +7,14 @@ mod apps;
 mod auth;
 mod automations;
 mod brain;
+mod factories;
+mod github;
 mod health;
+mod projects;
 mod providers;
 mod sessions;
 mod tasks;
+mod units;
 
 use axum::Router;
 use axum::routing::{delete, get, post};
@@ -104,6 +108,30 @@ pub fn api() -> Router<AppState> {
             "/api/v1/agents/{id}/brain/dreams/{did}/reject",
             post(brain::reject_dream),
         )
+        .route(
+            "/api/v1/projects",
+            get(projects::list).post(projects::create),
+        )
+        .route("/api/v1/projects/{id}", delete(projects::remove))
+        .route("/api/v1/units", get(units::list).post(units::create))
+        .route("/api/v1/units/{id}", get(units::get_one).put(units::update))
+        .route("/api/v1/units/{id}/take", post(units::take))
+        .route("/api/v1/units/{id}/send", post(units::send))
+        .route("/api/v1/units/{id}/reject", post(units::reject))
+        .route(
+            "/api/v1/factories",
+            get(factories::list).post(factories::create),
+        )
+        .route(
+            "/api/v1/factories/{id}",
+            get(factories::get_one).delete(factories::remove),
+        )
+        .route(
+            "/api/v1/github/apps",
+            get(github::list).post(github::create),
+        )
+        .route("/api/v1/github/apps/{id}", delete(github::remove))
+        .route("/api/v1/github/repositories", get(github::repositories))
 }
 
 /// Helper for the `{"status": ...}`-style bodies; keys are sorted like Go's

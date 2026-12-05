@@ -27,6 +27,7 @@ fb-crypto.workspace = true
 fb-engine.workspace = true
 fb-events.workspace = true
 fb-gateway.workspace = true
+fb-github.workspace = true
 fb-permissions.workspace = true
 fb-plugins.workspace = true
 fb-sdk.workspace = true

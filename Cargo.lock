@@ -975,6 +975,7 @@ dependencies = [
  "fb-crypto",
  "fb-engine",
  "fb-events",
+ "fb-github",
  "fb-plugins",
  "fb-sdk",
  "fb-storage",
@@ -984,6 +985,7 @@ dependencies = [
  "http-body-util",
  "mime_guess",
  "mockall",
+ "rstest",
  "rust-embed",
  "serde",
  "serde_json",
@@ -995,7 +997,25 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "fb-github"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "reqwest 0.13.5",
+ "rstest",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "wiremock",
+ "zeroize",
 ]
 
 [[package]]
@@ -1202,6 +1222,7 @@ dependencies = [
  "fb-engine",
  "fb-events",
  "fb-gateway",
+ "fb-github",
  "fb-permissions",
  "fb-plugins",
  "fb-sdk",

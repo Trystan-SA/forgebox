@@ -85,11 +85,8 @@
 	<div class="form-panel">
 		<div class="form-wrap">
 			{#if step === 'credentials'}
-				<span class="badge">First-time setup</span>
-				<h2>Verify server access</h2>
-				<p class="subtitle">
-					Enter the <code>FORGEBOX_FIRST_PASSWORD</code> value from your server environment to begin.
-				</p>
+				<h2>First-time setup</h2>
+				<p class="subtitle">Enter the setup password from your server configuration.</p>
 
 				{#if error}
 					<div class="error-msg">{error}</div>
@@ -98,7 +95,7 @@
 				<form onsubmit={handleNext}>
 					<label class="field">
 						<span>Setup password</span>
-						<input type="password" bind:value={setupPassword} placeholder="Paste your setup password" required />
+						<input type="password" bind:value={setupPassword} required />
 					</label>
 
 					<button type="submit" class="btn-primary submit-btn">
@@ -112,7 +109,6 @@
 					Back
 				</button>
 				<h2>Create admin account</h2>
-				<p class="subtitle">This will be the first administrator of your ForgeBox instance.</p>
 
 				{#if error}
 					<div class="error-msg">{error}</div>
@@ -137,9 +133,9 @@
 					<button type="submit" class="btn-primary submit-btn" disabled={loading}>
 						{#if loading}
 							<span class="spinner"></span>
-							Creating account...
+							Creating
 						{:else}
-							Create admin account
+							Create account
 						{/if}
 					</button>
 				</form>
@@ -287,14 +283,6 @@
 		max-width: 400px;
 	}
 
-	.badge {
-		@include badge;
-		background: $primary-50;
-		color: $primary-700;
-		border: 1px solid $primary-100;
-		margin-bottom: $space-4;
-	}
-
 	.form-wrap h2 {
 		font-size: $text-2xl;
 		font-weight: $font-bold;
@@ -307,15 +295,6 @@
 		color: $neutral-500;
 		line-height: $leading-relaxed;
 		margin-bottom: $space-6;
-	}
-
-	.subtitle code {
-		font-family: $font-mono;
-		font-size: $text-xs;
-		background: $neutral-100;
-		color: $primary-700;
-		padding: 2px $space-1;
-		border-radius: $radius-sm;
 	}
 
 	.error-msg {

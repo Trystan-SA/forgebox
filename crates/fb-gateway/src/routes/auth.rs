@@ -1,8 +1,10 @@
 //! First-install bootstrap and login.
 
+use std::time::Instant;
+
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use fb_sdk::UserRecord;
 use serde::Deserialize;
 use serde_json::json;
@@ -141,6 +143,18 @@ pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResu
         ));
     };
 
+    if let Err(retry_after) = state.setup_guard.check(Instant::now()) {
+        let mut response = json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({ "error": "too many failed setup attempts \u{2014} try again later" }),
+        );
+        response.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from(retry_after.as_secs().max(1)),
+        );
+        return Ok(response);
+    }
+
     let req: Setup = decode_body(&body)?;
     if req.name.is_empty()
         || req.email.is_empty()
@@ -152,6 +166,8 @@ pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResu
         ));
     }
     if !secrets_equal(&req.setup_password, setup_password) {
+        state.setup_guard.record_failure(Instant::now());
+        tracing::warn!("setup attempted with an invalid setup password");
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "invalid setup password",

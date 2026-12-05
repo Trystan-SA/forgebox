@@ -32,6 +32,7 @@ pub mod yaml;
 
 mod middleware;
 mod routes;
+mod setup_guard;
 
 #[cfg(test)]
 mod tests;

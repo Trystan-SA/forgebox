@@ -14,6 +14,7 @@ use crate::dashboard::Dashboard;
 use crate::http::ApiError;
 use crate::hub::Hub;
 use crate::ports::{BrainApi, Store, TaskDispatcher, TaskTokenResolver};
+use crate::setup_guard::SetupGuard;
 
 /// Caller id when no bearer token is sent.
 pub const ANONYMOUS: &str = "anonymous";
@@ -52,6 +53,7 @@ pub struct Deps {
 pub struct AppState {
     pub(crate) deps: Arc<Deps>,
     pub(crate) hub: Hub,
+    pub(crate) setup_guard: Arc<SetupGuard>,
 }
 
 impl AppState {
@@ -59,6 +61,7 @@ impl AppState {
         Self {
             deps: Arc::new(deps),
             hub,
+            setup_guard: Arc::default(),
         }
     }
 }

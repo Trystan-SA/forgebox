@@ -82,6 +82,10 @@ All plugins implement `Name() string` and `Init(map[string]any) error`. Register
 Local skills in `.claude/skills/`. Invoke via the `Skill` tool before acting on the trigger.
 
 - **`create-pr-with-review`** — triggers on "create a PR" / "open a PR". Runs lint+build+test locally; opens the PR only if all pass; then dispatches a review subagent for Critical/High/Medium findings across security, code quality, architecture, and spec compliance.
+- **`babysit`** — triggers on "merge this PR" / "get this merged" / "babysit this PR". Resolves conflicts (via `fix-merge-conflicts`), fixes failing CI (via `fix-ci`), handles straightforward review comments, then merges only after explicit confirmation.
+- **`fix-ci`** — triggers on "fix the CI" / "CI is red". Finds failing PR checks, reads the logs, applies focused fixes until green.
+- **`fix-merge-conflicts`** — triggers on "fix the conflicts" or a conflicting branch / PR. Resolves conflicts, validates build and tests, stages without pushing.
+- **`make-pr-easy-to-review`** — triggers on "tidy this PR" / "clean up commits" / "make this easy to review". Cleans history and PR description without changing behavior.
 
 New skills → `.claude/skills/<name>/SKILL.md` + one line here.
 

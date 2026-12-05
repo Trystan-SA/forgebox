@@ -1,0 +1,32 @@
+name: positions
+sharing: personal
+enabled: true
+nodes:
+  - id: a
+    type: t
+    position: [1, -2]
+  - id: b
+    type: t
+    position: [5, 0]
+  - id: c
+    type: t
+    position: [0, 7]
+  - id: d
+    type: t
+  - id: e
+    type: t
+  - id: f
+    type: t
+  - id: g
+    type: t
+    position: [10000000000, -10000000000]
+  - id: h
+    type: t
+    position: [0, 0]
+  - id: i
+    type: t
+  - id: ""
+    type: t
+  - id: ""
+    type: ""
+edges: []

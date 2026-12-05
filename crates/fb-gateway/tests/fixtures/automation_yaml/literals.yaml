@@ -1,0 +1,146 @@
+name: literals
+description: |
+  d
+  e
+sharing: personal
+enabled: true
+nodes:
+  - id: n0
+    type: t
+    data:
+      v: |
+        a
+      w: end
+  - id: n1
+    type: t
+    data:
+      v: |+
+        a
+
+      w: end
+  - id: n2
+    type: t
+    data:
+      v: |+
+        a
+
+
+      w: end
+  - id: n3
+    type: t
+    data:
+      v: |2+
+      w: end
+  - id: n4
+    type: t
+    data:
+      v: |2+
+
+      w: end
+  - id: n5
+    type: t
+    data:
+      v: |2-
+         a
+        b
+      w: end
+  - id: n6
+    type: t
+    data:
+      v: |-
+        a
+         b
+      w: end
+  - id: n7
+    type: t
+    data:
+      v: "a \nb"
+      w: end
+  - id: n8
+    type: t
+    data:
+      v: "a\nb \n"
+      w: end
+  - id: n9
+    type: t
+    data:
+      v: |
+        a
+
+        b
+      w: end
+  - id: n10
+    type: t
+    data:
+      v: |2-
+        a
+      w: end
+  - id: n11
+    type: t
+    data:
+      v: |2-
+         a
+      w: end
+  - id: n12
+    type: t
+    data:
+      v: "a\r\nb\n"
+      w: end
+  - id: n13
+    type: t
+    data:
+      v: "a\rb"
+      w: end
+  - id: n14
+    type: t
+    data:
+      v: |
+        x
+        y
+      w: end
+  - id: n15
+    type: t
+    data:
+      v: " \n"
+      w: end
+  - id: n16
+    type: t
+    data:
+      v: "a\n\ab"
+      w: end
+  - id: n17
+    type: t
+    data:
+      v: |-
+        a
+        	b
+      w: end
+  - id: n18
+    type: t
+    data:
+      v: |
+        é
+        ü
+      w: end
+  - id: n19
+    type: t
+    data:
+      v: |
+        a
+          b
+            c
+      w: end
+  - id: n20
+    type: t
+    data:
+      v: |2-
+          a
+          b
+      w: end
+  - id: last
+    type: t
+    data:
+      v: |+
+        a
+
+edges: []

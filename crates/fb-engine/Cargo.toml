@@ -1,0 +1,38 @@
+[package]
+name = "fb-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Enables the tests that need a live PostgreSQL (FORGEBOX_TEST_DATABASE_URL).
+integration = []
+
+[dependencies]
+async-trait.workspace = true
+base64 = "0.22"
+chrono.workspace = true
+fb-permissions.workspace = true
+fb-plugins.workspace = true
+fb-sdk.workspace = true
+fb-storage.workspace = true
+fb-tasktoken.workspace = true
+fb-vm.workspace = true
+getrandom = { version = "0.3", features = ["std"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+fb-config.workspace = true
+fb-storage = { workspace = true, features = ["mocks"] }
+mockall = "0.14"
+sqlx = { version = "0.9", default-features = false, features = ["postgres"] }
+tokio = { workspace = true, features = ["test-util"] }
+uuid.workspace = true

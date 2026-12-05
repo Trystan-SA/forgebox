@@ -1,0 +1,8 @@
+{
+ "name": "Nightly: report",
+ "description": "line1\nline2",
+ "sharing": "team",
+ "enabled": true,
+ "nodes": "[{\"id\":\"n1\",\"type\":\"trigger\",\"position\":{\"x\":10.7,\"y\":20},\"data\":{\"triggerType\":\"schedule\",\"cron\":\"0 2 * * *\",\"label\":\"true\",\"n\":1,\"f\":1.5,\"big\":1e21,\"neg\":-3,\"nul\":null,\"list\":[1,\"a b\",{\"k\":\"v\"},[]],\"emptyMap\":{},\"s1\":\"yes\",\"s2\":\"#hash\",\"s3\":\"it's\",\"s4\":\"a: b\",\"s5\":\"\",\"s6\":\" lead\",\"s7\":\"tab\\there\",\"s8\":\"héllo ✓\",\"s9\":\"- dash\",\"s10\":\"123\",\"s11\":\"null\",\"s12\":\"2020-01-01\",\"s13\":\"trail \",\"s14\":\"a\\nb\\n\",\"s15\":\"~\",\"s16\":\"1e3\",\"s17\":\"0x1F\",\"s18\":\"{x}\",\"s19\":\"@at\",\"s20\":\"a\\\"q\",\"y\":\"n\",\"s21\":\"on\"}},{\"id\":\"n2\",\"type\":\"agent\",\"position\":{\"x\":1,\"y\":2},\"data\":{}},{\"id\":\"n3\",\"type\":\"x\"}]",
+ "edges": "[{\"source\":\"n1\",\"target\":\"n2\",\"sourceHandle\":\"out\"},{\"source\":\"n2\",\"target\":\"n3\"}]"
+}

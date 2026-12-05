@@ -1,17 +1,14 @@
 # ForgeBox — Development Dockerfile with hot-reload
 # ===================================================
 
-FROM golang:1.23-bookworm
+FROM rust:1-bookworm
 
-# Install dev / debug tools
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl git jq strace iproute2 iptables \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install hot-reload, linter, and debugger
-RUN go install github.com/air-verse/air@latest && \
-    go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest && \
-    go install github.com/go-delve/delve/cmd/dlv@latest
+        curl git jq strace iproute2 iptables musl-tools cmake \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add x86_64-unknown-linux-musl \
+    && rustup component add clippy rustfmt \
+    && cargo install --locked watchexec-cli
 
 # Install Firecracker (needed for local VM tests)
 ARG FIRECRACKER_VERSION=1.7.0
@@ -24,12 +21,8 @@ RUN ARCH=$(uname -m) && \
     rm -rf /tmp/release-*
 
 WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
-
 COPY . .
 
-EXPOSE 8420 8421 2345
+EXPOSE 8420 8421
 
-# Delve debug port 2345, HTTP 8420, gRPC 8421
-CMD ["air", "-c", ".air.toml"]
+CMD ["make", "dev"]

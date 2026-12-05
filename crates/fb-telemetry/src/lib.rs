@@ -17,6 +17,20 @@ impl SpanGuard {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {}
 
+/// Installs the process-wide `tracing` subscriber: one JSON object per line on
+/// stderr (specs architecture rule 5), filtered by `RUST_LOG` (default
+/// `info`). Call once, first thing in `main`; later calls are ignored.
+pub fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    // An error means a subscriber is already installed: keep it.
+    let _ = tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
 /// Sets up tracing and metrics exporters. No-op when no OTLP endpoint is set.
 ///
 /// # Errors

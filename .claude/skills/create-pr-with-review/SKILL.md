@@ -35,13 +35,13 @@ Look for a `Makefile` at the repo root first. If common targets exist (`lint`, `
 | Stack signal | Lint | Build | Test |
 |---|---|---|---|
 | `Makefile` with target | `make lint` | `make build` | `make test` |
-| `go.mod` | `golangci-lint run ./...` | `go build ./...` | `go test ./...` |
+| `Cargo.toml` | `cargo clippy --workspace --all-targets -- -D warnings` | `cargo build --workspace` | `cargo test --workspace` |
 | `package.json` (web/) | `npm run lint` (if defined) | `npm run build` | `npm test` (if defined) |
 | `pyproject.toml` | `ruff check` | (skip) | `pytest` |
 
 Run only the commands that actually exist. If a command is missing for a stack present in the diff, note it explicitly — do not fabricate one.
 
-For monorepos with both backend and frontend changes (e.g. Go + web/), run both sets in parallel.
+For monorepos with both backend and frontend changes (e.g. Rust + web/), run both sets in parallel.
 
 ### Step 2 — Run pre-flight checks
 
@@ -54,8 +54,8 @@ When lint fails, classify the failure before stopping:
 1. **Auto-fixable code issues** (formatting, unused imports, simple style violations): re-run with the linter's fix flag.
    - ESLint: `npm run lint -- --fix` or `npx eslint . --fix`
    - Ruff: `ruff check --fix`
-   - golangci-lint: `golangci-lint run --fix ./...`
-   - gofumpt / gofmt: `gofumpt -w .` / `gofmt -w .`
+   - clippy: `cargo clippy --fix --allow-dirty --workspace`
+   - rustfmt: `cargo fmt --all`
 
    After auto-fix, stage the modified files in a separate fixup commit (`style: auto-fix lint`) and re-run lint to confirm clean. If auto-fix changes files, do not silently fold them into an existing commit — they belong in their own commit so the diff is auditable.
 
@@ -112,10 +112,10 @@ Show the user:
 ✅ PR opened: https://github.com/owner/repo/pull/N
 
 ### Critical
-- internal/auth/handler.go:88 — token comparison uses == (security: timing attack)
+- crates/fb-gateway/src/auth.rs:88 — token comparison uses == (security: timing attack)
 
 ### High
-- internal/storage/postgres/storage.go:621 — SQL built with fmt.Sprintf using untrusted filter (security: injection-adjacent)
+- crates/fb-storage/src/core.rs:621 — SQL built with format! using untrusted filter (security: injection-adjacent)
 
 ### Medium
 - specs/2.0.0-foo.md — change adds new endpoint not reflected in spec (domain)

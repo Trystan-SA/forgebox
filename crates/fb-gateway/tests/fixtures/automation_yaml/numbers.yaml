@@ -1,0 +1,30 @@
+name: numbers
+sharing: personal
+enabled: true
+nodes:
+  - id: "n"
+    type: t
+    data:
+      a: 1e+06
+      b: 100000
+      c: 0.1
+      d: 1.23456789e+08
+      e: -0.5
+      f: 1e-07
+      g: 1.23456789e+07
+      h: 1e+300
+      i: 0
+      j: 0
+      k: 0.000123
+      l: 2.5e-05
+      m: 1.2345678901234568e+17
+      o: 1.7976931348623157e+308
+      p: 5e-324
+      q: true
+      r: false
+      s: null
+      t: 3.14159
+      u: 100000
+      v: 999999.5
+      w: 1.234567e+06
+edges: []

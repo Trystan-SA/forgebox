@@ -1,0 +1,10 @@
+name: |-
+  multi
+  line
+description: |+
+  x
+
+sharing: 'a: b'
+enabled: true
+nodes: []
+edges: []

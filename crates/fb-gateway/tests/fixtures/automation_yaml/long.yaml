@@ -1,0 +1,23 @@
+name: 'long word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word '
+description: word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+sharing: personal
+enabled: true
+nodes:
+  - id: "n"
+    type: t
+    data:
+      double: "\tword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+      double_unicode: "\U0001F600 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+      kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk: v
+      list:
+        - word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+        - '#word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word '
+      literal: "line one word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \nline two word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+      plain: word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+      plain_colon: 'key: word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word '
+      plain_nospace: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+      single: '#word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word '
+      single_quote: 'it''s word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word '
+      trailing: 'word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word '
+      two_spaces: a  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+edges: []

@@ -17,56 +17,54 @@ If `/specs/` is missing a relevant chapter, create it.
 
 ## Overview
 
-Open-source AI automation platform in Go. Runs AI-generated tasks inside Firecracker microVMs so non-technical users can trigger automation safely. Go monorepo, plugin system for providers / tools / channels / storage.
+Open-source AI automation platform in Rust. Runs AI-generated tasks inside Firecracker microVMs so non-technical users can trigger automation safely. Cargo workspace, plugin system for providers / tools / channels / storage.
 
 ## Layout
 
 ```
-cmd/                    binary entry points (gateway, scheduler, agent, forgebox-cli)
-internal/               private app code (gateway, scheduler, vm, auth, audit, config)
-pkg/                    public libs (sdk, api, permissions) — importable by plugins
-plugins/                built-in plugins (providers, channels, tools, storage)
+crates/                 Cargo workspace (fb-sdk, fb-config, fb-crypto, fb-auth, fb-storage,
+                        fb-providers, fb-brain, fb-permissions, fb-plugins, fb-engine,
+                        fb-events, fb-tasktoken, fb-sessions, fb-telemetry, fb-vm,
+                        fb-gateway, fb-agent, forgebox)
+pkg/proto/              language-neutral .proto contracts
 web/                    admin dashboard (embedded in gateway binary)
 rootfs/                 microVM rootfs Dockerfiles + scripts
-deploy/                 Compose / K8s / Terraform manifests
-test/{e2e,fixtures}/    e2e + integration suites
+deploy/                 Compose / K8s / systemd manifests
 specs/ (all specs and documentation), scripts/
 ```
 
 ## Run / Build
 
-Local dev (no Go/Node needed):
+Local dev (no Rust/Node needed):
 ```bash
 docker compose -f docker-compose.dev.yml up
 # backend :8420, dashboard :3000, postgres :5432
 # requires ANTHROPIC_API_KEY / OPENAI_API_KEY in env
 ```
 
-Make targets: `build`, `build-agent`, `dev`, `dev-setup`, `test`, `test-integration`, `test-e2e`, `lint`, `proto`, `rootfs`, `docker`, `clean`.
+Make targets: `build`, `build-agent`, `dev`, `dev-setup`, `test`, `test-integration`, `lint`, `fmt`, `rootfs`, `docker`, `clean`.
 
 ## Testing
 
-- Table-driven tests by default.
-- Integration: `//go:build integration`. E2E: `//go:build e2e` (in `test/e2e/`).
-- `testify/assert` + `testify/require` — no bare `if` checks. `t.Helper()` in every helper.
-- Mock via interfaces only; mocks in `internal/*/mocks/` via `mockgen`.
-- White-box: tests share the package under test.
+- Table-driven tests by default (`rstest`).
+- Integration: behind the `integration` cargo feature (`tests/`).
+- Mock via traits only (`mockall`).
+- Unit tests live in `#[cfg(test)] mod tests` next to the code.
 
 ## Code style
 
-- Formatter: `gofumpt`.
-- Errors: always `fmt.Errorf("context: %w", err)`. Never `errors.New` for wrapping. Never silently ignore errors.
-- Logging: `log/slog` only. Pass via context or struct, never global.
-- `context.Context` is the first parameter for any I/O function.
-- No package-name stutter (`vm.Config`, not `vm.VMConfig`).
-- Named struct fields only.
-- Prefer channels over mutexes; document goroutine ownership.
+- Formatter: `rustfmt`. Lint: `clippy -D warnings`. `unsafe_code` forbidden.
+- Errors: `thiserror` in libraries, `anyhow` + `.context()` in binaries. No `unwrap`/`expect` outside tests. Never swallow an error.
+- Logging: `tracing` with a JSON subscriber only. Pass explicitly, no global state beyond the subscriber.
+- Async I/O functions are cancel-safe.
+- No type-name stutter (`vm::Config`, not `vm::VmConfig`).
+- Prefer `tokio::sync::mpsc` over `Mutex`; document task ownership.
 
 ## Frontend
 
 Design system in `web/DESIGN_SYSTEM.md` — read it before creating or modifying components. Defines palette, typography, spacing, component patterns, layout, SCSS architecture. All frontend code must follow it.
 
-## Plugin interfaces (`pkg/sdk/`)
+## Plugin interfaces (`crates/fb-sdk/`)
 
 Stable surface — changes require an RFC + deprecation cycle.
 
@@ -75,7 +73,7 @@ Stable surface — changes require an RFC + deprecation cycle.
 - `ToolPlugin` — `Definition`, `Execute`, `Validate`.
 - `StoragePlugin` — `Put`, `Get`, `List`, `Delete`, `Capabilities`.
 
-All plugins implement `Name() string` and `Init(map[string]any) error`. Registered in `plugins/registry.go`.
+All plugins implement `name()` and `init(config)`. Registered in `crates/fb-plugins/src/registry.rs`.
 
 ## Project skills
 
@@ -95,5 +93,5 @@ New skills → `.claude/skills/<name>/SKILL.md` + one line here.
 2. **Gateway is the only ingress.** API, WebSocket, dashboard — all through the gateway binary.
 3. **No VM internet by default.** Tasks must explicitly allowlist domains.
 4. **Least privilege.** Permission model is additive: deny by default, explicit grants only.
-5. **Structured logging only** (`slog` JSON) — required for audit + observability.
-6. **`pkg/sdk/` is stable.** Changes need an RFC + deprecation cycle.
+5. **Structured logging only** (`tracing` JSON) — required for audit + observability.
+6. **`crates/fb-sdk/` is stable.** Changes need an RFC + deprecation cycle.

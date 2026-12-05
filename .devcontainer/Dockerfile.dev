@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/devcontainers/go:1.24-bookworm
+FROM mcr.microsoft.com/devcontainers/rust:1-bookworm
 
 # Remove stale Yarn repo from base image, then install Node.js 22 via NodeSource
 RUN rm -f /etc/apt/sources.list.d/yarn.list \
@@ -11,37 +11,15 @@ RUN rm -f /etc/apt/sources.list.d/yarn.list \
     && apt-get install -y nodejs \
     && rm -rf /var/lib/apt/lists/*
 
-# Install system packages
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ripgrep \
-    jq \
-    curl \
-    git \
-    sqlite3 \
-    protobuf-compiler \
-    pkg-config \
+    ripgrep jq curl git sqlite3 protobuf-compiler pkg-config musl-tools \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Go tools as vscode user
 USER vscode
 
-# Set Go environment
-ENV GOPATH=/home/vscode/go
-ENV PATH="${GOPATH}/bin:/usr/local/go/bin:${PATH}"
+RUN rustup target add x86_64-unknown-linux-musl \
+    && cargo install --locked watchexec-cli
 
-# Install protoc Go plugins
-RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@latest \
-    && go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-
-# Install air (Go hot-reload)
-RUN go install github.com/air-verse/air@v1.61.7
-
-# Install golangci-lint
-RUN go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
-
-# Create workspace directory
 RUN sudo mkdir -p /workspace && sudo chown vscode:vscode /workspace
 
 WORKDIR /workspace
-
-USER vscode

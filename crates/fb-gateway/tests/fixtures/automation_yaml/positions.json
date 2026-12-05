@@ -1,0 +1,7 @@
+{
+ "name": "positions",
+ "sharing": "personal",
+ "enabled": true,
+ "nodes": "[{\"id\": \"a\", \"type\": \"t\", \"position\": {\"x\": 1.9, \"y\": -2.9}}, {\"id\": \"b\", \"type\": \"t\", \"position\": {\"x\": 5}}, {\"id\": \"c\", \"type\": \"t\", \"position\": {\"y\": 7}}, {\"id\": \"d\", \"type\": \"t\", \"position\": {\"x\": \"1\", \"y\": \"2\"}}, {\"id\": \"e\", \"type\": \"t\", \"position\": {}}, {\"id\": \"f\", \"type\": \"t\", \"position\": null}, {\"id\": \"g\", \"type\": \"t\", \"position\": {\"x\": 10000000000.0, \"y\": -10000000000.0}}, {\"id\": \"h\", \"type\": \"t\", \"position\": {\"x\": 0, \"y\": 0}}, {\"id\": \"i\", \"type\": \"t\", \"data\": null}, {\"type\": \"t\"}, {\"id\": null, \"type\": null}]",
+ "edges": "[]"
+}

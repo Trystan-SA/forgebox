@@ -1,0 +1,34 @@
+[package]
+name = "fb-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Enables the tests that need a live PostgreSQL with the pgvector extension.
+# They read the DSN from FORGEBOX_TEST_DATABASE_URL.
+integration = []
+# Derives mockall mocks of the journal, queue and approval traits, for the
+# tests of crates that depend on them.
+mocks = ["dep:mockall"]
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+fb-sdk.workspace = true
+mockall = { version = "0.14", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+fb-crypto.workspace = true
+tokio.workspace = true

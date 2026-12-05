@@ -7,7 +7,7 @@ services:
       dockerfile: Dockerfile.dev
     volumes:
       - ..:/workspace:cached
-      - go-mod-cache:/home/vscode/go/pkg/mod
+      - cargo-cache:/home/vscode/.cargo/registry
       - npm-cache:/home/vscode/.npm
     ports:
       - "8420:8420"
@@ -40,6 +40,6 @@ services:
       start_period: 10s
 
 volumes:
-  go-mod-cache:
+  cargo-cache:
   npm-cache:
   pgdata:

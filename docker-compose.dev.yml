@@ -3,25 +3,24 @@
 # Start everything with:
 #   docker compose -f docker-compose.dev.yml up
 #
-# This runs the Go backend + web dashboard + PostgreSQL.
-# No Go, Node, or Firecracker needed on your machine — just Docker.
+# This runs the Rust backend + web dashboard + PostgreSQL.
+# No Rust, Node, or Firecracker needed on your machine — just Docker.
 
 services:
-  # Go backend (API server)
+  # Rust backend (API server)
   backend:
     build:
       context: .
-      dockerfile: .devcontainer/Dockerfile.dev
+      dockerfile: deploy/docker/Dockerfile.dev
     command: >
       bash -c "
         cd /workspace &&
-        go mod tidy &&
-        air
+        make dev
       "
     volumes:
       - .:/workspace
-      - go-mod-cache:/go/pkg/mod
-      - go-build-cache:/root/.cache/go-build
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-target:/workspace/target
     ports:
       - "8420:8420"
       - "8421:8421"
@@ -62,7 +61,7 @@ services:
       - VITE_API_URL=http://backend:8420
     restart: unless-stopped
 
-  # PostgreSQL (optional — backend defaults to SQLite)
+  # PostgreSQL (required)
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -81,7 +80,7 @@ services:
     restart: unless-stopped
 
 volumes:
-  go-mod-cache:
-  go-build-cache:
+  cargo-registry:
+  cargo-target:
   dashboard-node-modules:
   pgdata:

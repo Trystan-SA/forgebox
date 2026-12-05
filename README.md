@@ -30,8 +30,9 @@ Requires Docker. Everything else (Rust, Node, Postgres) runs in containers.
 export ANTHROPIC_API_KEY=sk-...
 export OPENAI_API_KEY=sk-...
 
-# Bootstrap the first admin account
-export FORGEBOX_FIRST_PASSWORD=change-me
+# Setup password: asked once by the dashboard to create the first admin account.
+# In production, always generate it randomly and remove it once setup is done.
+export FORGEBOX_FIRST_PASSWORD=$(openssl rand -base64 32)
 
 # Encryption key for provider credentials added at runtime via the dashboard.
 # Required. Treat as a separate secret from the DB — backups need both.
@@ -50,14 +51,14 @@ Services:
 | dashboard | 3000 | Vite dev server (web UI)                            |
 | postgres  | 5432 | Required — single store for everything (+ pgvector) |
 
-Open http://localhost:3000 and sign in with `FORGEBOX_FIRST_PASSWORD`.
+Open http://localhost:3000. The first-time setup page asks for `FORGEBOX_FIRST_PASSWORD` (`echo $FORGEBOX_FIRST_PASSWORD`), then lets you create the admin account. After 5 wrong attempts setup is locked for 15 minutes.
 
 ## Build Commands
 
 ```bash
 make build            # Compile all binaries to ./bin/
 make build-agent      # Build the in-VM guest agent (statically linked)
-make dev              # Hot-reload dev server
+make dev              # Backend (watch) + dashboard (npm run dev) + Postgres in Docker
 make test             # Unit tests
 make test-integration # Integration tests (requires PostgreSQL)
 make lint             # rustfmt + clippy

@@ -6,6 +6,8 @@
 # This runs the Rust backend + web dashboard + PostgreSQL.
 # No Rust, Node, or Firecracker needed on your machine — just Docker.
 
+name: forgebox
+
 services:
   # Rust backend (API server)
   backend:
@@ -15,7 +17,7 @@ services:
     command: >
       bash -c "
         cd /workspace &&
-        make dev
+        make dev-watch
       "
     volumes:
       - .:/workspace

@@ -1,0 +1,5 @@
+.git
+.env
+encryption.key
+target
+web/node_modules

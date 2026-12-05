@@ -1067,6 +1067,30 @@ async fn setup_creates_the_first_admin_once() {
 }
 
 #[tokio::test]
+async fn setup_locks_after_repeated_wrong_passwords() {
+    let app = TestApp::with(Options {
+        first_password: Some("s3cret".into()),
+        ..Options::default()
+    });
+    let attempt = |setup: &str| {
+        json!({"name":"Ada","email":"ada@x.io","password":"pw123456","setup_password":setup})
+            .to_string()
+    };
+    for _ in 0..5 {
+        let wrong = app.post("/api/v1/setup", &attempt("nope")).await;
+        assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    }
+    let locked = app.post("/api/v1/setup", &attempt("s3cret")).await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        locked.error(),
+        "too many failed setup attempts \u{2014} try again later"
+    );
+    assert!(locked.headers.contains_key("retry-after"));
+    assert!(app.store.lock().users.is_empty());
+}
+
+#[tokio::test]
 async fn setup_is_unavailable_without_the_first_password() {
     for first_password in [None, Some(String::new())] {
         let app = TestApp::with(Options {

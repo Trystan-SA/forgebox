@@ -917,6 +917,7 @@ dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
  "hex",
+ "tempfile",
  "thiserror",
  "zeroize",
 ]

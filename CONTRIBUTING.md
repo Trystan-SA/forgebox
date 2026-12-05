@@ -26,7 +26,7 @@ need to set up your development environment, write quality code, and get your ch
 | Firecracker      | 1.6+            | MicroVM runtime                  |
 | Docker           | 24+             | Building rootfs images           |
 | Make             | 4.0+            | Build automation                 |
-| watchexec        | latest          | Hot-reload (`make dev`)          |
+| watchexec        | latest          | Hot-reload (`make dev-watch`)    |
 
 ### Getting Started
 

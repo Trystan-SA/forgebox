@@ -1,5 +1,6 @@
 //! `forgebox serve` and `forgebox run`: wiring of the crates.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ use crate::cli::Role;
 /// Period of the maintenance jobs (brain archive purge, token purge). Both
 /// are idempotent, so every replica may run them (specs 14.2.6).
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const KEY_FILE_NAME: &str = "encryption.key";
 const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Subscription buffer of the event bus; 0 selects the bus default.
@@ -172,13 +174,24 @@ async fn maintenance(
 
 pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
     let cfg = load(config_path)?;
-    let secret_box = Arc::new(fb_crypto::SecretBox::from_env().context(format!(
-        "encryption key required for DB-backed providers ({})",
-        fb_crypto::ENV_KEY
-    ))?);
+    let key_path = Path::new(config_path).with_file_name(KEY_FILE_NAME);
+    let (secret_box, key_source) = fb_crypto::SecretBox::from_env_or_file(&key_path)
+        .context(format!("load encryption key ({})", fb_crypto::ENV_KEY))?;
+    let secret_box = Arc::new(secret_box);
     let base = open(cfg).await?;
     if let Err(err) = fb_telemetry::init(&base.cfg.telemetry) {
         tracing::warn!(error = %err, "telemetry init failed, continuing without");
+    }
+    match key_source {
+        fb_crypto::KeySource::Env => {}
+        fb_crypto::KeySource::File => {
+            tracing::info!(path = %key_path.display(), "encryption key loaded from file");
+        }
+        fb_crypto::KeySource::Generated => tracing::warn!(
+            path = %key_path.display(),
+            "encryption key generated; back it up with the database or set {}",
+            fb_crypto::ENV_KEY
+        ),
     }
     let shutdown = shutdown_on_signal()?;
 

@@ -62,7 +62,7 @@ Other targets: `make help`.
 
 ## Frontend
 
-Design system in `web/DESIGN_SYSTEM.md` — read it before creating or modifying components. Defines palette, typography, spacing, component patterns, layout, SCSS architecture. All frontend code must follow it.
+Design system in `web/DESIGN_SYSTEM.md` — read it before creating or modifying components. Defines palette, typography, spacing, component patterns, layout, SCSS architecture. All frontend code must follow it. Invoke the `minimal-ui` skill before creating or changing any screen or UI copy.
 
 ## Plugin interfaces (`crates/fb-sdk/`)
 
@@ -75,7 +75,7 @@ All plugins implement `name()` and `init(config)`. Registered in `crates/fb-plug
 
 ## Project skills
 
-Local skills in `.claude/skills/`; each one's frontmatter holds its trigger. Invoke via the `Skill` tool before acting on the trigger: `create-pr-with-review`, `babysit`, `fix-ci`, `fix-merge-conflicts`, `make-pr-easy-to-review`, `deslop`, `no-comments`.
+Local skills in `.claude/skills/`; each one's frontmatter holds its trigger. Invoke via the `Skill` tool before acting on the trigger: `create-pr-with-review`, `babysit`, `fix-ci`, `fix-merge-conflicts`, `make-pr-easy-to-review`, `deslop`, `no-comments`, `minimal-ui`.
 
 New skills go in `.claude/skills/<name>/SKILL.md` and in the list above.
 

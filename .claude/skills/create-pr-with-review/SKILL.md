@@ -11,6 +11,7 @@ Two-phase PR creation:
 
 1. **Pre-flight**: lint, build, test must all pass locally before the PR is opened.
 2. **Post-create**: a review subagent inspects the just-pushed branch and returns a prioritized issue list (Critical / High / Medium).
+3. **Fix**: Claude fixes the findings itself and pushes, asking the user only when a finding forces a structuring choice.
 
 If pre-flight fails, **do not push, do not open the PR**. Report the failure and stop.
 
@@ -121,7 +122,27 @@ Show the user:
 
 If the review returns no issues, say so explicitly: `Review returned no Critical/High/Medium findings.`
 
+### Step 7 — Fix the findings
+
+Do not hand the list back and wait. Fix every Critical, High and Medium finding yourself, on the PR branch.
+
+1. **Verify each finding** against the code first. Drop the ones that are wrong or already accepted by the spec, and say so in the summary.
+2. **Fix by default.** A finding with one reasonable fix (bug, stale doc, missing test, missing timeout, comment in source, spec mismatch, hardening) is fixed without asking. Update the spec and docs in the same commit (CLAUDE.md spec workflow).
+3. **Ask only for structuring choices.** Stop and use `AskUserQuestion` when a fix:
+   - has several valid designs with different consequences (data model, public API, security posture, user-visible behavior or design),
+   - changes `crates/fb-sdk/` or a documented product decision (`specs/MANIFEST.md`),
+   - removes or reshapes something the user asked for.
+   Fix everything else first, then ask one grouped question for the open choices, with a recommended option.
+4. **Re-run pre-flight** (lint, build, test), commit the fixes in one separate commit (`fix: address review findings`), push, and update the PR description if the scope changed.
+5. **Do not re-dispatch** the reviewer unless a fix was large or touched security-sensitive code.
+
+Final report: what was fixed (one line each), what was dropped and why, what is waiting on a user choice.
+
 ## Common Mistakes
+
+- **Listing findings and stopping.** The user wants them fixed, not read back.
+- **Asking about obvious fixes.** One reasonable fix means do it.
+- **Fixing without verifying.** Reviewer findings can be wrong.
 
 - **Skipping pre-flight on "small" changes.** A successful no-op build is still proof.
 - **Running review before push.** The review must see the pushed PR head.

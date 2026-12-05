@@ -60,3 +60,5 @@ docs/superpowers/
 
 # Rust build output
 /target
+
+encryption.key

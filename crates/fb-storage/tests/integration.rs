@@ -16,6 +16,8 @@ use fb_sdk::{
     provider::{ToolCall, ToolResult},
 };
 use fb_storage::PgStore;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 async fn store() -> PgStore {
@@ -54,6 +56,77 @@ async fn concurrent_migrations_do_not_race() {
     for run in runs {
         run.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_migration_gives_way_to_writes_in_flight() {
+    let s = store().await;
+    let brain = new_brain(&s).await;
+    let migrating = Arc::new(AtomicBool::new(true));
+
+    let mut writers = Vec::new();
+    for n in 0..4 {
+        let f = file(&brain, &format!("busy-{n}"), Vec::new());
+        s.create_file(&f).await.unwrap();
+        let (s, migrating) = (s.clone(), Arc::clone(&migrating));
+        writers.push(tokio::spawn(async move {
+            let tags = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+            let mut written = 0;
+            while migrating.load(Ordering::Relaxed) {
+                s.set_file_hashtags(&f.id, &tags).await?;
+                written += 1;
+            }
+            Ok::<u32, Error>(written)
+        }));
+    }
+
+    let mut migrations = Vec::new();
+    for _ in 0..8 {
+        migrations.push(s.migrate().await);
+    }
+    migrating.store(false, Ordering::Relaxed);
+
+    for writer in writers {
+        let written = writer.await.unwrap().expect("a write in flight failed");
+        assert!(written > 0);
+    }
+    for migration in migrations {
+        migration.expect("a migration failed");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_migration_blocked_by_a_held_lock_lets_writes_through_and_ends_once_it_is_free() {
+    let s = store().await;
+    let brain = new_brain(&s).await;
+    let f = file(&brain, "written-meanwhile", Vec::new());
+    s.create_file(&f).await.unwrap();
+    let mut holder = s.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE brain_hashtags IN ROW EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let migration = {
+        let s = s.clone();
+        tokio::spawn(async move { s.migrate().await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(
+        !migration.is_finished(),
+        "the migration neither passed the locked table nor gave up"
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_millis(1500),
+        s.set_file_hashtags(&f.id, &["meanwhile".to_owned()]),
+    )
+    .await
+    .expect("a write stalled behind the waiting migration")
+    .unwrap();
+    assert!(!migration.is_finished());
+
+    holder.commit().await.unwrap();
+    migration.await.unwrap().unwrap();
 }
 
 #[tokio::test]

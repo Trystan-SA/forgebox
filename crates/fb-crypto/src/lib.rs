@@ -182,6 +182,15 @@ fn key_file_error(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 
 fn create_key_file(path: &Path) -> std::io::Result<Zeroizing<String>> {
     let key = Zeroizing::new(hex::encode(Aes256Gcm::generate_key(OsRng)));
+    let staging = path.with_extension(format!("{}.tmp", std::process::id()));
+    let linked = write_private(&staging, &key).and_then(|()| std::fs::hard_link(&staging, path));
+    let removed = std::fs::remove_file(&staging);
+    linked?;
+    removed?;
+    Ok(key)
+}
+
+fn write_private(path: &Path, key: &str) -> std::io::Result<()> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -189,8 +198,7 @@ fn create_key_file(path: &Path) -> std::io::Result<Zeroizing<String>> {
     let mut file = opts.open(path)?;
     file.write_all(key.as_bytes())?;
     file.write_all(b"\n")?;
-    file.sync_all()?;
-    Ok(key)
+    file.sync_all()
 }
 
 fn read_key_file(path: &Path) -> Result<Zeroizing<String>, Error> {
@@ -255,6 +263,29 @@ mod tests {
         assert_eq!(source, KeySource::File);
         let sealed = first.encrypt(b"secret").unwrap();
         assert_eq!(second.decrypt(&sealed).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn key_file_generation_leaves_no_staging_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encryption.key");
+        SecretBox::from_env_or_file(&path).unwrap();
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["encryption.key"]);
+    }
+
+    #[test]
+    fn key_file_is_never_overwritten_by_a_late_generator() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encryption.key");
+        std::fs::write(&path, "kept").unwrap();
+        let err = create_key_file(&path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]

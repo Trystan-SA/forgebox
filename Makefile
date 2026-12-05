@@ -46,7 +46,8 @@ build-agent:
 # ---------- Development -----------------------------------------------------
 
 dev:
-	@bash scripts/open-browser.sh http://localhost:3000 &
+	@bash scripts/open-browser.sh http://localhost:3000 & \
+	opener=$$!; trap 'kill $$opener 2>/dev/null' EXIT; \
 	docker compose -f docker-compose.dev.yml up --build backend dashboard
 
 dev-watch:
@@ -126,7 +127,8 @@ help:
 	@echo "ForgeBox build targets:"
 	@echo "  build            Build forgebox and fb-agent (static musl) to bin/"
 	@echo "  build-agent      Build fb-agent (statically linked)"
-	@echo "  dev              Run with hot-reload (watchexec + cargo run)"
+	@echo "  dev              Run backend, dashboard and Postgres in Docker"
+	@echo "  dev-watch        Run the backend with hot-reload (watchexec + cargo run)"
 	@echo "  dev-setup        Install deps, check KVM, build rootfs"
 	@echo "  test             Run unit tests"
 	@echo "  test-integration Run integration tests (needs PostgreSQL)"

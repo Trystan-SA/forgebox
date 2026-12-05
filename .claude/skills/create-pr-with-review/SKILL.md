@@ -37,7 +37,6 @@ Look for a `Makefile` at the repo root first. If common targets exist (`lint`, `
 | `Makefile` with target | `make lint` | `make build` | `make test` |
 | `Cargo.toml` | `cargo clippy --workspace --all-targets -- -D warnings` | `cargo build --workspace` | `cargo test --workspace` |
 | `package.json` (web/) | `npm run lint` (if defined) | `npm run build` | `npm test` (if defined) |
-| `pyproject.toml` | `ruff check` | (skip) | `pytest` |
 
 Run only the commands that actually exist. If a command is missing for a stack present in the diff, note it explicitly — do not fabricate one.
 
@@ -53,7 +52,6 @@ When lint fails, classify the failure before stopping:
 
 1. **Auto-fixable code issues** (formatting, unused imports, simple style violations): re-run with the linter's fix flag.
    - ESLint: `npm run lint -- --fix` or `npx eslint . --fix`
-   - Ruff: `ruff check --fix`
    - clippy: `cargo clippy --fix --allow-dirty --workspace`
    - rustfmt: `cargo fmt --all`
 
@@ -103,10 +101,6 @@ Brief the subagent with:
   4. **Domain / business rules** — for projects with a `/specs/` directory or equivalent, verify the change matches the spec; flag undocumented behavior changes.
 - Output format: findings grouped under `### Critical`, `### High`, `### Medium`. Skip Low. Each finding cites `file:line — <one-line summary> (<axis>)`.
 
-Example dispatch prompt:
-
-> Review PR #N at <URL>. Diff is between `<base>` and `<head>`. Review on four axes: (1) security risks, (2) code quality / correctness, (3) architecture, (4) domain or business-rule violations — if `/specs/` exists, cross-check the change against it. Return findings ranked Critical → High → Medium. Skip Low. Each line: `path:line — summary (axis)`. If no findings at a tier, omit the tier header. Be specific — generic advice is not allowed.
-
 ### Step 6 — Present results
 
 Show the user:
@@ -129,20 +123,8 @@ If the review returns no issues, say so explicitly: `Review returned no Critical
 
 ## Common Mistakes
 
-- **Skipping pre-flight on "small" changes.** Always run the checks. A successful no-op build is still proof.
-- **Running review before push.** The review must run against the pushed PR head so it inspects the same code GitHub will show.
-- **Silently substituting commands.** If `make lint` doesn't exist, say so — do not invent a replacement.
-- **Mixing up base / head.** The review subagent needs both refs to scope the diff correctly.
-- **Including Low findings.** Only Critical / High / Medium. Low noise drowns the signal.
-- **Forgetting the spec check.** If the project has `/specs/` (e.g. ForgeBox), the domain axis is non-optional.
-
-## Quick Reference
-
-| Phase | Action | Stop on failure? |
-|---|---|---|
-| 1 | Detect commands | n/a |
-| 2 | Run lint / build / test | **Yes** |
-| 3 | Verify branch state | **Yes** |
-| 4 | Push + `gh pr create` | **Yes** |
-| 5 | Dispatch review subagent | No (PR is already open) |
-| 6 | Present grouped findings | n/a |
+- **Skipping pre-flight on "small" changes.** A successful no-op build is still proof.
+- **Running review before push.** The review must see the pushed PR head.
+- **Silently substituting commands.** If `make lint` doesn't exist, say so.
+- **Including Low findings.** Only Critical / High / Medium.
+- **Forgetting the spec check.** The domain axis is non-optional here.

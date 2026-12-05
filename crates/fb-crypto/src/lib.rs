@@ -9,6 +9,8 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::Engine;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -67,6 +69,21 @@ pub enum Error {
     /// Encryption failed.
     #[error("encrypt: seal failed")]
     Encrypt,
+    #[error("key file {path}: {source}")]
+    KeyFile {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("key file {path} has mode {mode:o}; restrict it to 0600")]
+    KeyFilePermissions { path: PathBuf, mode: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource {
+    Env,
+    File,
+    Generated,
 }
 
 /// Seals and opens secrets with AES-256-GCM.
@@ -85,6 +102,23 @@ impl SecretBox {
     pub fn from_env() -> Result<Self, Error> {
         let raw = Zeroizing::new(std::env::var(ENV_KEY).unwrap_or_default());
         Self::from_encoded_key(&raw)
+    }
+
+    pub fn from_env_or_file(path: &Path) -> Result<(Self, KeySource), Error> {
+        if std::env::var(ENV_KEY).is_ok_and(|v| !v.is_empty()) {
+            return Ok((Self::from_env()?, KeySource::Env));
+        }
+        match create_key_file(path) {
+            Ok(key) => Ok((Self::from_encoded_key(&key)?, KeySource::Generated)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let key = read_key_file(path)?;
+                Ok((Self::from_encoded_key(key.trim())?, KeySource::File))
+            }
+            Err(source) => Err(Error::KeyFile {
+                path: path.to_path_buf(),
+                source,
+            }),
+        }
     }
 
     /// Builds a box from a key given as 64 hex chars or padded/unpadded base64.
@@ -139,6 +173,47 @@ impl SecretBox {
     }
 }
 
+fn key_file_error(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    move |source| Error::KeyFile {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn create_key_file(path: &Path) -> std::io::Result<Zeroizing<String>> {
+    let key = Zeroizing::new(hex::encode(Aes256Gcm::generate_key(OsRng)));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut file = opts.open(path)?;
+    file.write_all(key.as_bytes())?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    Ok(key)
+}
+
+fn read_key_file(path: &Path) -> Result<Zeroizing<String>, Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)
+            .map_err(key_file_error(path))?
+            .permissions()
+            .mode()
+            & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(Error::KeyFilePermissions {
+                path: path.to_path_buf(),
+                mode,
+            });
+        }
+    }
+    std::fs::read_to_string(path)
+        .map(Zeroizing::new)
+        .map_err(key_file_error(path))
+}
+
 fn strip_newlines(s: &str) -> String {
     s.chars().filter(|c| *c != '\r' && *c != '\n').collect()
 }
@@ -168,6 +243,51 @@ mod tests {
 
     fn sb() -> SecretBox {
         SecretBox::from_encoded_key(TEST_KEY).unwrap()
+    }
+
+    #[test]
+    fn key_file_is_generated_then_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encryption.key");
+        let (first, source) = SecretBox::from_env_or_file(&path).unwrap();
+        assert_eq!(source, KeySource::Generated);
+        let (second, source) = SecretBox::from_env_or_file(&path).unwrap();
+        assert_eq!(source, KeySource::File);
+        let sealed = first.encrypt(b"secret").unwrap();
+        assert_eq!(second.decrypt(&sealed).unwrap(), b"secret");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_is_created_with_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encryption.key");
+        SecretBox::from_env_or_file(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_with_loose_permissions_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encryption.key");
+        SecretBox::from_env_or_file(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = SecretBox::from_env_or_file(&path).unwrap_err();
+        assert!(matches!(err, Error::KeyFilePermissions { mode: 0o644, .. }));
+    }
+
+    #[test]
+    fn corrupt_key_file_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encryption.key");
+        SecretBox::from_env_or_file(&path).unwrap();
+        std::fs::write(&path, "not-a-key").unwrap();
+        let err = SecretBox::from_env_or_file(&path).unwrap_err();
+        assert!(matches!(err, Error::KeyEncoding));
     }
 
     #[test]

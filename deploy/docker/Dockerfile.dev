@@ -25,4 +25,4 @@ COPY . .
 
 EXPOSE 8420 8421
 
-CMD ["make", "dev"]
+CMD ["make", "dev-watch"]

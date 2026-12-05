@@ -26,7 +26,7 @@ CARGO_PROFILE_FLAG :=
 PROFILE_DIR := debug
 endif
 
-.PHONY: all build build-agent dev dev-setup test test-integration \
+.PHONY: all build build-agent dev dev-watch dev-setup test test-integration \
         lint fmt rootfs install uninstall docker clean help
 
 all: build
@@ -46,6 +46,10 @@ build-agent:
 # ---------- Development -----------------------------------------------------
 
 dev:
+	@bash scripts/open-browser.sh http://localhost:3000 &
+	docker compose -f docker-compose.dev.yml up --build backend dashboard
+
+dev-watch:
 	@command -v watchexec >/dev/null 2>&1 || { \
 		echo "watchexec is required for hot-reload: cargo install watchexec-cli"; exit 1; }
 	watchexec -r -e rs,toml,yaml \

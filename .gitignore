@@ -8,14 +8,11 @@ bin/
 *.so
 *.dylib
 
-# Go build cache and test output
+# Test output
 *.test
 *.out
 coverage.txt
 coverage.html
-
-# Vendor (use go modules)
-vendor/
 
 # Rootfs build artifacts
 rootfs/**/*.ext4
@@ -46,10 +43,7 @@ Thumbs.db
 /tmp/firecracker-*
 *.vsock
 
-# Debug binaries
-__debug_bin*
-
-# Air hot-reload temp
+# Temp
 tmp/
 
 # Runtime data

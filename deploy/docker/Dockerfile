@@ -2,33 +2,20 @@
 # ==============================================
 
 # ---- Stage 1: Builder -------------------------------------------------------
-FROM golang:1.23-bookworm AS builder
+FROM rust:1-bookworm AS builder
 
-ARG VERSION=dev
-ARG COMMIT=unknown
-ARG BUILD_DATE=unknown
+RUN apt-get update && apt-get install -y --no-install-recommends musl-tools cmake \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add x86_64-unknown-linux-musl
 
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download && go mod verify
-
 COPY . .
 
-# Build the main server binary
-RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags "-X github.com/forgebox/forgebox/internal/config.Version=${VERSION} \
-              -X github.com/forgebox/forgebox/internal/config.Commit=${COMMIT} \
-              -X github.com/forgebox/forgebox/internal/config.BuildDate=${BUILD_DATE} \
-              -extldflags '-static'" \
-    -o /out/forgebox ./cmd/forgebox
+# Main server binary
+RUN cargo build --release -p forgebox
 
-# Build the VM agent binary (static)
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-    -ldflags "-X github.com/forgebox/forgebox/internal/config.Version=${VERSION} \
-              -X github.com/forgebox/forgebox/internal/config.Commit=${COMMIT} \
-              -X github.com/forgebox/forgebox/internal/config.BuildDate=${BUILD_DATE} \
-              -extldflags '-static'" \
-    -o /out/fb-agent ./cmd/fb-agent
+# VM agent binary (static)
+RUN cargo build --release -p fb-agent --target x86_64-unknown-linux-musl
 
 # ---- Stage 2: Runtime -------------------------------------------------------
 FROM debian:bookworm-slim
@@ -50,8 +37,8 @@ RUN ARCH=$(uname -m) && \
     chmod +x /usr/local/bin/firecracker /usr/local/bin/jailer && \
     rm -rf /tmp/release-*
 
-COPY --from=builder /out/forgebox /usr/local/bin/forgebox
-COPY --from=builder /out/fb-agent /usr/local/share/forgebox/fb-agent
+COPY --from=builder /src/target/release/forgebox /usr/local/bin/forgebox
+COPY --from=builder /src/target/x86_64-unknown-linux-musl/release/fb-agent /usr/local/share/forgebox/fb-agent
 COPY forgebox.example.yaml /etc/forgebox/forgebox.yaml
 
 RUN useradd --system --no-create-home forgebox

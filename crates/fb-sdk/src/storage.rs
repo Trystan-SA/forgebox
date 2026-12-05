@@ -216,6 +216,10 @@ pub enum TaskStatus {
     /// Canceled (wire value spelled "canceled").
     #[serde(rename = "canceled")]
     Cancelled,
+    /// Stopped before its end with its journal intact; it can continue
+    /// (specs 15.3.3). Not a failure.
+    #[serde(rename = "interrupted")]
+    Interrupted,
 }
 
 impl TaskStatus {
@@ -227,6 +231,7 @@ impl TaskStatus {
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Cancelled => "canceled",
+            Self::Interrupted => "interrupted",
         }
     }
 }
@@ -532,6 +537,7 @@ mod tests {
             (TaskStatus::Completed, "completed"),
             (TaskStatus::Failed, "failed"),
             (TaskStatus::Cancelled, "canceled"),
+            (TaskStatus::Interrupted, "interrupted"),
         ];
         for (status, want) in cases {
             assert_eq!(serde_json::to_value(status).unwrap(), json!(want));

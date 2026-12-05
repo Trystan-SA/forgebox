@@ -1,0 +1,55 @@
+name: keys
+sharing: personal
+enabled: true
+nodes:
+  - id: "n"
+    type: t
+    data:
+      "": v
+      '#x': v
+      -x: v
+      '[x]': v
+      _x: v
+      '{x}': v
+      "\U0001F600": v
+      "0": v
+      1a: v
+      "1e3": v
+      "01": v
+      "2": v
+      "007": v
+      "10": v
+      "2020-01-01": v
+      Ab: v
+      KEY: v
+      Key: v
+      Z: v
+      ? |-
+        a
+        b
+      : v
+      a b: v
+      a.b: v
+      a_1: v
+      a_10: v
+      a1: v
+      a01: v
+      a001: v
+      a2: v
+      a10: v
+      aB: v
+      ab: v
+      key: v
+      "n": v
+      "null": v
+      "tab\tk": v
+      "true": v
+      x#: v
+      x-: v
+      x:y: v
+      "y": v
+      "yes": v
+      z: v
+      é: v
+      日本: v
+edges: []

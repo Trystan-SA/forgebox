@@ -1,0 +1,7 @@
+{
+ "name": "no trigger",
+ "sharing": "personal",
+ "enabled": true,
+ "nodes": "[{\"id\": \"a\", \"type\": \"agent\", \"data\": {\"x\": 1}}, {\"id\": \"b\", \"type\": \"agent\", \"data\": {}}]",
+ "edges": "[{\"source\": \"a\", \"target\": \"b\", \"sourceHandle\": \"h1\", \"targetHandle\": \"h2\"}, {\"source\": \"b\", \"target\": \"a\", \"targetHandle\": \"h\"}]"
+}

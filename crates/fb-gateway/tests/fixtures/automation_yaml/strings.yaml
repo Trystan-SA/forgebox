@@ -1,0 +1,426 @@
+name: strings
+sharing: personal
+enabled: true
+nodes:
+  - id: n0
+    type: t
+    data:
+      v: "yes"
+  - id: n1
+    type: t
+    data:
+      v: "No"
+  - id: n2
+    type: t
+    data:
+      v: "y"
+  - id: n3
+    type: t
+    data:
+      v: "on"
+  - id: n4
+    type: t
+    data:
+      v: "OFF"
+  - id: n5
+    type: t
+    data:
+      v: "true"
+  - id: n6
+    type: t
+    data:
+      v: "False"
+  - id: n7
+    type: t
+    data:
+      v: "null"
+  - id: n8
+    type: t
+    data:
+      v: "~"
+  - id: n9
+    type: t
+    data:
+      v: ""
+  - id: n10
+    type: t
+    data:
+      v: '  '
+  - id: n11
+    type: t
+    data:
+      v: a b
+  - id: n12
+    type: t
+    data:
+      v: a  b
+  - id: n13
+    type: t
+    data:
+      v: a:b
+  - id: n14
+    type: t
+    data:
+      v: 'a: b'
+  - id: n15
+    type: t
+    data:
+      v: 'a #b'
+  - id: n16
+    type: t
+    data:
+      v: a#b
+  - id: n17
+    type: t
+    data:
+      v: '#'
+  - id: n18
+    type: t
+    data:
+      v: '-'
+  - id: n19
+    type: t
+    data:
+      v: '- a'
+  - id: n20
+    type: t
+    data:
+      v: -a
+  - id: n21
+    type: t
+    data:
+      v: '?'
+  - id: n22
+    type: t
+    data:
+      v: '? a'
+  - id: n23
+    type: t
+    data:
+      v: ':'
+  - id: n24
+    type: t
+    data:
+      v: ': a'
+  - id: n25
+    type: t
+    data:
+      v: '[a]'
+  - id: n26
+    type: t
+    data:
+      v: '{a}'
+  - id: n27
+    type: t
+    data:
+      v: a,b
+  - id: n28
+    type: t
+    data:
+      v: a, b
+  - id: n29
+    type: t
+    data:
+      v: '&a'
+  - id: n30
+    type: t
+    data:
+      v: '*a'
+  - id: n31
+    type: t
+    data:
+      v: '!a'
+  - id: n32
+    type: t
+    data:
+      v: '|'
+  - id: n33
+    type: t
+    data:
+      v: '> a'
+  - id: n34
+    type: t
+    data:
+      v: '''a'''
+  - id: n35
+    type: t
+    data:
+      v: '"a"'
+  - id: n36
+    type: t
+    data:
+      v: '%a'
+  - id: n37
+    type: t
+    data:
+      v: '@a'
+  - id: n38
+    type: t
+    data:
+      v: '`a`'
+  - id: n39
+    type: t
+    data:
+      v: a'b
+  - id: n40
+    type: t
+    data:
+      v: a"b
+  - id: n41
+    type: t
+    data:
+      v: a\b
+  - id: n42
+    type: t
+    data:
+      v: |-
+        line
+        break
+  - id: n43
+    type: t
+    data:
+      v: |
+        trail
+  - id: n44
+    type: t
+    data:
+      v: |2-
+        lead
+  - id: n45
+    type: t
+    data:
+      v: |-
+        a
+
+        b
+  - id: n46
+    type: t
+    data:
+      v: |+
+        a
+
+  - id: n47
+    type: t
+    data:
+      v: "a \nb"
+  - id: n48
+    type: t
+    data:
+      v: |-
+        a
+         b
+  - id: n49
+    type: t
+    data:
+      v: |2-
+         a
+        b
+  - id: n50
+    type: t
+    data:
+      v: "a\r\nb"
+  - id: n51
+    type: t
+    data:
+      v: "tab\tin"
+  - id: n52
+    type: t
+    data:
+      v: "\ttab"
+  - id: n53
+    type: t
+    data:
+      v: é
+  - id: n54
+    type: t
+    data:
+      v: 日本語
+  - id: n55
+    type: t
+    data:
+      v: "emoji \U0001F600"
+  - id: n56
+    type: t
+    data:
+      v: "bell\a"
+  - id: n57
+    type: t
+    data:
+      v: "nul\0"
+  - id: n58
+    type: t
+    data:
+      v: "bom\uFEFF"
+  - id: n59
+    type: t
+    data:
+      v: "nel\N"
+  - id: n60
+    type: t
+    data:
+      v: 'ls         x'
+  - id: n61
+    type: t
+    data:
+      v: nbsp x
+  - id: n62
+    type: t
+    data:
+      v: "1"
+  - id: n63
+    type: t
+    data:
+      v: "-1"
+  - id: n64
+    type: t
+    data:
+      v: "+1"
+  - id: n65
+    type: t
+    data:
+      v: "1.5"
+  - id: n66
+    type: t
+    data:
+      v: "1e3"
+  - id: n67
+    type: t
+    data:
+      v: "1_000"
+  - id: n68
+    type: t
+    data:
+      v: ".5"
+  - id: n69
+    type: t
+    data:
+      v: "5."
+  - id: n70
+    type: t
+    data:
+      v: "0x1f"
+  - id: n71
+    type: t
+    data:
+      v: "0o17"
+  - id: n72
+    type: t
+    data:
+      v: "0b11"
+  - id: n73
+    type: t
+    data:
+      v: "017"
+  - id: n74
+    type: t
+    data:
+      v: "08"
+  - id: n75
+    type: t
+    data:
+      v: "1:30"
+  - id: n76
+    type: t
+    data:
+      v: "1:30:00"
+  - id: n77
+    type: t
+    data:
+      v: "12:30:45.5"
+  - id: n78
+    type: t
+    data:
+      v: "2001-12-14"
+  - id: n79
+    type: t
+    data:
+      v: "2001-12-14t21:59:43.10-05:00"
+  - id: n80
+    type: t
+    data:
+      v: 2001-12-14 21:59:43.10 -5
+  - id: n81
+    type: t
+    data:
+      v: "2001-1-1"
+  - id: n82
+    type: t
+    data:
+      v: 2001-13-01
+  - id: n83
+    type: t
+    data:
+      v: 2001-02-30
+  - id: n84
+    type: t
+    data:
+      v: "123456789012345678901234567890"
+  - id: n85
+    type: t
+    data:
+      v: "-.inf"
+  - id: n86
+    type: t
+    data:
+      v: ".inf"
+  - id: n87
+    type: t
+    data:
+      v: ".NaN"
+  - id: n88
+    type: t
+    data:
+      v: <<
+  - id: n89
+    type: t
+    data:
+      v: =
+  - id: n90
+    type: t
+    data:
+      v: "0"
+  - id: n91
+    type: t
+    data:
+      v: "00"
+  - id: n92
+    type: t
+    data:
+      v: "-0"
+  - id: n93
+    type: t
+    data:
+      v: "+0"
+  - id: n94
+    type: t
+    data:
+      v: .
+  - id: n95
+    type: t
+    data:
+      v: ..
+  - id: n96
+    type: t
+    data:
+      v: '...'
+  - id: n97
+    type: t
+    data:
+      v: '---'
+  - id: n98
+    type: t
+    data:
+      v: '--- a'
+  - id: n99
+    type: t
+    data:
+      v: '...x'
+  - id: n100
+    type: t
+    data:
+      v: a---
+  - id: n101
+    type: t
+    data:
+      v: é́
+edges: []

@@ -1,0 +1,13 @@
+name: trigger2
+sharing: personal
+enabled: true
+trigger:
+  type: webhook
+nodes:
+  - id: x
+    type: agent
+  - id: t
+    type: trigger
+    data:
+      triggerType: webhook
+edges: []

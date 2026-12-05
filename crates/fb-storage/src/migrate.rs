@@ -1,0 +1,340 @@
+//! Schema migrations. The statements are the ones of the Go implementation
+//! (`internal/storage/postgres/postgres.go`), kept verbatim so both
+//! implementations create and accept the same schema (specs 2.2.2, 7.5.0).
+//!
+//! There is no version table: every statement is idempotent and runs on every
+//! boot. Unlike the Go version the whole batch runs in one transaction under
+//! an advisory lock, so replicas booting at once cannot race on catalog
+//! changes (specs 14.2.6).
+
+use sqlx::PgPool;
+
+use crate::error::{Error, Result};
+
+/// Key of the advisory lock that serialises migrations across processes.
+const MIGRATION_LOCK_KEY: i64 = 0x0066_6f72_6765_6278;
+
+/// Ordered, idempotent migration statements.
+pub const MIGRATIONS: &[&str] = &[
+    "CREATE EXTENSION IF NOT EXISTS vector",
+    // --- Core storage tables ---
+    "CREATE TABLE IF NOT EXISTS tasks (
+			id TEXT PRIMARY KEY,
+			status TEXT NOT NULL DEFAULT 'pending',
+			prompt TEXT NOT NULL,
+			result TEXT,
+			provider TEXT,
+			model TEXT,
+			user_id TEXT,
+			session_id TEXT,
+			cost DOUBLE PRECISION DEFAULT 0,
+			tokens_in INTEGER DEFAULT 0,
+			tokens_out INTEGER DEFAULT 0,
+			error TEXT,
+			created_at TIMESTAMPTZ NOT NULL,
+			started_at TIMESTAMPTZ,
+			completed_at TIMESTAMPTZ
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)",
+    "CREATE TABLE IF NOT EXISTS sessions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			provider TEXT,
+			model TEXT,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE TABLE IF NOT EXISTS messages (
+			id TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+			role TEXT NOT NULL,
+			content TEXT,
+			tool_calls TEXT,
+			tool_results TEXT,
+			created_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id)",
+    "CREATE TABLE IF NOT EXISTS audit_log (
+			id TEXT PRIMARY KEY,
+			timestamp TIMESTAMPTZ NOT NULL,
+			user_id TEXT,
+			task_id TEXT,
+			action TEXT NOT NULL,
+			tool TEXT,
+			decision TEXT NOT NULL,
+			reason TEXT
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_log(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_task ON audit_log(task_id)",
+    "CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			email TEXT UNIQUE,
+			password_hash TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT 'viewer',
+			team_ids TEXT,
+			disabled BOOLEAN NOT NULL DEFAULT FALSE
+		)",
+    "CREATE TABLE IF NOT EXISTS automations (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			created_by TEXT NOT NULL,
+			sharing TEXT NOT NULL DEFAULT 'personal',
+			team_id TEXT,
+			trigger_config TEXT NOT NULL DEFAULT '{}',
+			nodes TEXT NOT NULL DEFAULT '[]',
+			edges TEXT NOT NULL DEFAULT '[]',
+			enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_automations_user ON automations(created_by)",
+    "CREATE INDEX IF NOT EXISTS idx_automations_team ON automations(team_id)",
+    "CREATE TABLE IF NOT EXISTS apps (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			created_by TEXT NOT NULL,
+			sharing TEXT NOT NULL DEFAULT 'personal',
+			team_id TEXT,
+			status TEXT NOT NULL DEFAULT 'draft',
+			tools TEXT NOT NULL DEFAULT '[]',
+			config TEXT NOT NULL DEFAULT '{}',
+			url TEXT NOT NULL DEFAULT '',
+			enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_apps_user ON apps(created_by)",
+    "CREATE INDEX IF NOT EXISTS idx_apps_team ON apps(team_id)",
+    "CREATE TABLE IF NOT EXISTS providers (
+			id TEXT PRIMARY KEY,
+			type TEXT NOT NULL,
+			name TEXT NOT NULL,
+			config_encrypted TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)",
+    // Names are now derived from type (specs/3.1.2). Drop the legacy
+    // per-row UNIQUE on name and enforce one row per type instead.
+    "ALTER TABLE providers DROP CONSTRAINT IF EXISTS providers_name_key",
+    "CREATE UNIQUE INDEX IF NOT EXISTS providers_type_unique ON providers(type)",
+    "CREATE TABLE IF NOT EXISTS agents (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			system_prompt TEXT NOT NULL DEFAULT '',
+			provider TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			tools TEXT NOT NULL DEFAULT '[]',
+			sharing TEXT NOT NULL DEFAULT 'personal',
+			team_id TEXT,
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(created_by)",
+    "CREATE INDEX IF NOT EXISTS idx_agents_team ON agents(team_id)",
+    "ALTER TABLE agents DROP COLUMN IF EXISTS role",
+    // --- Brain tables ---
+    "CREATE TABLE IF NOT EXISTS brains (
+			id TEXT PRIMARY KEY,
+			automation_id TEXT NOT NULL UNIQUE,
+			embedding_provider TEXT NOT NULL DEFAULT '',
+			embedding_model TEXT NOT NULL DEFAULT '',
+			embedding_dimension INTEGER NOT NULL DEFAULT 0,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)",
+    "CREATE TABLE IF NOT EXISTS brain_files (
+			id TEXT PRIMARY KEY,
+			brain_id TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+			title TEXT NOT NULL,
+			content TEXT NOT NULL DEFAULT '',
+			embedding vector,
+			cluster_id INTEGER,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			created_by TEXT NOT NULL DEFAULT 'agent'
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_brain_files_brain ON brain_files(brain_id)",
+    "ALTER TABLE brain_files ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ",
+    "CREATE INDEX IF NOT EXISTS idx_brain_files_active ON brain_files(brain_id) WHERE deleted_at IS NULL",
+    "CREATE TABLE IF NOT EXISTS brain_links (
+			source_file_id TEXT NOT NULL REFERENCES brain_files(id) ON DELETE CASCADE,
+			target_file_id TEXT NOT NULL REFERENCES brain_files(id) ON DELETE CASCADE,
+			PRIMARY KEY (source_file_id, target_file_id)
+		)",
+    "CREATE TABLE IF NOT EXISTS brain_hashtags (
+			file_id TEXT NOT NULL REFERENCES brain_files(id) ON DELETE CASCADE,
+			tag TEXT NOT NULL,
+			PRIMARY KEY (file_id, tag)
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_brain_hashtags_tag ON brain_hashtags(tag)",
+    "CREATE TABLE IF NOT EXISTS brain_graph (
+			brain_id TEXT PRIMARY KEY REFERENCES brains(id) ON DELETE CASCADE,
+			clusters JSONB NOT NULL DEFAULT '[]',
+			nodes JSONB NOT NULL DEFAULT '[]',
+			computed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)",
+    "CREATE TABLE IF NOT EXISTS dream_proposals (
+			id TEXT PRIMARY KEY,
+			brain_id TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+			snapshot JSONB NOT NULL DEFAULT '{}',
+			changes JSONB NOT NULL DEFAULT '[]',
+			summary TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			resolved_at TIMESTAMPTZ,
+			resolved_by TEXT
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_dream_proposals_brain ON dream_proposals(brain_id)",
+    // --- Appended after the Go schema (specs 7.4.3.2) ---
+    // Task tokens (fb-tasktoken, specs 14.3.6). Only the SHA-256 of a token is
+    // stored, never the token.
+    "CREATE TABLE IF NOT EXISTS task_tokens (
+			token_hash TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			task_id TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			expires_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_task_tokens_task ON task_tokens(task_id)",
+    "CREATE INDEX IF NOT EXISTS idx_task_tokens_expires ON task_tokens(expires_at)",
+    // Task claim (fb-engine, specs 14.3.3): which worker, since when, last
+    // heartbeat. Heartbeats are judged by the database clock.
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS claimed_by TEXT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_heartbeat ON tasks(heartbeat_at) WHERE status = 'running'",
+    // Step journal (fb-engine, specs 15.1.4, 15.2.0). Append-only: the crate
+    // offers no update or delete of a row. `position` orders the steps of a
+    // run; `started_position` links a finished row to the started row it
+    // completes (specs 15.2.3, 15.2.5).
+    "CREATE TABLE IF NOT EXISTS task_steps (
+			task_id TEXT NOT NULL REFERENCES tasks(id),
+			position BIGINT NOT NULL,
+			step_type TEXT NOT NULL,
+			status TEXT NOT NULL,
+			parent_position BIGINT,
+			started_position BIGINT,
+			triggered_by TEXT NOT NULL,
+			worker_id TEXT NOT NULL,
+			started_at TIMESTAMPTZ NOT NULL,
+			ended_at TIMESTAMPTZ,
+			input JSONB NOT NULL DEFAULT '{}',
+			output JSONB,
+			tokens_in BIGINT NOT NULL DEFAULT 0,
+			tokens_out BIGINT NOT NULL DEFAULT 0,
+			cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+			PRIMARY KEY (task_id, position)
+		)",
+    // Human decisions waiting for an answer from any gateway replica
+    // (fb-engine, specs 14.3.5).
+    "CREATE TABLE IF NOT EXISTS task_approvals (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL,
+			tool_call_id TEXT NOT NULL,
+			tool TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'pending',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			resolved_at TIMESTAMPTZ,
+			resolved_by TEXT
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_task_approvals_task ON task_approvals(task_id)",
+];
+
+/// Runs every migration in one transaction, serialised across processes.
+pub(crate) async fn run(pool: &PgPool) -> Result<()> {
+    let migrate_err = |context: &str| {
+        let context = context.to_owned();
+        move |source| Error::Migrate { context, source }
+    };
+
+    let mut tx = pool.begin().await.map_err(migrate_err("begin"))?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(MIGRATION_LOCK_KEY)
+        .execute(&mut *tx)
+        .await
+        .map_err(migrate_err("advisory lock"))?;
+    for statement in MIGRATIONS {
+        sqlx::query(*statement)
+            .execute(&mut *tx)
+            .await
+            .map_err(migrate_err(statement))?;
+    }
+    tx.commit().await.map_err(migrate_err("commit"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_statement_is_idempotent() {
+        for statement in MIGRATIONS {
+            assert!(
+                statement.contains("IF NOT EXISTS") || statement.contains("IF EXISTS"),
+                "not idempotent: {statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_has_every_go_table() {
+        let tables = [
+            "tasks",
+            "sessions",
+            "messages",
+            "audit_log",
+            "users",
+            "automations",
+            "apps",
+            "providers",
+            "agents",
+            "brains",
+            "brain_files",
+            "brain_links",
+            "brain_hashtags",
+            "brain_graph",
+            "dream_proposals",
+            "task_tokens",
+            "task_steps",
+            "task_approvals",
+        ];
+        for table in tables {
+            let needle = format!("CREATE TABLE IF NOT EXISTS {table} (");
+            assert_eq!(
+                MIGRATIONS.iter().filter(|m| m.contains(&needle)).count(),
+                1,
+                "{table}"
+            );
+        }
+    }
+
+    #[test]
+    fn appended_statements_never_touch_the_go_ones() {
+        // The Go schema ends with the dream_proposals index; everything after
+        // it is additive (specs 7.4.3.2, 7.4.4.1).
+        let boundary = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("idx_dream_proposals_brain"))
+            .unwrap();
+        for statement in &MIGRATIONS[boundary + 1..] {
+            assert!(
+                statement.starts_with("CREATE TABLE IF NOT EXISTS")
+                    || statement.starts_with("CREATE INDEX IF NOT EXISTS")
+                    || statement.starts_with("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn extension_comes_first() {
+        assert_eq!(MIGRATIONS[0], "CREATE EXTENSION IF NOT EXISTS vector");
+    }
+}

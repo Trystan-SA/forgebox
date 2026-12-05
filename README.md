@@ -23,7 +23,7 @@ without risk to host infrastructure.
 
 ## Quick Start
 
-Requires Docker. Everything else (Go, Node, Postgres) runs in containers.
+Requires Docker. Everything else (Rust, Node, Postgres) runs in containers.
 
 ```bash
 # Set provider API keys (or skip and add them later from the dashboard)
@@ -45,7 +45,7 @@ Services:
 
 | Service   | Port | Description                                         |
 | --------- | ---- | --------------------------------------------------- |
-| backend   | 8420 | Go API server (gateway)                             |
+| backend   | 8420 | Rust API server (gateway)                             |
 | backend   | 8421 | gRPC listener                                       |
 | dashboard | 3000 | Vite dev server (web UI)                            |
 | postgres  | 5432 | Required — single store for everything (+ pgvector) |
@@ -59,9 +59,8 @@ make build            # Compile all binaries to ./bin/
 make build-agent      # Build the in-VM guest agent (statically linked)
 make dev              # Hot-reload dev server
 make test             # Unit tests
-make test-integration # Integration tests (requires KVM)
-make test-e2e         # End-to-end tests (requires KVM)
-make lint             # golangci-lint
+make test-integration # Integration tests (requires PostgreSQL)
+make lint             # rustfmt + clippy
 make rootfs           # Build the default microVM rootfs image
 ```
 

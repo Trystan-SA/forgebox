@@ -1,0 +1,63 @@
+name: 'Nightly: report'
+description: |-
+  line1
+  line2
+sharing: team
+enabled: true
+trigger:
+  cron: 0 2 * * *
+  type: schedule
+nodes:
+  - id: n1
+    type: trigger
+    position: [10, 20]
+    data:
+      big: 1e+21
+      cron: 0 2 * * *
+      emptyMap: {}
+      f: 1.5
+      label: "true"
+      list:
+        - 1
+        - a b
+        - k: v
+        - []
+      "n": 1
+      neg: -3
+      nul: null
+      s1: "yes"
+      s2: '#hash'
+      s3: it's
+      s4: 'a: b'
+      s5: ""
+      s6: ' lead'
+      s7: "tab\there"
+      s8: héllo ✓
+      s9: '- dash'
+      s10: "123"
+      s11: "null"
+      s12: "2020-01-01"
+      s13: 'trail '
+      s14: |
+        a
+        b
+      s15: "~"
+      s16: "1e3"
+      s17: "0x1F"
+      s18: '{x}'
+      s19: '@at'
+      s20: a"q
+      s21: "on"
+      triggerType: schedule
+      "y": "n"
+  - id: n2
+    type: agent
+    position: [1, 2]
+  - id: n3
+    type: x
+edges:
+  - from: n1
+    to: n2
+    sourceHandle: out
+  - from: n2
+    to: n3

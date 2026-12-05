@@ -30,9 +30,14 @@ fb-providers = { path = "crates/fb-providers" }
 fb-brain = { path = "crates/fb-brain" }
 fb-permissions = { path = "crates/fb-permissions" }
 fb-telemetry = { path = "crates/fb-telemetry" }
+fb-storage = { path = "crates/fb-storage" }
+fb-tasktoken = { path = "crates/fb-tasktoken" }
+fb-events = { path = "crates/fb-events" }
 fb-sessions = { path = "crates/fb-sessions" }
 fb-vm = { path = "crates/fb-vm" }
 fb-plugins = { path = "crates/fb-plugins" }
+fb-engine = { path = "crates/fb-engine" }
+fb-gateway = { path = "crates/fb-gateway" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

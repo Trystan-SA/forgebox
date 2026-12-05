@@ -6,8 +6,8 @@
   "remoteUser": "vscode",
 
   "features": {
-    "ghcr.io/devcontainers/features/go:1": {
-      "version": "1.23"
+    "ghcr.io/devcontainers/features/rust:1": {
+      "profile": "default"
     },
     "ghcr.io/devcontainers/features/node:1": {
       "version": "22"
@@ -20,18 +20,14 @@
   "customizations": {
     "vscode": {
       "extensions": [
-        "golang.Go",
+        "rust-lang.rust-analyzer",
         "dbaeumer.vscode-eslint",
         "bradlc.vscode-tailwindcss",
         "esbenp.prettier-vscode",
         "humao.rest-client"
       ],
       "settings": {
-        "go.gopath": "/home/vscode/go",
-        "go.toolsManagement.autoUpdate": true,
-        "editor.formatOnSave": true,
-        "go.lintTool": "golangci-lint",
-        "go.lintFlags": ["--fast"]
+        "editor.formatOnSave": true
       }
     }
   },
@@ -45,7 +41,7 @@
     "5432": { "label": "PostgreSQL", "onAutoForward": "silent" }
   },
 
-  "postCreateCommand": "cd /workspace && go mod tidy && cd web && npm install",
+  "postCreateCommand": "cd /workspace && cargo fetch && cd web && npm install",
   "postStartCommand": "",
 
   "shutdownAction": "stopCompose"

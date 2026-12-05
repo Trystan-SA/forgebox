@@ -1,0 +1,17 @@
+name: trigger
+sharing: personal
+enabled: true
+trigger:
+  type: manual
+nodes:
+  - id: t
+    type: trigger
+    data:
+      cron: 5
+      triggerType: ""
+  - id: t2
+    type: trigger
+    data:
+      cron: '* * * * *'
+      triggerType: cron
+edges: []

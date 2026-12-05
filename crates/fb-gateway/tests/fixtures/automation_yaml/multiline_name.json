@@ -1,0 +1,8 @@
+{
+ "name": "multi\nline",
+ "sharing": "a: b",
+ "enabled": true,
+ "description": "x\n\n",
+ "nodes": "[]",
+ "edges": "[]"
+}

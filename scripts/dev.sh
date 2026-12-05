@@ -18,10 +18,9 @@ fi
 
 # Check prerequisites
 echo "==> Checking prerequisites..."
-command -v go >/dev/null 2>&1 || { echo "ERROR: go is not installed"; exit 1; }
+command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo is not installed"; exit 1; }
 
-GO_VERSION=$(go version | grep -oP 'go\d+\.\d+')
-echo "    Go: ${GO_VERSION}"
+echo "    Rust: $(rustc --version)"
 
 if [ -e /dev/kvm ]; then
     echo "    KVM: available"

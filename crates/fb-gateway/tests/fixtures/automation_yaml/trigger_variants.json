@@ -1,0 +1,7 @@
+{
+ "name": "trigger",
+ "sharing": "personal",
+ "enabled": true,
+ "nodes": "[{\"id\": \"t\", \"type\": \"trigger\", \"data\": {\"cron\": 5, \"triggerType\": \"\"}}, {\"id\": \"t2\", \"type\": \"trigger\", \"data\": {\"triggerType\": \"cron\", \"cron\": \"* * * * *\"}}]",
+ "edges": "[]"
+}

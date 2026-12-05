@@ -1,0 +1,51 @@
+[package]
+name = "fb-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ForgeBox gateway: HTTP API, WebSocket fan-out and dashboard serving (port of internal/gateway)"
+
+[lints]
+workspace = true
+
+[features]
+# Enables the tests that need a live PostgreSQL (FORGEBOX_TEST_DATABASE_URL).
+integration = []
+# Embeds web/build into the binary (the directory must exist at compile time).
+embed-dashboard = ["dep:rust-embed"]
+
+[dependencies]
+async-trait.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+bytes.workspace = true
+chrono.workspace = true
+fb-auth.workspace = true
+fb-brain.workspace = true
+fb-config.workspace = true
+fb-crypto.workspace = true
+fb-engine.workspace = true
+fb-events.workspace = true
+fb-plugins.workspace = true
+fb-sdk.workspace = true
+fb-tasktoken.workspace = true
+futures.workspace = true
+getrandom = { version = "0.3", features = ["std"] }
+mime_guess = "2"
+rust-embed = { version = "8", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = "0.7"
+tower-http = { version = "0.6", features = ["timeout"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+fb-storage = { workspace = true, features = ["mocks"] }
+http-body-util = "0.1"
+mockall = "0.14"
+tempfile = "3"
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }

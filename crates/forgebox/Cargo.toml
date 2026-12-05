@@ -1,0 +1,44 @@
+[package]
+name = "forgebox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ForgeBox server and CLI (port of cmd/forgebox)"
+
+[lints]
+workspace = true
+
+[features]
+# Embeds web/build into the binary (the directory must exist at compile time).
+embed-dashboard = ["fb-gateway/embed-dashboard"]
+
+[[bin]]
+name = "forgebox"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+async-trait.workspace = true
+fb-brain.workspace = true
+fb-config.workspace = true
+fb-crypto.workspace = true
+fb-engine.workspace = true
+fb-events.workspace = true
+fb-gateway.workspace = true
+fb-permissions.workspace = true
+fb-plugins.workspace = true
+fb-sdk.workspace = true
+fb-storage.workspace = true
+fb-tasktoken.workspace = true
+fb-telemetry.workspace = true
+fb-vm.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = "0.7"
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

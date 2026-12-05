@@ -21,13 +21,12 @@ need to set up your development environment, write quality code, and get your ch
 
 | Dependency       | Minimum Version | Purpose                          |
 |------------------|-----------------|----------------------------------|
-| Go               | 1.23+           | Primary language                 |
+| Rust             | stable (edition 2024) | Primary language           |
 | Linux kernel     | 5.10+           | KVM support for Firecracker      |
 | Firecracker      | 1.6+            | MicroVM runtime                  |
 | Docker           | 24+             | Building rootfs images           |
 | Make             | 4.0+            | Build automation                 |
-| golangci-lint    | 1.61+           | Linter                           |
-| gofumpt          | 0.7+            | Code formatter                   |
+| watchexec        | latest          | Hot-reload (`make dev`)          |
 
 ### Getting Started
 
@@ -36,8 +35,8 @@ need to set up your development environment, write quality code, and get your ch
 git clone https://github.com/forgebox-dev/forgebox.git
 cd forgebox
 
-# Install Go dependencies
-make deps
+# Fetch Rust dependencies and the musl target
+make dev-setup
 
 # Verify KVM is available (required for integration tests)
 ls -la /dev/kvm
@@ -66,21 +65,20 @@ Linux VM in `deploy/dev-vm/`. Nested virtualization must be enabled.
 
 ### Editor Setup
 
-We recommend VS Code or GoLand. A `.editorconfig` is provided at the repo root.
-For VS Code, install the Go extension and set `"go.formatTool": "gofumpt"` in your
-workspace settings.
+We recommend VS Code with rust-analyzer, or RustRover. A `.editorconfig` is provided at the repo root.
 
 ## Code Style
 
-ForgeBox follows strict Go style conventions enforced by CI.
+ForgeBox follows strict Rust style conventions enforced by CI.
 
-- **Formatter:** `gofumpt` (a stricter superset of `gofmt`). Run `make fmt` before committing.
-- **Linter:** `golangci-lint` with the configuration in `.golangci.yml`. Run `make lint`.
-- **Error wrapping:** Always wrap errors with `fmt.Errorf("context: %w", err)`. Never discard errors silently.
-- **Logging:** Use `log/slog` exclusively. No `fmt.Println` or `log.Printf` in production code.
-- **Context:** Every exported function that performs I/O or may block must accept `context.Context` as its first parameter.
-- **Naming:** Follow standard Go naming conventions. Avoid stutter (e.g., `vm.VMConfig` is wrong; `vm.Config` is correct).
-- **Comments:** All exported types, functions, and methods must have doc comments.
+- **Formatter:** `rustfmt`. Run `make fmt` before committing.
+- **Linter:** `clippy` with `-D warnings`, configured in `Cargo.toml` and `clippy.toml`. Run `make lint`.
+- **Errors:** `thiserror` in libraries, `anyhow` with `.context()` in binaries. No `unwrap` or `expect` outside tests. Never swallow an error.
+- **Logging:** Use `tracing` exclusively (JSON subscriber). No `println!` in production code.
+- **Async:** I/O functions are `async` and cancel-safe. Prefer `tokio::sync::mpsc` over `Mutex`; document task ownership.
+- **Naming:** Avoid stutter (e.g., `vm::VmConfig` is wrong; `vm::Config` is correct).
+- **Comments:** None in source code. Record decisions, constraints and rationale in the matching `specs/` chapter, in the same commit.
+- **Unsafe:** `unsafe_code` is forbidden workspace-wide.
 
 ```bash
 # Format all code
@@ -90,7 +88,7 @@ make fmt
 make lint
 
 # Run both
-make check
+make fmt lint
 ```
 
 ## Running Tests
@@ -135,11 +133,9 @@ make test-all   # unit + integration + e2e
 ### Test Conventions
 
 - Use table-driven tests wherever possible.
-- Name test files `*_test.go` in the same package as the code under test.
-- Integration tests must use the `//go:build integration` directive.
-- E2E tests live in `test/e2e/` and use the `//go:build e2e` directive.
-- Use `testify/assert` and `testify/require` for assertions.
-- Provide `t.Helper()` in all test helper functions.
+- Unit tests live in a `#[cfg(test)] mod tests` next to the code under test.
+- Integration tests live in `tests/` and sit behind the `integration` cargo feature.
+- Use `rstest` for tables and `mockall` for trait mocks.
 
 ## Pull Request Process
 

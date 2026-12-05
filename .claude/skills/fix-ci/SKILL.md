@@ -26,6 +26,8 @@ Branch or PR CI is failing and needs a fast, iterative path to green checks.
 - Fix one actionable failure at a time.
 - Prefer minimal, low-risk changes before broader refactors.
 - Keep `gh pr checks` as the source of truth for overall PR CI state.
+- Any code this skill changes follows `CLAUDE.md` (Method): the domain's words (DDD), the rule in `specs/` updated in the same change when behaviour changes (SDD), and a test for what changed, run before reporting (TDD). A failure that reveals a bug gets a test that reproduces it before the fix.
+- Never get a check green by deleting, skipping, `#[ignore]`-ing or loosening a test. Fix the code, or change the assertion only when the behaviour it pinned really changed and the spec says so.
 
 ## Output
 

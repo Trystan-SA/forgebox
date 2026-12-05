@@ -17,7 +17,8 @@ Check the diff against the branch's base and remove AI-generated slop introduced
 
 ## Guardrails
 
-- Keep behavior unchanged unless fixing a clear bug.
+- Keep behavior unchanged unless fixing a clear bug. A bug fix follows `CLAUDE.md` (Method): a test that reproduces it first, and the spec updated if the rule was wrong.
+- Never remove or loosen a test as slop.
 - Prefer minimal, focused edits over broad rewrites.
 - After editing, rerun the checks that verified the change (tests, type check, and the driver skill for UI work) and report their results.
 - Revert any edit whose check fails.

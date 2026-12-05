@@ -94,4 +94,5 @@ Summarize fixes applied, comments addressed, comments deferred (with reason), an
 - Don't rewrite history on a branch others may have pulled. If a rebase or force-push looks necessary, clear it with the user first.
 - Don't tweak a test's expected values just to get a pass. Only change an assertion when the behaviour genuinely changed and the assertion was pinned to the old behaviour.
 - Never skip hooks (`--no-verify`).
+- Any code this skill changes follows `CLAUDE.md` (Method): the domain's words (DDD), the rule in `specs/` updated in the same change when behaviour changes (SDD), and a test for what changed, run before reporting (TDD). A review comment that asks for a behaviour change is not a mechanical fix: it needs its spec rule and its test.
 - `gh pr ready` only when all checks are green and no unresolved review comments remain.

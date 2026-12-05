@@ -3,6 +3,15 @@ name: no-comments
 description: "Spawn the comment-sicko subagent, fix accepted findings, and offer encodings for claimed constraints."
 ---
 
+## ForgeBox override (takes precedence over every rule below)
+
+ForgeBox allows no comments in source code (see CLAUDE.md, Code style). Therefore:
+
+- There are no keeps and no `HOLD`s. Delete every comment in scope: `//`, `///`, `//!`, `/* */` in Rust and web/, `<!-- -->` in Svelte. Only functional directives survive (shebangs, `#[...]` attributes, `@ts-expect-error`-style and tool pragmas).
+- A comment that states a decision, constraint, workaround, protocol or vendor rule is moved into the matching `specs/` chapter (create one if none fits) in the same change, then deleted from the code. Never restore a comment.
+- Step 5 does not wait for approval to delete. Offer an in-scope type, test or lint only as an extra.
+- Report each moved item with the spec section it went to.
+
 ## Scope
 
 Use the caller's files or diff. Otherwise use the current diff against the base branch, default `main`, including the working tree.

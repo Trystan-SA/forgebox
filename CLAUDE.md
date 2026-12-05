@@ -58,7 +58,8 @@ Make targets: `build`, `build-agent`, `dev`, `dev-setup`, `test`, `test-integrat
 - Logging: `tracing` with a JSON subscriber only. Pass explicitly, no global state beyond the subscriber.
 - Async I/O functions are cancel-safe.
 - No type-name stutter (`vm::Config`, not `vm::VmConfig`).
-- Prefer `tokio::sync::mpsc` over `Mutex`; document task ownership.
+- Prefer `tokio::sync::mpsc` over `Mutex`; task ownership is recorded in the specs, not in the code.
+- **No comments in source code.** No `//`, `///`, `//!`, `/* */` (Rust), no `//` or `/* */` or `<!-- -->` (web/ TS, Svelte, SCSS). Comments go stale and mislead. Names, types and tests carry the meaning; every *why*, constraint, workaround or decision goes in the relevant `specs/` chapter in the same commit. Only functional directives stay (shebangs, `#[...]` attributes, `@ts-expect-error`-style pragmas, tool pragmas). Config, Dockerfile, Makefile and shell scripts are out of scope for this rule.
 
 ## Frontend
 

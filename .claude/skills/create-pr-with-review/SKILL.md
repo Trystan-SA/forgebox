@@ -63,6 +63,10 @@ When lint fails, classify the failure before stopping:
 
 3. **Unfixable code issues** (rule violations the autofixer can't resolve, e.g. type errors masquerading as lint, logic-level rules): show the actionable lines and STOP. Wait for user.
 
+**Comment gate (ForgeBox: no comments in source code):**
+
+Before lint, scan the diff against the base for added comments (`//`, `///`, `//!`, `/* */`, `<!-- -->`; ignore functional directives). If any exist, run the `no-comments` skill on the diff: it deletes them and moves every decision, constraint or workaround into the relevant `specs/` chapter. Commit the result separately (`refactor: strip comments, record decisions in specs`), then re-run lint, build and test.
+
 **Build / test failures — never auto-fix.** Stop and report.
 
 If a check stops the run:
@@ -94,7 +98,7 @@ Brief the subagent with:
 - The base ref and head ref.
 - Instruction to review on **four axes**:
   1. **Security** — auth, input validation, secrets, injection, timing attacks, RBAC bypass.
-  2. **Code quality** — bugs, dead code, error handling gaps, race conditions, test coverage of new logic.
+  2. **Code quality** — any comment left in source code (forbidden by CLAUDE.md), bugs, dead code, error handling gaps, race conditions, test coverage of new logic.
   3. **Architecture** — boundary violations, abstraction leaks, coupling, deviations from established patterns in the repo.
   4. **Domain / business rules** — for projects with a `/specs/` directory or equivalent, verify the change matches the spec; flag undocumented behavior changes.
 - Output format: findings grouped under `### Critical`, `### High`, `### Medium`. Skip Low. Each finding cites `file:line — <one-line summary> (<axis>)`.

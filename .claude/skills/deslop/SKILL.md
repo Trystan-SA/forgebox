@@ -9,7 +9,7 @@ Check the diff against the branch's base and remove AI-generated slop introduced
 
 ## Focus Areas
 
-- Extra comments that are unnecessary or inconsistent with local style
+- Every comment in the diff (`//`, `///`, `//!`, `/* */`, `<!-- -->`). ForgeBox allows none: delete them all, except functional directives. If a deleted comment carried a decision, constraint or workaround, move it to the relevant `specs/` chapter in the same change
 - Defensive checks or try/catch blocks that are abnormal for trusted code paths
 - Casts to `any` used only to bypass type issues
 - Deeply nested code that should be simplified with early returns

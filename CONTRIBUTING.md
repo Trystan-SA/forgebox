@@ -77,7 +77,7 @@ ForgeBox follows strict Rust style conventions enforced by CI.
 - **Logging:** Use `tracing` exclusively (JSON subscriber). No `println!` in production code.
 - **Async:** I/O functions are `async` and cancel-safe. Prefer `tokio::sync::mpsc` over `Mutex`; document task ownership.
 - **Naming:** Avoid stutter (e.g., `vm::VmConfig` is wrong; `vm::Config` is correct).
-- **Comments:** All public items must have doc comments.
+- **Comments:** None in source code. Record decisions, constraints and rationale in the matching `specs/` chapter, in the same commit.
 - **Unsafe:** `unsafe_code` is forbidden workspace-wide.
 
 ```bash

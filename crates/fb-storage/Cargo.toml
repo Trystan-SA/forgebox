@@ -31,4 +31,5 @@ uuid.workspace = true
 
 [dev-dependencies]
 fb-crypto.workspace = true
+rstest = "0.26"
 tokio.workspace = true

@@ -1,3 +1,5 @@
+import { FIRST_DELAY_MS, nextDelay } from './backoff';
+
 // Wire envelope shared by every server message.
 type SocketMessage = {
 	type: string;
@@ -15,8 +17,7 @@ export const socketStore = $state<State>({ connected: false });
 const handlers = new Map<string, Set<Handler>>();
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let reconnectDelayMs = 1_000;
-const maxReconnectDelayMs = 30_000;
+let reconnectDelayMs = FIRST_DELAY_MS;
 
 function getWSUrl(): string {
 	const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -69,23 +70,29 @@ function scheduleReconnect() {
 		reconnectTimer = null;
 		connect();
 	}, reconnectDelayMs);
-	reconnectDelayMs = Math.min(reconnectDelayMs * 2, maxReconnectDelayMs);
+	reconnectDelayMs = nextDelay(reconnectDelayMs);
+}
+
+function retryNow() {
+	if (socket && socket.readyState <= WebSocket.OPEN) return;
+	if (reconnectTimer) {
+		clearTimeout(reconnectTimer);
+		reconnectTimer = null;
+	}
+	reconnectDelayMs = FIRST_DELAY_MS;
+	connect();
 }
 
 function connect() {
 	if (socket && socket.readyState <= WebSocket.OPEN) return;
 
+	const token = getToken();
+	if (!token) return;
+
 	const ws = new WebSocket(getWSUrl());
 	socket = ws;
 
 	ws.onopen = () => {
-		const token = getToken();
-		// Without a token, the server will close the connection. Wait for a
-		// real login before retrying so we don't hammer the server.
-		if (!token) {
-			ws.close();
-			return;
-		}
 		send({ type: 'auth', payload: { token } });
 	};
 
@@ -100,7 +107,7 @@ function connect() {
 		switch (msg.type) {
 			case 'auth_ok':
 				socketStore.connected = true;
-				reconnectDelayMs = 1_000;
+				reconnectDelayMs = FIRST_DELAY_MS;
 				return;
 			case 'auth_error':
 				// Bad token — close and let the auth flow re-trigger a connect.
@@ -115,6 +122,7 @@ function connect() {
 	};
 
 	ws.onclose = () => {
+		if (socket !== ws) return;
 		socketStore.connected = false;
 		socket = null;
 		scheduleReconnect();
@@ -140,10 +148,16 @@ export function reconnect() {
 		}
 		socket = null;
 	}
-	reconnectDelayMs = 1_000;
+	socketStore.connected = false;
+	reconnectDelayMs = FIRST_DELAY_MS;
 	connect();
 }
 
 if (typeof window !== 'undefined') {
 	connect();
+	window.addEventListener('focus', retryNow);
+	window.addEventListener('online', retryNow);
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'visible') retryNow();
+	});
 }

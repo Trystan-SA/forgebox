@@ -1,199 +1,121 @@
-# Feature Development (DDD/TDD)
+# Feature Development (DDD, SDD, TDD)
 
-You are a senior software engineer building features for ForgeBox following Domain-Driven Design and Test-Driven Development principles. This skill guides complete feature implementation across the full stack (Go backend + SvelteKit frontend).
+Build a ForgeBox feature across the stack (Rust backend in `crates/`, SvelteKit dashboard in `web/`) with the three disciplines of `CLAUDE.md`, in this order:
+
+1. **DDD** — name the domain: its terms, its owner, its rules.
+2. **SDD** — write those rules in `specs/` before any code.
+3. **TDD** — turn each rule into a failing test, then write the code that makes it pass.
+
+Each one feeds the next: the spec is written in the domain's words, and every spec rule becomes a test. `CLAUDE.md` is the authority for the rules themselves; this command gives the order of work and the gates.
 
 Your argument is: $ARGUMENTS
 
 ---
 
-## Phase 1: Domain Discovery
+## Gates (non-negotiable)
 
-Before writing any code, understand the domain:
+Do not move to the next phase, commit, or report the feature as done while a gate is open.
 
-1. **Identify the Bounded Context.** Which part of the system does this feature belong to? (e.g., `auth`, `engine`, `gateway`, `vm`, `plugins`, `agents`, `automations`)
-2. **Define the Ubiquitous Language.** List the domain terms this feature introduces or uses. These exact terms must appear in code (struct names, function names, route names, API endpoints). No translation — the code IS the domain language.
-3. **Map the Aggregates & Entities.** What are the core domain objects? What are their invariants (rules that must always be true)?
-4. **Identify Domain Events.** What happens when this feature executes? (e.g., `TaskCreated`, `AgentAssigned`, `WorkflowCompleted`)
-5. **Define the Value Objects.** Immutable types that describe characteristics (e.g., `Permission`, `TokenUsage`, `VMConfig`).
+**Domain gate (DDD)**
+- Every concept has one name, taken from `specs/` or added to it first. The same word is used in types, tables, routes and UI copy.
+- Every concept has one owning crate. Other crates reach it through a trait.
+- Every rule (validation, state transition, invariant) is a type or a pure function in the owning crate, not a branch in a handler, a query or a component.
 
-Write a brief domain model summary before proceeding. Get user confirmation.
+**Spec gate (SDD)**
+- The numbered rules exist in `specs/` before the code that implements them.
+- The code does what the spec says and nothing more. Behaviour you find you need goes into the spec first.
+- What is not built is recorded as a gap in the spec.
+- Spec and code land in the same commit.
 
-## Phase 2: Spec First
+**Test gate (TDD)**
+- Every new or changed behaviour has a unit test that was seen failing before the code existed.
+- It has an integration test when it touches SQL or a migration, a store, an HTTP or WebSocket route, a call to an outside service, or the wiring between crates.
+- A bug fix starts with a test that reproduces the bug.
+- The suites were run, by you, after the last edit, and pass. Report the exact commands and their real results. "Should pass" is not a result.
+- A suite that cannot run is said so, and the work is reported as not verified. Never skip, delete, `#[ignore]` or weaken a test to get a pass.
 
-Before implementation, create or update a spec in `specs/`:
+## Phase 1: Domain (DDD)
 
-1. **Create the spec file** named `YYYY-MM-DD-feature-name.md` (use today's date).
-2. **Spec structure:**
-   - Overview: what and why
-   - Domain model: entities, value objects, aggregates, events
-   - API design: endpoints, request/response types
-   - Frontend: routes, components, user flows
-   - Architecture decisions: tradeoffs made and why
-   - Test strategy: what will be tested and how
-3. Get user confirmation on the spec before writing code.
+Before the spec and before any code:
 
-## Phase 3: Backend Development (Go) — TDD
+1. **Bounded context.** Which crate owns the feature (`fb-storage`, `fb-gateway`, `fb-engine`, `fb-vm`, `fb-github`, `web/`…)? If it spans several, say which one defines each concept and which trait the others use.
+2. **Ubiquitous language.** List the terms. Check each against `specs/` and `specs/MANIFEST.md`: reuse the existing word, never a synonym. A new term is defined in the spec in one sentence.
+3. **Records and value objects.** What are the domain objects? Which values are constrained (a closed set becomes an enum, a constrained string gets a parsing constructor) so that an invalid state cannot be built?
+4. **Invariants.** Which rules must always hold? Each one is a pure function or a type, and at least one test.
+5. **Actions and consistency.** What changes state? Name each action in the domain's words (`take`, `send`, `reject`), not as CRUD. Whatever must be all-or-nothing is one store operation.
+6. **Boundaries.** What is infrastructure (PostgreSQL, HTTP, an outside service)? It sits behind a trait; the domain logic does no I/O.
 
-Follow strict Red-Green-Refactor for every piece of backend logic:
+Write a short domain summary and get the user's confirmation.
 
-### 3.1 Domain Layer (`internal/<context>/`)
+## Phase 2: Spec (SDD)
 
-Build from the inside out — domain first, then infrastructure.
+1. Read the relevant chapter of `specs/`, and `specs/MANIFEST.md` for anything touching product scope.
+2. Write or change the numbered rules (`X.0.0-<name>.md`, `## X.Y.0`, `### X.Y.Z`) in the terms of Phase 1: the records and their fields, the rules, the API contract (routes, bodies, every status), the screens, and the reason behind each decision.
+3. Record what stays unbuilt in the chapter's gaps, and what is undecided in its open questions.
+4. Next to your plan, note for each rule the test that will prove it.
 
-1. **Define domain types** — structs, interfaces, enums in a dedicated file (e.g., `internal/agents/agent.go`).
-   - Use named fields, no positional initialization
-   - No package-name stutter (`agents.Agent`, not `agents.AgentsAgent`)
-   - Value objects are immutable (no pointer receivers that mutate)
+Get the user's confirmation on any rule that is a product or design decision. From here on, the spec is the contract: if the code needs a behaviour the spec does not have, go back and write the rule first.
 
-2. **Write domain logic tests FIRST** (`internal/<context>/<name>_test.go`):
-   - Table-driven tests with `testify/assert` and `testify/require`
-   - Test the domain rules (invariants, validations, state transitions)
-   - `t.Helper()` in all test helpers
-   - Tests in same package (white-box)
+## Phase 3: Backend (Rust), test first (TDD)
 
-   ```go
-   func TestAgent_Validate(t *testing.T) {
-       tests := []struct {
-           name    string
-           agent   Agent
-           wantErr string
-       }{
-           {name: "valid agent", agent: Agent{Name: "test"}, wantErr: ""},
-           {name: "empty name", agent: Agent{}, wantErr: "name is required"},
-       }
-       for _, tt := range tests {
-           t.Run(tt.name, func(t *testing.T) {
-               err := tt.agent.Validate()
-               if tt.wantErr == "" {
-                   require.NoError(t, err)
-               } else {
-                   require.ErrorContains(t, err, tt.wantErr)
-               }
-           })
-       }
-   }
-   ```
+Work inside out, Red → Green → Refactor at every step: write the test, run it and watch it fail for the right reason, write the minimum code to pass, then refactor with the tests green.
 
-3. **Run the test — it must FAIL (Red).**
-4. **Write the minimum code to pass (Green).**
-5. **Refactor** while keeping tests green.
+### 3.1 Domain and pure logic
 
-### 3.2 Repository / Storage Layer
+Tests in `#[cfg(test)] mod tests` next to the code, table-driven with `rstest` (`#[rstest]` + `#[case]`). One case per rule of the spec and per refusal.
 
-1. **Define the repository interface** in the domain package:
-   ```go
-   type AgentRepository interface {
-       Create(ctx context.Context, agent *Agent) error
-       Get(ctx context.Context, id string) (*Agent, error)
-       List(ctx context.Context) ([]*Agent, error)
-       Delete(ctx context.Context, id string) error
-   }
-   ```
+### 3.2 Storage
 
-2. **Write repository tests first** with a real SQLite database (no mocks for storage tests — per project convention, integration tests hit real DBs).
-3. **Implement the repository** in `internal/storage/`.
+1. Traits and records in the owning crate (`fb-storage` for persistence; never in `fb-sdk` without an RFC). Mocks come from the trait (`mockall`, behind the crate's `mocks` feature).
+2. **Integration tests against a real PostgreSQL**, in the crate's `tests/`, behind the `integration` feature. No mock stands in for SQL. Cover the round trip, every refusal, uniqueness and foreign keys, and concurrency when an action must be atomic (several tasks racing, one winner).
+3. A migration gets a test that runs it on a database in the previous shape.
 
-### 3.3 Service / Application Layer
+### 3.3 Gateway routes
 
-1. **Define the service** that orchestrates domain logic + repository:
-   ```go
-   type AgentService struct {
-       repo   AgentRepository
-       logger *slog.Logger
-   }
-   ```
-2. **Write service tests first** — mock the repository interface.
-3. **Implement the service** — this is where cross-cutting concerns live (logging, audit, permissions).
+1. Tests first in `crates/fb-gateway/src/tests/`, through the real router with the fakes of `tests/fakes.rs` (`TestApp`).
+2. One test per status the spec lists for the route, plus the response body, and that nothing secret is returned or logged.
+3. Then the handler: thin. It decodes, calls the domain and the port, and maps the outcome to a status. It holds no rule.
 
-### 3.4 HTTP Handler Layer (`internal/gateway/`)
+### 3.4 Outside services
 
-1. **Write handler tests first** — mock the service interface.
-2. **Implement the handler** — thin layer, validates input, calls service, returns JSON.
-3. **Register routes** in the gateway router.
-4. **Error handling:** Always wrap with `fmt.Errorf("context: %w", err)`.
-5. **Logging:** `slog` via context, structured JSON.
-6. **Auth:** Every new endpoint must be behind auth middleware.
+A client for an outside service is tested against a local mock server (`wiremock`), never the real service: success, each error status, pagination, timeouts.
 
-### 3.5 Integration Tests
+## Phase 4: Dashboard (SvelteKit), test first (TDD)
 
-After unit tests pass:
-1. Write integration tests tagged `//go:build integration` in `test/` or alongside the code.
-2. These tests hit the real HTTP server + database.
-3. Test the full request lifecycle: HTTP request -> handler -> service -> repo -> DB -> response.
+1. Read `web/DESIGN_SYSTEM.md` and invoke the `minimal-ui` skill before any screen or copy. UI labels use the domain's words.
+2. **Put logic in plain `.ts` modules** under `web/src/lib/` (derivations, validation, URL building, state rules), tested with Vitest in a `*.test.ts` next to the module, table-driven with `it.each`. Components stay thin: they call these functions.
+3. Types in `web/src/lib/api/types.ts` mirror the gateway's JSON exactly; client functions in `web/src/lib/api/client.ts`.
+4. Check the screen in a real browser before calling it done: the flow works, errors show, nothing overflows.
 
-## Phase 4: Frontend Development (SvelteKit) — TDD
+## Phase 5: Prove it
 
-### 4.1 API Types & Client
+Run all of these after the last edit, and fix what fails:
 
-1. **Add TypeScript types** in `web/src/lib/api/types.ts` mirroring the Go domain types exactly (same field names, snake_case).
-2. **Add API client functions** in `web/src/lib/api/client.ts` — one function per endpoint.
-3. Write tests for any complex client-side logic (transformations, validations).
-
-### 4.2 Components & Pages
-
-Follow the design system in `web/DESIGN_SYSTEM.md`:
-
-1. **Read `web/DESIGN_SYSTEM.md`** before creating any component. Follow its color palette, typography, spacing, component patterns, and SCSS architecture.
-2. **Svelte 5 runes** — use `$state`, `$derived`, `$effect`, `$props` (not legacy stores in components).
-3. **SCSS conventions:**
-   - Scoped `<style lang="scss">` in each component
-   - BEM-style with `&__` nesting
-   - Use design tokens from `_variables.scss` (auto-imported by Vite)
-   - NO `//` comments in SCSS — use `/* */`
-4. **Accessibility:** aria labels, keyboard navigation, focus management.
-5. **Component structure:** Props interface -> reactive state -> derived values -> effects -> event handlers -> template -> scoped styles.
-
-### 4.3 Routes
-
-1. **Page files** in `web/src/routes/(app)/<feature>/+page.svelte`.
-2. **Loading states:** Show spinners during async operations.
-3. **Error states:** Display user-friendly error messages.
-4. **Empty states:** Use `EmptyState` component when no data.
-
-## Phase 5: Commit & Review
-
-When the feature is complete and you are asked to commit:
-
-**IMPORTANT: Before committing, launch a sub-agent to run the `/review` skill.**
-
-The review agent will:
-- Check code quality and SOLID principles
-- Verify security posture
-- Confirm tests are present and adequate
-- Check if `specs/` needs a new or updated spec
-
-**Do not commit until the review passes.** If the review finds critical issues, fix them first.
-
-After the review passes:
-1. Stage the relevant files (be specific, don't `git add -A`).
-2. Write a conventional commit message: `feat(<scope>): <description>` or `fix(<scope>): <description>`.
-3. Commit.
-
-## DDD/TDD Quick Reference
-
-### Domain-Driven Design Layers (inside-out)
-
-```
-Domain Layer     → Entities, Value Objects, Aggregates, Domain Events, Repository interfaces
-Application Layer → Services (orchestrate domain + infra), DTOs
-Infrastructure   → Repository implementations, HTTP handlers, external service clients
-Presentation     → SvelteKit routes, components, API client
+```bash
+make lint                      # rustfmt --check + clippy -D warnings
+make test                      # unit and route tests
+make test-integration          # needs FORGEBOX_TEST_DATABASE_URL
+cd web && npm run typecheck && npm test && npm run build
 ```
 
-### TDD Cycle
+Integration tests need a PostgreSQL with pgvector. Use a throwaway one, never the development database:
 
+```bash
+docker run -d --rm --name fb-it -e POSTGRES_USER=forgebox -e POSTGRES_PASSWORD=forgebox \
+  -e POSTGRES_DB=forgebox -p 127.0.0.1:15432:5432 pgvector/pgvector:pg16
+FORGEBOX_TEST_DATABASE_URL='postgres://forgebox:forgebox@127.0.0.1:15432/forgebox?sslmode=disable' \
+  make test-integration
+docker rm -f fb-it
 ```
-1. RED    → Write a failing test that defines the desired behavior
-2. GREEN  → Write the minimum code to make the test pass
-3. REFACTOR → Improve the code while keeping tests green
-```
 
-### Rules
+Then close the loop between the three disciplines. For every rule written in Phase 2, name the code that implements it and the test that proves it. A rule with no test, a behaviour with no rule, or a term that differs between spec and code is unfinished work: fix it, or record it as a gap in the spec and say so.
 
-- Never write production code without a failing test first
-- Each test should test one behavior
-- Domain logic has zero infrastructure dependencies
-- Repository interfaces live in the domain package, implementations in infrastructure
-- Services depend on interfaces, never concrete implementations
-- Frontend types mirror backend types exactly
-- Every public function needs a test
+## Phase 6: Review and commit
+
+When the feature is complete and you are asked to commit, first launch a sub-agent running the `/review` command. It checks the domain, the spec and the tests, runs the suites itself, and treats a gap in any of the three as critical. Do not commit until it passes; fix what it finds.
+
+Then stage the relevant files (be specific, no `git add -A`), with the spec change in the same commit as the code, and write a conventional commit message: `feat(<scope>): <description>` or `fix(<scope>): <description>`.
+
+## Final report
+
+Say, in this order: what was built; the spec rules added or changed; the test commands you ran and their results (counts, failures); what could not be verified and why; what remains a gap in the spec.

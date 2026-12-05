@@ -21,6 +21,31 @@ ticket, a bug report, a form) into a finished piece of work (a pull request, a
 test report, a question to a teammate), with every step isolated, traced, and
 costed.
 
+ForgeBox stands next to AI automation tools such as n8n, on the software
+development side: it has their triggers and chained steps, and what it
+produces is changes to a codebase.
+
+## Two modes
+
+- **Workbench**: a person changes a project directly, with the help of
+  agents. Each session has its own worktree in its own microVM. The person
+  prompts a coding agent directly in its TUI (Claude Code, Codex, AGY,
+  OpenCode, and others); the agent makes the diff, small or large.
+- **Factory**: work is automated with skills and production lines, with
+  people and agents collaborating along the way.
+
+A **unit of work** moves between the two:
+
+- A person takes a unit of work out of a factory, because it stalled, was
+  rejected, or is waiting for a human confirmation, works on it at the
+  workbench, and sends it back.
+- A developer, or a product owner coding with an agent, works on a unit at
+  the workbench and sends it to any factory, on the production line of their
+  choice: to the review line, so that no agent develops it for them; or to
+  the ticket validation line only, to check an idea.
+
+The rules are in `16.0.0-workbench-and-factory.md`.
+
 ## Who it is for
 
 The first audience is the product development team:
@@ -76,10 +101,16 @@ well and installs easily on a client's infrastructure.
 
 ## Domain model
 
-- A **factory** is a set of workflows.
+- A **project** is a codebase the installation works on.
+- A **unit of work** is one piece of work on one project: its request, its
+  change (commits on its own branch), and its history. It is either on a
+  workbench or in a factory.
+- A **factory** is a set of workflows. Inside a factory, a workflow is called
+  a **production line**.
 - A **workflow** is a set of nodes.
 - **Entry nodes** start a workflow: a manual form, the TUI, a GitHub hook, a
-  Notion hook, Linear, Sentry, and others.
+  Notion hook, Linear, Sentry, a unit of work sent from a workbench, and
+  others.
 - **Exit nodes** deliver its result: open a pull request, ask a team member,
   notify a user, and others.
 
@@ -90,8 +121,10 @@ Between entry and exit, work is done by skills, in one of two forms:
   objective. The orchestrator picks skills on the fly and leaves the group
   once it has worked the objective through.
 
-The current code and dashboard call a workflow an "automation". No numbered
-chapter covers factories or workflows yet.
+The current code and dashboard call a workflow an "automation". The two modes,
+the unit of work and the factory record are covered by
+`16.0.0-workbench-and-factory.md`. No numbered chapter covers nodes, skills,
+or how a workflow is defined yet.
 
 ## Reference factories
 
@@ -140,8 +173,9 @@ These are not settled. Nothing here is a commitment.
 - **Project name.** ForgeBox is also the name of the CFML package registry
   (forgebox.io). "Software Fabriq" and "Fabrik" were considered on 2026-12-05;
   neither is chosen.
-- **Vocabulary.** "Workflow" (this file) versus "automation" (code and
-  dashboard). One term has to win.
+- **Vocabulary.** "Workflow" (this file), "production line" (the same thing
+  inside a factory, 16.4.1), and "automation" (code and dashboard). One term
+  has to win.
 - **Subscriptions as an inference source.** Each provider's terms on using a
   personal subscription inside a third-party platform need checking before
   this is promoted to clients.
@@ -151,7 +185,8 @@ These are not settled. Nothing here is a commitment.
   employee-monitoring obligations at clients (GDPR, works council in France).
   Default granularity is undecided.
 - **"Ask a team member".** Listed as an exit node, but the workflow may need
-  to pause and resume on the answer. Semantics are undecided.
+  to pause and resume on the answer. Semantics are undecided. A unit of work
+  waiting for a person can be taken to a workbench (16.5.1).
 - **First flagship factory.** Which factory is built and dogfooded first.
 - **Leaving a skill group.** What ends a group: a checkable condition, the
   orchestrator's own judgement, or a limit (budget, iterations, time), and

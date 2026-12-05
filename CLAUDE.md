@@ -1,6 +1,25 @@
 # CLAUDE.md — ForgeBox
 
-## Specs (MANDATORY)
+## Method (MANDATORY): DDD, SDD, TDD
+
+Every change of behaviour goes through three disciplines, in this order. Each feeds the next. Every skill and command that writes, fixes or reviews code applies them.
+
+1. **DDD — Domain-Driven Design.** Name the domain first: its terms, its owner, its rules (see Domain).
+2. **SDD — Spec-Driven Development.** Write those rules in `specs/`, in the domain's words, before the code (see Specs).
+3. **TDD — Test-Driven Development.** Turn each rule into a failing test, then write the code that makes it pass (see Testing).
+
+Work is done when every spec rule points at the code that implements it and the test that proves it.
+
+## Domain — DDD (MANDATORY)
+
+- **One language.** The terms of `specs/` are the names of types, tables, routes and UI labels. One word per concept, one concept per word; no synonym. A new term enters the spec first. A divergence that already exists is recorded in the spec, not spread.
+- **One owner.** A crate is a bounded context. A concept is defined in one crate; the others reach it through a trait. `crates/fb-sdk/` holds plugin contracts only.
+- **Rules live in the domain.** Validations, invariants and state transitions are types and pure functions in the owning crate: an enum for a closed set, a parsing constructor for a constrained value, so that an invalid state cannot be built. Handlers, queries and components hold no rule; they call.
+- **Actions, not CRUD.** A change of state is named after what happens in the domain (`take`, `send`, `reject`). Whatever must be all-or-nothing is one store operation.
+- **No I/O in domain logic.** PostgreSQL, HTTP and outside services sit behind traits.
+- **Dashboard.** Same language. Domain logic lives in plain `.ts` modules under `web/src/lib/`, not in components.
+
+## Specs — SDD (MANDATORY)
 
 Source of truth lives in `/specs/`. One feature domain per file, named `X.0.0-<name>.md`.
 Inside a file: `## X.Y.0` for sub-capabilities, `### X.Y.Z` for individual rules.
@@ -25,7 +44,7 @@ Open-source AI automation platform in Rust. Runs AI-generated tasks inside Firec
 crates/                 Cargo workspace (fb-sdk, fb-config, fb-crypto, fb-auth, fb-storage,
                         fb-providers, fb-brain, fb-permissions, fb-plugins, fb-engine,
                         fb-events, fb-tasktoken, fb-sessions, fb-telemetry, fb-vm,
-                        fb-gateway, fb-agent, forgebox)
+                        fb-github, fb-gateway, fb-agent, forgebox)
 pkg/proto/              language-neutral .proto contracts
 web/                    admin dashboard (embedded in gateway binary)
 rootfs/                 microVM rootfs Dockerfiles + scripts
@@ -44,9 +63,17 @@ docker compose -f docker-compose.dev.yml up
 
 Other targets: `make help`.
 
-## Testing
+## Testing — TDD (MANDATORY)
 
-- Table-driven tests by default (`rstest`).
+Unit and integration tests are part of the work, not a follow-up. Red, green, refactor: write the test, watch it fail for the right reason, write the minimum code to pass, then clean up with the tests green.
+
+- Every new or changed behaviour ships with a unit test in the same commit. A bug fix starts with a test that fails without it.
+- It also ships with an integration test when it touches SQL or a migration, a store, an HTTP or WebSocket route, a client for an outside service, or the wiring between crates. A mock does not stand in for PostgreSQL.
+- Run the tests before declaring work done: `make lint`, `make test`, `make test-integration`, and in `web/`: `npm run typecheck`, `npm test`. Report the commands and their real results. Work whose tests were not run is not done; say so when a suite could not run.
+- Never delete, skip, `#[ignore]` or loosen a test to get a pass.
+- `make test-integration` needs `FORGEBOX_TEST_DATABASE_URL` pointing at a throwaway PostgreSQL with pgvector, never the development database.
+- Table-driven tests by default (`rstest`; Vitest `it.each` in `web/`).
+- Dashboard logic lives in plain `.ts` modules under `web/src/lib/`, each with a `*.test.ts` next to it.
 - Integration: behind the `integration` cargo feature (`tests/`).
 - Mock via traits only (`mockall`).
 - Unit tests live in `#[cfg(test)] mod tests` next to the code.
@@ -76,6 +103,8 @@ All plugins implement `name()` and `init(config)`. Registered in `crates/fb-plug
 ## Project skills
 
 Local skills in `.claude/skills/`; each one's frontmatter holds its trigger. Invoke via the `Skill` tool before acting on the trigger: `create-pr-with-review`, `babysit`, `fix-ci`, `fix-merge-conflicts`, `make-pr-easy-to-review`, `deslop`, `no-comments`, `minimal-ui`.
+
+Commands in `.claude/commands/`: `develop` (build a feature: domain, then spec, then tests, then code) and `review` (review the working tree against the three disciplines; it runs the tests, and a gap in the domain, the spec or the tests is critical).
 
 New skills go in `.claude/skills/<name>/SKILL.md` and in the list above.
 

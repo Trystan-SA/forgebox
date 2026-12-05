@@ -40,8 +40,8 @@ mod tests;
 pub use dashboard::Dashboard;
 pub use hub::{Hub, HubClient, HubTask};
 pub use ports::{
-    BoxError, BrainApi, DispatchRequest, EventPublisher, EventSource, LiveBrain, RunOptions, Store,
-    TaskDispatcher, TaskTokenResolver,
+    BoxError, BrainApi, DispatchRequest, EventPublisher, EventSource, GitHub, LiveBrain,
+    RunOptions, Store, TaskDispatcher, TaskTokenResolver, Work,
 };
 pub use server::{Error, Server, normalize_listen_addr};
 pub use state::{AppState, Caller, Deps};

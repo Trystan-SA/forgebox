@@ -11,8 +11,15 @@ use std::time::Duration;
 use fb_events::{Bus, DEFAULT_BUF_SIZE, Event, Subscription};
 use fb_storage::PgStore;
 use serde_json::json;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::time::timeout;
 use uuid::Uuid;
+
+static CHANNEL_IN_USE: Mutex<()> = Mutex::const_new(());
+
+async fn alone() -> MutexGuard<'static, ()> {
+    CHANNEL_IN_USE.lock().await
+}
 
 async fn bus(buf: usize) -> Bus {
     let dsn = std::env::var("FORGEBOX_TEST_DATABASE_URL")
@@ -21,7 +28,6 @@ async fn bus(buf: usize) -> Bus {
     Bus::start(&pg, buf).await.expect("start bus")
 }
 
-/// Tests share one database and channel, so each filters on its own audience.
 fn audience() -> String {
     format!("u-{}", Uuid::new_v4())
 }
@@ -35,6 +41,7 @@ async fn receive(sub: &mut Subscription) -> Event {
 
 #[tokio::test]
 async fn publish_delivers_to_all_subscribers() {
+    let _alone = alone().await;
     let b = bus(8).await;
     let mut a = b.subscribe();
     let mut c = b.subscribe();
@@ -49,6 +56,7 @@ async fn publish_delivers_to_all_subscribers() {
 
 #[tokio::test]
 async fn dropped_subscription_stops_delivery_and_publish_still_works() {
+    let _alone = alone().await;
     let b = bus(4).await;
     let gone = b.subscribe();
     let mut kept = b.subscribe();
@@ -60,34 +68,34 @@ async fn dropped_subscription_stops_delivery_and_publish_still_works() {
 }
 
 #[tokio::test]
-async fn publish_does_not_block_when_subscriber_is_full() {
+async fn a_full_subscriber_misses_events_without_stalling_the_others() {
+    let _alone = alone().await;
     let b = bus(1).await;
-    let mut slow = b.subscribe();
-    let mut probe = b.subscribe();
+    let mut full = b.subscribe();
+    let mut reading = b.subscribe();
     let user = audience();
 
-    b.publish(&Event::new("first", &user)).await.unwrap();
-    b.publish(&Event::new("second", &user)).await.unwrap();
+    for name in ["first", "second", "third"] {
+        b.publish(&Event::new(name, &user)).await.unwrap();
+        assert_eq!(receive(&mut reading).await.event_type, name);
+    }
 
-    // The probe has the same buffer of 1, so both subscribers saw "first" and
-    // dropped "second"; publishing itself never waited.
-    assert_eq!(receive(&mut slow).await.event_type, "first");
-    assert_eq!(receive(&mut probe).await.event_type, "first");
+    assert_eq!(receive(&mut full).await.event_type, "first");
     assert!(
-        timeout(Duration::from_millis(300), slow.recv())
-            .await
-            .is_err(),
-        "second event must have been dropped"
+        full.try_recv().is_err(),
+        "the events that found the buffer full must have been dropped"
     );
 }
 
 #[tokio::test]
 async fn zero_buffer_size_uses_the_default() {
+    let _alone = alone().await;
     assert_eq!(bus(0).await.buf_size(), DEFAULT_BUF_SIZE);
 }
 
 #[tokio::test]
 async fn concurrent_publish_reaches_every_subscriber_in_order() {
+    let _alone = alone().await;
     let b = bus(64).await;
     let mut subs: Vec<_> = (0..4).map(|_| b.subscribe()).collect();
     let user = audience();
@@ -116,6 +124,7 @@ async fn concurrent_publish_reaches_every_subscriber_in_order() {
 /// 14.3.4: a second bus has its own pool and listener, like another replica.
 #[tokio::test]
 async fn event_crosses_replicas() {
+    let _alone = alone().await;
     let a = bus(8).await;
     let b = bus(8).await;
     let mut on_b = b.subscribe();

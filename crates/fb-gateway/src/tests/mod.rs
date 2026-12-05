@@ -3,6 +3,8 @@
 //! output compared with golden files produced by the Go implementation.
 
 mod fakes;
+mod github;
 mod rest;
+mod work;
 mod ws_tests;
 mod yaml_golden;

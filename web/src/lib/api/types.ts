@@ -404,3 +404,112 @@ export interface DreamChange {
 	new_content?: string;
 	reason: string;
 }
+
+export interface Project {
+	id: string;
+	name: string;
+	repository: string;
+	created_by: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface CreateProjectRequest {
+	repository: string;
+	name?: string;
+}
+
+export interface GitHubApp {
+	id: string;
+	name: string;
+	slug: string;
+	owner: string;
+	url: string;
+	install_url: string;
+	created_by: string;
+	created_at: string;
+}
+
+export interface GitHubRepository {
+	name: string;
+	repository: string;
+	private: boolean;
+}
+
+export type UnitPlace = 'workbench' | 'factory';
+
+export type UnitState = '' | 'in_progress' | 'waiting' | 'stalled' | 'rejected' | 'done';
+
+export interface Unit {
+	id: string;
+	project_id: string;
+	title: string;
+	request: string;
+	branch: string;
+	place: UnitPlace;
+	holder: string;
+	factory_id: string;
+	line_id: string;
+	node_id: string;
+	state: UnitState;
+	reason: string;
+	created_by: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface Handoff {
+	id: string;
+	unit_id: string;
+	direction: 'take' | 'send';
+	user_id: string;
+	at: string;
+	factory_id: string;
+	line_id: string;
+	node_id: string;
+	state: UnitState;
+	reason: string;
+}
+
+export interface UnitWithHistory extends Unit {
+	history: Handoff[] | null;
+}
+
+export interface CreateUnitRequest {
+	project_id: string;
+	title: string;
+	request?: string;
+	branch?: string;
+}
+
+export interface UpdateUnitRequest {
+	title?: string;
+	request?: string;
+	branch?: string;
+}
+
+export interface SendUnitRequest {
+	factory_id: string;
+	line_id: string;
+}
+
+export interface FactoryLine {
+	automation_id: string;
+	name: string;
+}
+
+export interface Factory {
+	id: string;
+	project_id: string;
+	name: string;
+	lines: FactoryLine[] | null;
+	created_by: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface CreateFactoryRequest {
+	project_id: string;
+	name: string;
+	lines: string[];
+}

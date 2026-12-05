@@ -1,15 +1,19 @@
 //! Schema migrations. The statements are the ones of the Go implementation
 //! (`internal/storage/postgres/postgres.go`), kept verbatim so both
 //! implementations create and accept the same schema (specs 2.2.2, 7.5.0).
-//!
-//! There is no version table: every statement is idempotent and runs on every
-//! boot. Unlike the Go version the whole batch runs in one transaction under
-//! an advisory lock, so replicas booting at once cannot race on catalog
-//! changes (specs 14.2.6).
+
+use std::time::Duration;
 
 use sqlx::PgPool;
 
 use crate::error::{Error, Result};
+use crate::rows::trusted;
+
+const LOCK_WAIT: &str = "200ms";
+const ATTEMPTS: u32 = 30;
+const PAUSE: Duration = Duration::from_millis(100);
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+const DEADLOCK_DETECTED: &str = "40P01";
 
 /// Key of the advisory lock that serialises migrations across processes.
 const MIGRATION_LOCK_KEY: i64 = 0x0066_6f72_6765_6278;
@@ -244,34 +248,172 @@ pub const MIGRATIONS: &[&str] = &[
 			resolved_by TEXT
 		)",
     "CREATE INDEX IF NOT EXISTS idx_task_approvals_task ON task_approvals(task_id)",
+    "CREATE TABLE IF NOT EXISTS projects (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			repository TEXT NOT NULL UNIQUE,
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE TABLE IF NOT EXISTS factories (
+			id TEXT PRIMARY KEY,
+			project_id TEXT NOT NULL REFERENCES projects(id),
+			name TEXT NOT NULL,
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE TABLE IF NOT EXISTS factory_lines (
+			factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+			automation_id TEXT NOT NULL,
+			position INTEGER NOT NULL,
+			PRIMARY KEY (factory_id, automation_id)
+		)",
+    "CREATE TABLE IF NOT EXISTS units_of_work (
+			id TEXT PRIMARY KEY,
+			project_id TEXT NOT NULL REFERENCES projects(id),
+			title TEXT NOT NULL,
+			request TEXT NOT NULL DEFAULT '',
+			branch TEXT NOT NULL DEFAULT '',
+			place TEXT NOT NULL,
+			holder TEXT NOT NULL DEFAULT '',
+			factory_id TEXT,
+			line_id TEXT,
+			node_id TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL,
+			FOREIGN KEY (factory_id, line_id) REFERENCES factory_lines(factory_id, automation_id)
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_units_of_work_holder ON units_of_work(holder) WHERE place = 'workbench'",
+    "CREATE INDEX IF NOT EXISTS idx_units_of_work_factory ON units_of_work(factory_id) WHERE place = 'factory'",
+    "CREATE TABLE IF NOT EXISTS unit_handoffs (
+			seq BIGSERIAL PRIMARY KEY,
+			id TEXT NOT NULL UNIQUE,
+			unit_id TEXT NOT NULL REFERENCES units_of_work(id) ON DELETE CASCADE,
+			direction TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			at TIMESTAMPTZ NOT NULL,
+			factory_id TEXT NOT NULL DEFAULT '',
+			line_id TEXT NOT NULL DEFAULT '',
+			node_id TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT ''
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_unit_handoffs_unit ON unit_handoffs(unit_id, seq)",
+    "DO $$ BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'factories'
+					AND column_name = 'project_id'
+			) THEN
+				ALTER TABLE factories ADD COLUMN project_id TEXT NOT NULL REFERENCES projects(id);
+			END IF;
+		END $$",
+    "DO $$ BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'units_of_work'
+					AND column_name = 'project_id'
+			) THEN
+				ALTER TABLE units_of_work ADD COLUMN project_id TEXT NOT NULL REFERENCES projects(id);
+			END IF;
+		END $$",
+    "CREATE INDEX IF NOT EXISTS idx_factories_project ON factories(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_units_of_work_project ON units_of_work(project_id)",
+    "CREATE TABLE IF NOT EXISTS github_apps (
+			id TEXT PRIMARY KEY,
+			app_id BIGINT NOT NULL UNIQUE,
+			slug TEXT NOT NULL,
+			name TEXT NOT NULL,
+			owner TEXT NOT NULL DEFAULT '',
+			client_id TEXT NOT NULL,
+			html_url TEXT NOT NULL,
+			pem_sealed TEXT NOT NULL,
+			client_secret_sealed TEXT NOT NULL,
+			webhook_secret_sealed TEXT NOT NULL DEFAULT '',
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL
+		)",
 ];
 
-/// Runs every migration in one transaction, serialised across processes.
 pub(crate) async fn run(pool: &PgPool) -> Result<()> {
-    let migrate_err = |context: &str| {
-        let context = context.to_owned();
-        move |source| Error::Migrate { context, source }
-    };
-
-    let mut tx = pool.begin().await.map_err(migrate_err("begin"))?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(MIGRATION_LOCK_KEY)
-        .execute(&mut *tx)
-        .await
-        .map_err(migrate_err("advisory lock"))?;
     for statement in MIGRATIONS {
-        sqlx::query(*statement)
-            .execute(&mut *tx)
-            .await
-            .map_err(migrate_err(statement))?;
+        apply_giving_way(pool, statement).await?;
     }
-    tx.commit().await.map_err(migrate_err("commit"))?;
     Ok(())
+}
+
+async fn apply_giving_way(pool: &PgPool, statement: &'static str) -> Result<()> {
+    let mut attempt = 1;
+    loop {
+        match apply(pool, statement).await {
+            Err(Error::Migrate { context, source })
+                if tries_again(attempt, sqlstate(&source).as_deref()) =>
+            {
+                tracing::info!(attempt, step = %context, "migration gave way to running queries");
+                attempt += 1;
+                tokio::time::sleep(PAUSE).await;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+fn tries_again(attempt: u32, sqlstate: Option<&str>) -> bool {
+    attempt < ATTEMPTS && matches!(sqlstate, Some(LOCK_NOT_AVAILABLE | DEADLOCK_DETECTED))
+}
+
+fn sqlstate(error: &sqlx::Error) -> Option<String> {
+    error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .map(|code| code.into_owned())
+}
+
+fn migrate_err(context: &str) -> impl FnOnce(sqlx::Error) -> Error {
+    let context = context.to_owned();
+    move |source| Error::Migrate { context, source }
+}
+
+async fn apply(pool: &PgPool, statement: &'static str) -> Result<()> {
+    let guarded = format!(
+        "SELECT pg_advisory_xact_lock({MIGRATION_LOCK_KEY}); \
+         SET LOCAL lock_timeout = '{LOCK_WAIT}'; \
+         {statement}"
+    );
+    sqlx::raw_sql(trusted(&guarded))
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(migrate_err(statement))
 }
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
+
+    #[rstest]
+    #[case::lock_not_available(1, Some("55P03"), true)]
+    #[case::deadlock_detected(1, Some("40P01"), true)]
+    #[case::last_attempt_but_one(ATTEMPTS - 1, Some("55P03"), true)]
+    #[case::last_attempt(ATTEMPTS, Some("55P03"), false)]
+    #[case::last_attempt_on_a_deadlock(ATTEMPTS, Some("40P01"), false)]
+    #[case::unique_violation(1, Some("23505"), false)]
+    #[case::syntax_error(1, Some("42601"), false)]
+    #[case::not_a_database_error(1, None, false)]
+    fn a_statement_is_tried_again_only_on_a_lock_conflict_and_a_bounded_number_of_times(
+        #[case] attempt: u32,
+        #[case] sqlstate: Option<&str>,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(tries_again(attempt, sqlstate), expected);
+    }
 
     #[test]
     fn every_statement_is_idempotent() {
@@ -304,6 +446,12 @@ mod tests {
             "task_tokens",
             "task_steps",
             "task_approvals",
+            "projects",
+            "factories",
+            "factory_lines",
+            "units_of_work",
+            "unit_handoffs",
+            "github_apps",
         ];
         for table in tables {
             let needle = format!("CREATE TABLE IF NOT EXISTS {table} (");
@@ -327,7 +475,9 @@ mod tests {
             assert!(
                 statement.starts_with("CREATE TABLE IF NOT EXISTS")
                     || statement.starts_with("CREATE INDEX IF NOT EXISTS")
-                    || statement.starts_with("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS"),
+                    || statement.starts_with("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS")
+                    || statement.contains("ALTER TABLE factories ADD COLUMN project_id")
+                    || statement.contains("ALTER TABLE units_of_work ADD COLUMN project_id"),
                 "not additive: {statement}"
             );
         }

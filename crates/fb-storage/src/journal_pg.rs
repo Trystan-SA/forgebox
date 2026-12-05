@@ -217,6 +217,7 @@ impl JournalStore for PgStore {
                     $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14
              FROM tasks t
              WHERE t.id = $1 AND t.claimed_by = $7 AND t.status = 'running'
+             FOR SHARE OF t
              RETURNING position",
         )
         .bind(&step.task_id)

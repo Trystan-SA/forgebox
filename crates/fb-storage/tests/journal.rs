@@ -1,9 +1,4 @@
 //! Queue, claim, journal and approval tests against a live PostgreSQL.
-//!
-//! Run with `FORGEBOX_TEST_DATABASE_URL=postgres://... cargo test -p
-//! fb-storage --features integration`. Not run yet (no database in the
-//! environment that wrote them), only compiled. Every test uses fresh random
-//! ids and claims its own task by id, so tests share one database.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -16,7 +11,12 @@ use fb_storage::{
     NewStep, PgStore, StepStatus, StepType, TaskQueue,
 };
 use serde_json::json;
+use tokio::sync::Mutex;
 use uuid::Uuid;
+
+static SWEEP: Mutex<()> = Mutex::const_new(());
+
+const STALE_AFTER: Duration = Duration::from_secs(30 * 60);
 
 async fn store() -> PgStore {
     let dsn = std::env::var("FORGEBOX_TEST_DATABASE_URL")
@@ -47,6 +47,16 @@ async fn pending_task(s: &PgStore) -> String {
     .await
     .unwrap();
     task_id
+}
+
+async fn age_heartbeat(s: &PgStore, task_id: &str) {
+    let aged =
+        sqlx::query("UPDATE tasks SET heartbeat_at = NOW() - INTERVAL '1 hour' WHERE id = $1")
+            .bind(task_id)
+            .execute(s.pool())
+            .await
+            .unwrap();
+    assert_eq!(aged.rows_affected(), 1);
 }
 
 fn step(task_id: &str, worker: &str, ty: StepType, status: StepStatus) -> NewStep {
@@ -182,6 +192,7 @@ async fn finish_derives_the_totals_from_the_steps() {
 
 #[tokio::test]
 async fn a_lost_worker_is_interrupted_and_its_task_claimable_again() {
+    let _alone = SWEEP.lock().await;
     let s = store().await;
     let task_id = pending_task(&s).await;
     s.claim(&task_id, "w-1").await.unwrap().unwrap();
@@ -194,18 +205,17 @@ async fn a_lost_worker_is_interrupted_and_its_task_claimable_again() {
     .await
     .unwrap();
 
-    // A fresh heartbeat is not stale.
     s.heartbeat(&task_id, "w-1").await.unwrap();
     let none = s
-        .interrupt_lost(Duration::from_secs(3600), "w-2", &json!({}))
+        .interrupt_lost(STALE_AFTER, "w-2", &json!({}))
         .await
         .unwrap();
     assert!(!none.contains(&task_id));
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    age_heartbeat(&s, &task_id).await;
     let control = json!({"event": "interruption", "cause": CAUSE_WORKER_LOST, "reason": "test"});
     let lost = s
-        .interrupt_lost(Duration::from_millis(10), "w-2", &control)
+        .interrupt_lost(STALE_AFTER, "w-2", &control)
         .await
         .unwrap();
     assert!(lost.contains(&task_id));
@@ -233,9 +243,8 @@ async fn a_lost_worker_is_interrupted_and_its_task_claimable_again() {
         last.step.output.as_ref().unwrap()["cause"],
         CAUSE_WORKER_LOST
     );
-    // Idempotent: a second detector finds nothing to do for this task.
     let again = s
-        .interrupt_lost(Duration::from_millis(10), "w-3", &control)
+        .interrupt_lost(STALE_AFTER, "w-3", &control)
         .await
         .unwrap();
     assert!(!again.contains(&task_id));
@@ -244,6 +253,45 @@ async fn a_lost_worker_is_interrupted_and_its_task_claimable_again() {
     let resumed = s.claim(&task_id, "w-3").await.unwrap().unwrap();
     assert_eq!(resumed.id, task_id);
     assert_eq!(s.list_steps(&task_id).await.unwrap().len(), steps.len());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_and_a_late_step_never_collide() {
+    let _alone = SWEEP.lock().await;
+    let s = store().await;
+    let control = json!({"event": "interruption", "cause": CAUSE_WORKER_LOST, "reason": "test"});
+    for round in 0..40 {
+        let task_id = pending_task(&s).await;
+        s.claim(&task_id, "w-1").await.unwrap().unwrap();
+        age_heartbeat(&s, &task_id).await;
+
+        let late = {
+            let (s, task_id) = (s.clone(), task_id.clone());
+            tokio::spawn(async move {
+                let mut written = 0;
+                loop {
+                    let late_step = step(&task_id, "w-1", StepType::Control, StepStatus::Finished);
+                    match s.append_step(&late_step).await {
+                        Ok(_) => written += 1,
+                        Err(Error::NotClaimed { .. }) => return written,
+                        Err(other) => panic!("round {round}: late step: {other}"),
+                    }
+                }
+            })
+        };
+        let lost = s
+            .interrupt_lost(STALE_AFTER, "w-2", &control)
+            .await
+            .unwrap_or_else(|err| panic!("round {round}: sweep: {err}"));
+        assert!(lost.contains(&task_id), "round {round}");
+        let written = late.await.unwrap();
+
+        let steps = s.list_steps(&task_id).await.unwrap();
+        let positions: Vec<i64> = steps.iter().map(|s| s.position).collect();
+        let expected: Vec<i64> = (1..=written + 1).collect();
+        assert_eq!(positions, expected, "round {round}");
+        assert_eq!(steps.last().unwrap().step.worker_id, "w-2", "round {round}");
+    }
 }
 
 #[tokio::test]

@@ -26,8 +26,10 @@ fb-config.workspace = true
 fb-crypto.workspace = true
 fb-engine.workspace = true
 fb-events.workspace = true
+fb-github.workspace = true
 fb-plugins.workspace = true
 fb-sdk.workspace = true
+fb-storage.workspace = true
 fb-tasktoken.workspace = true
 futures.workspace = true
 getrandom = { version = "0.3", features = ["std"] }
@@ -46,6 +48,8 @@ uuid.workspace = true
 fb-storage = { workspace = true, features = ["mocks"] }
 http-body-util = "0.1"
 mockall = "0.14"
+rstest = "0.26"
 tempfile = "3"
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
+tracing-subscriber = "0.3"

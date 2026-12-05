@@ -1,0 +1,27 @@
+import { describe, it, expect } from 'vitest';
+import type { Project } from '$lib/api/types';
+import { pickProject } from './projects';
+
+function project(id: string): Project {
+	return {
+		id,
+		name: id,
+		repository: `https://example.com/${id}.git`,
+		created_by: 'someone',
+		created_at: '2026-12-05T00:00:00Z',
+		updated_at: '2026-12-05T00:00:00Z'
+	};
+}
+
+describe('pickProject', () => {
+	const projects = [project('a'), project('b')];
+
+	it.each([
+		['the remembered project', projects, 'b', 'b'],
+		['the oldest when none is remembered', projects, null, 'a'],
+		['the oldest when the remembered one is gone', projects, 'gone', 'a'],
+		['nothing when there is no project', [], 'a', undefined]
+	])('picks %s', (_name, list, remembered, expected) => {
+		expect(pickProject(list, remembered)?.id).toBe(expected);
+	});
+});

@@ -10,10 +10,8 @@ pub enum Error {
     #[error("connect postgres: {0}")]
     Connect(#[source] sqlx::Error),
 
-    /// A migration statement failed. Nothing of the migration batch is kept.
     #[error("postgres migration: {context}: {source}")]
     Migrate {
-        /// The step that failed (statement text, or lock/commit).
         context: String,
         /// Driver error.
         #[source]

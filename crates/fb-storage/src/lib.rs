@@ -32,13 +32,22 @@ mod codec;
 mod content;
 mod core;
 mod error;
+mod github;
+mod github_pg;
 mod journal;
 mod journal_pg;
 mod migrate;
+mod project;
+mod project_pg;
 mod rows;
 mod store;
+mod work;
+mod work_pg;
 
 pub use error::{Error, Result};
+#[cfg(feature = "mocks")]
+pub use github::MockGitHubAppStore;
+pub use github::{GitHubApp, GitHubAppStore};
 pub use journal::{
     ApprovalRecord, ApprovalStatus, ApprovalStore, CAUSE_WORKER_LOST, Finish, JournalStore,
     NewApproval, NewStep, StepRecord, StepStatus, StepType, TaskQueue,
@@ -46,7 +55,16 @@ pub use journal::{
 #[cfg(feature = "mocks")]
 pub use journal::{MockApprovalStore, MockJournalStore, MockTaskQueue};
 pub use migrate::MIGRATIONS;
+#[cfg(feature = "mocks")]
+pub use project::MockProjectStore;
+pub use project::{Addition, Project, ProjectStore, Repository, RepositoryError};
 pub use store::{MAX_CONNECTION_LIFETIME, MAX_CONNECTIONS, MIN_CONNECTIONS, PgStore};
+pub use work::{
+    Direction, Edit, Factory, FactoryStore, Handoff, Line, Move, Place, Removal, Unit, UnitFilter,
+    UnitState, UnitStore,
+};
+#[cfg(feature = "mocks")]
+pub use work::{MockFactoryStore, MockUnitStore};
 
 pub use fb_sdk::{
     AgentStore, AppStore, AuditStore, AutomationStore, BrainStore, ProviderStore, SessionStore,

@@ -5,7 +5,7 @@ tmp_dir = "tmp"
   cmd = "go build -o ./tmp/forgebox ./cmd/forgebox"
   bin = "./tmp/forgebox serve"
   include_ext = ["go", "yaml"]
-  exclude_dir = ["tmp", "web", "node_modules", "rootfs", "deploy", "desktop", "docs", "test"]
+  exclude_dir = ["tmp", "web", "node_modules", "rootfs", "deploy", "docs", "test"]
   delay = 1000
 
 [log]

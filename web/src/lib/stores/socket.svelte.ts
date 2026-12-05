@@ -1,5 +1,3 @@
-import { isTauri } from '$lib/platform';
-
 // Wire envelope shared by every server message.
 type SocketMessage = {
 	type: string;
@@ -21,11 +19,6 @@ let reconnectDelayMs = 1_000;
 const maxReconnectDelayMs = 30_000;
 
 function getWSUrl(): string {
-	if (isTauri()) {
-		const stored = localStorage.getItem('forgebox_api_url');
-		const base = stored || 'http://localhost:8420/api/v1';
-		return base.replace(/^http/, 'ws') + '/ws';
-	}
 	const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 	return `${proto}//${window.location.host}/api/v1/ws`;
 }

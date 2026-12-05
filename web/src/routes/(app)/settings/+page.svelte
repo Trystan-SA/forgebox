@@ -6,7 +6,6 @@
 	import { providerLabel } from '$lib/utils/providerLabels';
 	import { refreshProviders } from '$lib/stores/providers.svelte';
 	import { pushToast } from '$lib/stores/toasts.svelte';
-	import { isTauri } from '$lib/platform';
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Sparkline from '$lib/components/Sparkline.svelte';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
@@ -14,8 +13,8 @@
 	import Team from '$lib/components/Team.svelte';
 	import Channels from '$lib/components/Channels.svelte';
 
-	type TabKey = 'general' | 'team' | 'channels' | 'providers' | 'vm' | 'observability' | 'token-usage' | 'audit' | 'connection';
-	const validTabs: TabKey[] = ['general', 'team', 'channels', 'providers', 'vm', 'observability', 'token-usage', 'audit', 'connection'];
+	type TabKey = 'general' | 'team' | 'channels' | 'providers' | 'vm' | 'observability' | 'token-usage' | 'audit';
+	const validTabs: TabKey[] = ['general', 'team', 'channels', 'providers', 'vm', 'observability', 'token-usage', 'audit'];
 
 	function tabFromQuery(value: string | null): TabKey {
 		return validTabs.includes(value as TabKey) ? (value as TabKey) : 'general';
@@ -33,16 +32,10 @@
 	];
 	let providers = $state<Provider[]>([]);
 	let loading = $state(true);
-	let backendUrl = $state('');
-	let showTauriSettings = $state(false);
 	let busyProviderId = $state<string | null>(null);
 	let pendingDelete = $state<Provider | null>(null);
 
 	onMount(async () => {
-		showTauriSettings = isTauri();
-		if (showTauriSettings) {
-			backendUrl = localStorage.getItem('forgebox_api_url') || 'http://localhost:8420/api/v1';
-		}
 		try {
 			providers = await listProviders();
 		} catch {
@@ -121,10 +114,6 @@
 		pendingDelete = null;
 	}
 
-	function saveBackendUrl() {
-		localStorage.setItem('forgebox_api_url', backendUrl);
-	}
-
 	const tabs = $derived([
 		{ key: 'general' as const, label: 'General' },
 		{ key: 'team' as const, label: 'Team' },
@@ -133,8 +122,7 @@
 		{ key: 'vm' as const, label: 'VM' },
 		{ key: 'observability' as const, label: 'Observability' },
 		{ key: 'token-usage' as const, label: 'Token Usage' },
-		{ key: 'audit' as const, label: 'Audit Log' },
-		...(showTauriSettings ? [{ key: 'connection' as const, label: 'Connection' }] : [])
+		{ key: 'audit' as const, label: 'Audit Log' }
 	]);
 
 	function selectTab(key: TabKey) {
@@ -288,20 +276,6 @@
 		</div>
 	{:else if activeTab === 'audit'}
 		<AuditLog />
-	{:else if activeTab === 'connection'}
-		<div class="section">
-			<h2>Backend Connection</h2>
-			<p class="section__hint">Override the gateway URL used by this client.</p>
-			<div class="settings-card">
-				<div class="connection-form">
-					<label class="connection-field">
-						<span>Backend URL</span>
-						<input type="url" bind:value={backendUrl} placeholder="http://localhost:8420/api/v1" />
-					</label>
-					<button class="btn-primary" onclick={saveBackendUrl}>Save</button>
-				</div>
-			</div>
-		</div>
 	{/if}
 </div>
 
@@ -463,22 +437,5 @@
 		padding: $space-4 $space-5;
 		font-size: $text-sm;
 		color: $neutral-600;
-	}
-
-	.connection-form {
-		padding: $space-5;
-		display: flex;
-		align-items: flex-end;
-		gap: $space-3;
-	}
-
-	.connection-field {
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-		gap: $space-1;
-
-		span { font-size: $text-sm; font-weight: $font-medium; color: $neutral-700; }
-		input { @include input-base; }
 	}
 </style>

@@ -91,7 +91,7 @@ ForgeBox's security architecture is built on multiple defense layers:
 5. **Audit logging** of all administrative and security-relevant actions.
 
 For the full security model, including threat model, defense layers, and supply
-chain protections, see [docs/security-model.md](docs/security-model.md).
+chain protections, see [specs/10.0.0-security-model.md](specs/10.0.0-security-model.md).
 
 ## Bug Bounty
 

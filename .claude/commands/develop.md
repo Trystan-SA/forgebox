@@ -20,7 +20,7 @@ Write a brief domain model summary before proceeding. Get user confirmation.
 
 ## Phase 2: Spec First
 
-Before implementation, create or update a spec in `docs/superpowers/specs/`:
+Before implementation, create or update a spec in `specs/`:
 
 1. **Create the spec file** named `YYYY-MM-DD-feature-name.md` (use today's date).
 2. **Spec structure:**
@@ -160,7 +160,7 @@ The review agent will:
 - Check code quality and SOLID principles
 - Verify security posture
 - Confirm tests are present and adequate
-- Check if `docs/superpowers/specs/` needs a new or updated spec
+- Check if `specs/` needs a new or updated spec
 
 **Do not commit until the review passes.** If the review finds critical issues, fix them first.
 

@@ -63,7 +63,7 @@ If frontend files are changed, read `web/DESIGN_SYSTEM.md` and verify:
 
 ## 6. Spec Check
 
-Check the `docs/superpowers/specs/` directory:
+Check the `specs/` directory:
 - If the changes implement a new feature or significantly modify an existing one, determine whether a spec file should be created or updated.
 - A spec is needed when: new user-facing pages are added, new API endpoints are introduced, new domain concepts are created, or workflows change significantly.
 - If a spec update is needed, list exactly what should be documented (routes, types, data flow, architecture decisions).
@@ -90,7 +90,7 @@ Structure your review as:
 [List of new/modified functions and whether they have adequate tests]
 
 ## Specs Status
-[Whether docs/superpowers/specs/ needs a new or updated spec file, and what it should contain]
+[Whether specs/ needs a new or updated spec file, and what it should contain]
 ```
 
 Begin by reading the git diff of all changes, then perform the review.

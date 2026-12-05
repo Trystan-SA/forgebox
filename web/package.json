@@ -5,9 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "dev:tauri": "tauri dev",
     "build": "svelte-kit sync && vite build",
-    "build:tauri": "tauri build",
     "preview": "vite preview",
     "lint": "eslint .",
     "typecheck": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",

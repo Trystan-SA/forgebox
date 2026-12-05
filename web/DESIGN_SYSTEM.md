@@ -8,7 +8,7 @@ This document defines the visual language for the ForgeBox web dashboard. All fr
 - **Styling:** SCSS with BEM-like naming (`block__element` via `&__` nesting)
 - **Fonts:** Inter (sans), JetBrains Mono (mono)
 - **Adapter:** Static (SPA mode with `fallback: 'index.html'`)
-- **Platform:** Web + Tauri v2 desktop app
+- **Platform:** Web (browser only)
 
 ## SCSS Architecture
 

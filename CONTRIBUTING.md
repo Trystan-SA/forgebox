@@ -183,7 +183,7 @@ ForgeBox supports four plugin types:
 | Storage    | `StoragePlugin`   | Backends for file and artifact persistence    |
 
 All plugin interfaces are defined in `pkg/sdk/`. For a complete walkthrough with
-code examples, see [docs/plugin-development.md](docs/plugin-development.md).
+code examples, see [specs/11.0.0-plugin-development.md](specs/11.0.0-plugin-development.md).
 
 ## Building Custom Rootfs Images
 

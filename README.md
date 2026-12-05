@@ -8,7 +8,7 @@ Open-source AI automation platform. Runs AI-generated tasks inside Firecracker
 microVMs so non-technical users in organizations can safely trigger AI automation
 without risk to host infrastructure.
 
-![Automation editor — canvas with triggers, AI step, tool, and switch nodes](docs/images/automation-editor.png)
+![Automation editor — canvas with triggers, AI step, tool, and switch nodes](specs/images/automation-editor.png)
 
 ## Why ForgeBox
 
@@ -73,11 +73,10 @@ internal/             # Private application code
 pkg/                  # Public libraries — plugin SDK, API client, permissions
 plugins/              # Built-in providers, channels, tools, storage backends
 web/                  # Admin dashboard (SvelteKit, embedded in gateway binary)
-desktop/              # Tauri desktop shell
 rootfs/               # Dockerfiles and scripts for microVM root filesystems
 deploy/               # Docker Compose, Kubernetes, Terraform manifests
 test/e2e/             # End-to-end test suites
-docs/                 # Project documentation
+specs/                # Specs and documentation (architecture, security, plugins)
 ```
 
 ## Architecture Principles
@@ -93,7 +92,7 @@ docs/                 # Project documentation
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md) — dev setup, code style, PR process, plugin authoring.
 - [`SECURITY.md`](./SECURITY.md) — reporting vulnerabilities.
 - [`web/DESIGN_SYSTEM.md`](./web/DESIGN_SYSTEM.md) — frontend design system.
-- [`docs/`](./docs/) — architecture and operational docs.
+- [`specs/`](./specs/) — specs, architecture, security model, plugin guide.
 
 ## License
 

@@ -13,6 +13,8 @@ Workflow (non-negotiable):
 
 If `/specs/` is missing a relevant chapter, create it.
 
+`specs/MANIFEST.md` holds the product positioning and principles. Read it before any strategic or product-scope decision; numbered chapters must not contradict it.
+
 ## Overview
 
 Open-source AI automation platform in Go. Runs AI-generated tasks inside Firecracker microVMs so non-technical users can trigger automation safely. Go monorepo, plugin system for providers / tools / channels / storage.
@@ -28,7 +30,7 @@ web/                    admin dashboard (embedded in gateway binary)
 rootfs/                 microVM rootfs Dockerfiles + scripts
 deploy/                 Compose / K8s / Terraform manifests
 test/{e2e,fixtures}/    e2e + integration suites
-specs/, docs/, scripts/
+specs/ (all specs and documentation), scripts/
 ```
 
 ## Run / Build

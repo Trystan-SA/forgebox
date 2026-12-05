@@ -63,3 +63,6 @@ web/build/
 
 # Superpowers working docs (local only)
 docs/superpowers/
+
+# Rust build output
+/target

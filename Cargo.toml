@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/forgebox/forgebox"
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+fb-sdk = { path = "crates/fb-sdk" }
+fb-config = { path = "crates/fb-config" }
+fb-crypto = { path = "crates/fb-crypto" }
+fb-auth = { path = "crates/fb-auth" }
+fb-agent = { path = "crates/fb-agent" }
+fb-providers = { path = "crates/fb-providers" }
+fb-brain = { path = "crates/fb-brain" }
+fb-permissions = { path = "crates/fb-permissions" }
+fb-telemetry = { path = "crates/fb-telemetry" }
+fb-sessions = { path = "crates/fb-sessions" }
+fb-vm = { path = "crates/fb-vm" }
+fb-plugins = { path = "crates/fb-plugins" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"

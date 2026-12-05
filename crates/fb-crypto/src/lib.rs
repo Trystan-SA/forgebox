@@ -1,0 +1,290 @@
+//! Authenticated encryption for secrets at rest.
+//!
+//! [`SecretBox`] uses AES-256-GCM. The wire format is
+//! `base64url_nopad(version || nonce(12) || ciphertext_with_tag)` and is
+//! byte-compatible with the Go `internal/crypto` package.
+
+use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use base64::Engine;
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+/// Environment variable holding the 32-byte master key (hex or base64).
+pub const ENV_KEY: &str = "FORGEBOX_DB_ENCRYPTION_KEY";
+
+const VERSION_1: u8 = 0x01;
+const KEY_LEN: usize = 32;
+const NONCE_LEN: usize = 12;
+const TAG_LEN: usize = 16;
+
+const fn engine(alphabet: &alphabet::Alphabet, mode: DecodePaddingMode) -> GeneralPurpose {
+    GeneralPurpose::new(
+        alphabet,
+        GeneralPurposeConfig::new()
+            .with_encode_padding(matches!(mode, DecodePaddingMode::RequireCanonical))
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(mode),
+    )
+}
+
+const URL_NO_PAD: GeneralPurpose = engine(&alphabet::URL_SAFE, DecodePaddingMode::RequireNone);
+const STD_PADDED: GeneralPurpose = engine(&alphabet::STANDARD, DecodePaddingMode::RequireCanonical);
+const STD_NO_PAD: GeneralPurpose = engine(&alphabet::STANDARD, DecodePaddingMode::RequireNone);
+
+/// Errors from key loading, sealing and opening.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// The key environment variable is unset or empty.
+    #[error("{ENV_KEY} is not set; provide a 32-byte key as hex or base64")]
+    KeyNotSet,
+    /// The configured key is not 32 bytes encoded as hex or base64.
+    #[error("decode {ENV_KEY}: key must be 32 bytes encoded as hex or base64")]
+    KeyEncoding,
+    /// The raw key has the wrong length.
+    #[error("key must be 32 bytes, got {len}")]
+    KeyLength {
+        /// Length that was supplied.
+        len: usize,
+    },
+    /// The envelope is not valid base64url.
+    #[error("decode envelope: {0}")]
+    EnvelopeEncoding(#[source] base64::DecodeError),
+    /// The envelope is shorter than version + nonce + tag.
+    #[error("envelope too short")]
+    EnvelopeTooShort,
+    /// The envelope version byte is not supported.
+    #[error("unsupported envelope version 0x{version:02x}")]
+    UnsupportedVersion {
+        /// Version byte found.
+        version: u8,
+    },
+    /// Authentication failed (wrong key or tampered data).
+    #[error("decrypt: message authentication failed")]
+    Decrypt,
+    /// Encryption failed.
+    #[error("encrypt: seal failed")]
+    Encrypt,
+}
+
+/// Seals and opens secrets with AES-256-GCM.
+pub struct SecretBox {
+    cipher: Aes256Gcm,
+}
+
+impl std::fmt::Debug for SecretBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretBox").finish_non_exhaustive()
+    }
+}
+
+impl SecretBox {
+    /// Loads the master key from [`ENV_KEY`].
+    pub fn from_env() -> Result<Self, Error> {
+        let raw = Zeroizing::new(std::env::var(ENV_KEY).unwrap_or_default());
+        Self::from_encoded_key(&raw)
+    }
+
+    /// Builds a box from a key given as 64 hex chars or padded/unpadded base64.
+    /// An empty string is reported as [`Error::KeyNotSet`].
+    pub fn from_encoded_key(raw: &str) -> Result<Self, Error> {
+        if raw.is_empty() {
+            return Err(Error::KeyNotSet);
+        }
+        let key = decode_key(raw)?;
+        Self::new(&key)
+    }
+
+    /// Builds a box from a raw 32-byte key.
+    pub fn new(key: &[u8]) -> Result<Self, Error> {
+        if key.len() != KEY_LEN {
+            return Err(Error::KeyLength { len: key.len() });
+        }
+        Ok(Self {
+            cipher: Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key)),
+        })
+    }
+
+    /// Seals `plaintext`, returning a base64url envelope safe for DB storage.
+    pub fn encrypt(&self, plaintext: &[u8]) -> Result<String, Error> {
+        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let sealed = self
+            .cipher
+            .encrypt(&nonce, plaintext)
+            .map_err(|_| Error::Encrypt)?;
+        let mut out = Vec::with_capacity(1 + NONCE_LEN + sealed.len());
+        out.push(VERSION_1);
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&sealed);
+        Ok(URL_NO_PAD.encode(out))
+    }
+
+    /// Opens an envelope produced by [`SecretBox::encrypt`] (or the Go code).
+    pub fn decrypt(&self, sealed: &str) -> Result<Vec<u8>, Error> {
+        let raw = URL_NO_PAD
+            .decode(strip_newlines(sealed))
+            .map_err(Error::EnvelopeEncoding)?;
+        if raw.len() < 1 + NONCE_LEN + TAG_LEN {
+            return Err(Error::EnvelopeTooShort);
+        }
+        if raw[0] != VERSION_1 {
+            return Err(Error::UnsupportedVersion { version: raw[0] });
+        }
+        let (nonce, ct) = raw[1..].split_at(NONCE_LEN);
+        self.cipher
+            .decrypt(Nonce::from_slice(nonce), ct)
+            .map_err(|_| Error::Decrypt)
+    }
+}
+
+fn strip_newlines(s: &str) -> String {
+    s.chars().filter(|c| *c != '\r' && *c != '\n').collect()
+}
+
+fn decode_key(raw: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let candidates = [
+        hex::decode(raw).ok(),
+        STD_PADDED.decode(strip_newlines(raw)).ok(),
+        STD_NO_PAD.decode(strip_newlines(raw)).ok(),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .map(Zeroizing::new)
+        .find(|b| b.len() == KEY_LEN)
+        .ok_or(Error::KeyEncoding)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const GO_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const GO_CT: &str = "AV-TQ7DBgeI2PA9mlo7PFkX6adRBDcTkMeQ144hRr7RBxaM_IApkiMqiMWar-TVPHhk";
+    const GO_CT_EMPTY: &str = "ATbXFzxXC8G7v4xjP4Vt1WejmfssybczXT1Nqhw";
+
+    fn sb() -> SecretBox {
+        SecretBox::from_encoded_key(TEST_KEY).unwrap()
+    }
+
+    #[test]
+    fn requires_key() {
+        let err = SecretBox::from_encoded_key("").unwrap_err();
+        assert!(matches!(err, Error::KeyNotSet));
+        assert!(err.to_string().contains(ENV_KEY));
+    }
+
+    #[test]
+    fn rejects_short_key() {
+        assert!(SecretBox::from_encoded_key("deadbeef").is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_raw_length() {
+        assert!(matches!(
+            SecretBox::new(&[0u8; 16]),
+            Err(Error::KeyLength { len: 16 })
+        ));
+    }
+
+    #[test]
+    fn accepts_hex_and_base64() {
+        let raw = [0x42u8; 32];
+        let cases = [
+            ("hex", TEST_KEY.to_string()),
+            (
+                "base64",
+                base64::engine::general_purpose::STANDARD.encode(raw),
+            ),
+            (
+                "base64 unpadded",
+                base64::engine::general_purpose::STANDARD_NO_PAD.encode(raw),
+            ),
+        ];
+        for (name, k) in cases {
+            assert!(SecretBox::from_encoded_key(&k).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn round_trip() {
+        let sb = sb();
+        let cases = [
+            String::new(),
+            "hello".to_string(),
+            "x".repeat(4096),
+            format!("sk-ant-oat01-{}", "y".repeat(80)),
+        ];
+        for pt in cases {
+            let sealed = sb.encrypt(pt.as_bytes()).unwrap();
+            if !pt.is_empty() {
+                assert!(
+                    !sealed.contains(&pt),
+                    "ciphertext must not contain plaintext"
+                );
+            }
+            assert_eq!(sb.decrypt(&sealed).unwrap(), pt.as_bytes());
+        }
+    }
+
+    #[test]
+    fn fresh_nonce_each_call() {
+        let sb = sb();
+        let a = sb.encrypt(b"same").unwrap();
+        let b = sb.encrypt(b"same").unwrap();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn rejects_tampered_ciphertext() {
+        let sb = sb();
+        let sealed = sb.encrypt(b"hello").unwrap();
+        let mut raw = URL_NO_PAD.decode(sealed).unwrap();
+        let mid = raw.len() / 2;
+        raw[mid] ^= 0xFF;
+        assert!(matches!(
+            sb.decrypt(&URL_NO_PAD.encode(raw)),
+            Err(Error::Decrypt)
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_version() {
+        let mut bogus = vec![0xFFu8];
+        bogus.extend([0u8; 40]);
+        let err = sb().decrypt(&URL_NO_PAD.encode(bogus)).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedVersion { version: 0xFF }));
+        assert!(err.to_string().contains("version"));
+    }
+
+    #[test]
+    fn rejects_wrong_key() {
+        let sealed = sb().encrypt(b"secret").unwrap();
+        let other = SecretBox::new(&[7u8; 32]).unwrap();
+        assert!(matches!(other.decrypt(&sealed), Err(Error::Decrypt)));
+    }
+
+    #[test]
+    fn rejects_malformed_input() {
+        let sb = sb();
+        assert!(matches!(
+            sb.decrypt("!!not base64!!"),
+            Err(Error::EnvelopeEncoding(_))
+        ));
+        assert!(matches!(sb.decrypt(""), Err(Error::EnvelopeTooShort)));
+        assert!(matches!(
+            sb.decrypt(&URL_NO_PAD.encode([1u8; 10])),
+            Err(Error::EnvelopeTooShort)
+        ));
+    }
+
+    #[test]
+    fn opens_value_sealed_by_go() {
+        let sb = SecretBox::from_encoded_key(GO_KEY).unwrap();
+        assert_eq!(sb.decrypt(GO_CT).unwrap(), b"sk-ant-test-plaintext");
+        assert_eq!(sb.decrypt(GO_CT_EMPTY).unwrap(), b"");
+    }
+}

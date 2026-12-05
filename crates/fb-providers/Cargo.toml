@@ -1,0 +1,24 @@
+[package]
+name = "fb-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+fb-sdk.workspace = true
+futures.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+wiremock = "0.6"

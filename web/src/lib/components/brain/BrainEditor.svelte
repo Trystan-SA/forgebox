@@ -3,7 +3,7 @@
 	import { Editor, Mark } from '@tiptap/core';
 	import StarterKit from '@tiptap/starter-kit';
 	import Placeholder from '@tiptap/extension-placeholder';
-	import type { BrainFile } from '$lib/api/types';
+	import type { BrainFile } from '#lib/api/types';
 
 	const BrainLinkMark = Mark.create({
 		name: 'brainLink',

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { createApp } from '$lib/api/client';
+	import { createApp } from '#lib/api/client';
 	import { tick } from 'svelte';
 
 	interface ChatMessage {

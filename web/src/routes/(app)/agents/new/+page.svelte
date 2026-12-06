@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { createAgent, listProviders } from '$lib/api/client';
-	import type { AgentRole, Provider } from '$lib/api/types';
-	import ModelSelector from '$lib/components/ModelSelector.svelte';
+	import { createAgent, listProviders } from '#lib/api/client';
+	import type { AgentRole, Provider } from '#lib/api/types';
+	import ModelSelector from '#lib/components/ModelSelector.svelte';
 
 	let name = $state('');
 	let description = $state('');

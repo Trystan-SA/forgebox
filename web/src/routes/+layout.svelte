@@ -1,7 +1,7 @@
 <script lang="ts">
-	import '$lib/styles/global.scss';
-	import { isAuthenticated } from '$lib/stores/auth';
-	import { checkSetupStatus } from '$lib/api/client';
+	import '#lib/styles/global.scss';
+	import { isAuthenticated } from '#lib/stores/auth';
+	import { checkSetupStatus } from '#lib/api/client';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';

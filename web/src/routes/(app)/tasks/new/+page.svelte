@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { listProviders, createTask, streamTask, cancelTask } from '$lib/api/client';
-	import type { Provider, TaskEvent } from '$lib/api/types';
-	import TaskStream from '$lib/components/TaskStream.svelte';
-	import ModelSelector from '$lib/components/ModelSelector.svelte';
+	import { listProviders, createTask, streamTask, cancelTask } from '#lib/api/client';
+	import type { Provider, TaskEvent } from '#lib/api/types';
+	import TaskStream from '#lib/components/TaskStream.svelte';
+	import ModelSelector from '#lib/components/ModelSelector.svelte';
 
 	let prompt = $state('');
 	let provider = $state('');

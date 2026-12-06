@@ -39,9 +39,9 @@ import type {
 	GitHubDevicePoll,
 	GitHubConnection
 } from './types';
-import { getBaseUrl } from '$lib/platform';
+import { getBaseUrl } from '#lib/platform';
 import { forgetSession, shouldSignOut } from './session';
-import { subscribe as subscribeSocket } from '$lib/stores/socket.svelte';
+import { subscribe as subscribeSocket } from '#lib/stores/socket.svelte';
 
 function getToken(): string | null {
 	if (typeof window === 'undefined') return null;

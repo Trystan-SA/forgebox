@@ -1,4 +1,4 @@
-import type { Factory, Handoff, Unit, UnitState } from '$lib/api/types';
+import type { Factory, Handoff, Unit, UnitState } from '#lib/api/types';
 
 export type FactoryState = Exclude<UnitState, ''>;
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { DevicePollStatus } from '$lib/api/types';
+import type { DevicePollStatus } from '#lib/api/types';
 import {
 	MAX_FAILURES,
 	SLOW_DOWN_MS,

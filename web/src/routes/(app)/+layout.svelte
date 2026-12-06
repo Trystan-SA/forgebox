@@ -2,15 +2,15 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
-	import Gate from '$lib/components/Gate.svelte';
-	import ProjectForm from '$lib/components/work/ProjectForm.svelte';
-	import Sidebar from '$lib/components/Sidebar.svelte';
-	import TopBar from '$lib/components/TopBar.svelte';
-	import Toasts from '$lib/components/Toasts.svelte';
-	import { userRole } from '$lib/stores/auth';
-	import { projectStore, loadProjects } from '$lib/stores/projects.svelte';
-	import { canAddProject } from '$lib/work/projects';
-	import { providersStore, loadProviders } from '$lib/stores/providers.svelte';
+	import Gate from '#lib/components/Gate.svelte';
+	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
+	import Sidebar from '#lib/components/Sidebar.svelte';
+	import TopBar from '#lib/components/TopBar.svelte';
+	import Toasts from '#lib/components/Toasts.svelte';
+	import { userRole } from '#lib/stores/auth';
+	import { projectStore, loadProjects } from '#lib/stores/projects.svelte';
+	import { canAddProject } from '#lib/work/projects';
+	import { providersStore, loadProviders } from '#lib/stores/providers.svelte';
 	import type { Snippet } from 'svelte';
 
 	interface Props {

@@ -1,8 +1,8 @@
 <script lang="ts">
 	import type { Node } from '@xyflow/svelte';
 	import { onMount } from 'svelte';
-	import { loadProviders, providersStore } from '$lib/stores/providers.svelte';
-	import ModelSelector from '$lib/components/ModelSelector.svelte';
+	import { loadProviders, providersStore } from '#lib/stores/providers.svelte';
+	import ModelSelector from '#lib/components/ModelSelector.svelte';
 
 	interface Props {
 		node: Node;

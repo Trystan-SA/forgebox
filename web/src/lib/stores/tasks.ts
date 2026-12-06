@@ -1,12 +1,12 @@
 import { writable, derived } from 'svelte/store';
-import type { Task, TaskEvent } from '$lib/api/types';
+import type { Task, TaskEvent } from '#lib/api/types';
 import {
 	listTasks as apiListTasks,
 	createTask as apiCreateTask,
 	cancelTask as apiCancelTask,
 	streamTask as apiStreamTask
-} from '$lib/api/client';
-import type { CreateTaskRequest } from '$lib/api/types';
+} from '#lib/api/client';
+import type { CreateTaskRequest } from '#lib/api/types';
 
 export const tasks = writable<Task[]>([]);
 export const tasksLoading = writable(false);

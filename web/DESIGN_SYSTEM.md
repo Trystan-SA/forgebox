@@ -141,7 +141,7 @@ Use BEM-like scoped SCSS in `<style lang="scss">`:
 }
 ```
 
-The `onwarn` config in `svelte.config.js` suppresses false `css_unused_selector` warnings from `&__` patterns.
+The `onwarn` option of the `sveltekit()` plugin in `vite.config.ts` suppresses false `css_unused_selector` warnings from `&__` patterns.
 
 **Important:** Do not use `//` single-line comments inside `<style lang="scss">` blocks. Svelte's CSS parser runs before the SCSS preprocessor and will fail on them. Use `/* */` comments instead, or omit comments entirely.
 

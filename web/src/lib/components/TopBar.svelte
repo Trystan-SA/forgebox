@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import ProjectSwitcher from '$lib/components/work/ProjectSwitcher.svelte';
+	import ProjectSwitcher from '#lib/components/work/ProjectSwitcher.svelte';
 
 	const onWorkbench = $derived(page.url.pathname.startsWith('/workbench'));
 </script>

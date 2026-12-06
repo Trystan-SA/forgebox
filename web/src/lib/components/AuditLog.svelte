@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { format } from 'date-fns';
-	import { listAuditEntries } from '$lib/api/client';
-	import type { AuditEntry } from '$lib/api/types';
-	import EmptyState from '$lib/components/EmptyState.svelte';
+	import { listAuditEntries } from '#lib/api/client';
+	import type { AuditEntry } from '#lib/api/types';
+	import EmptyState from '#lib/components/EmptyState.svelte';
 
 	let entries = $state<AuditEntry[]>([]);
 	let loading = $state(true);

@@ -1,8 +1,21 @@
+import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig } from 'vite';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-	plugins: [sveltekit()],
+	plugins: [
+		sveltekit({
+			preprocess: vitePreprocess(),
+			onwarn: (warning, handler) => {
+				if (warning.code === 'css_unused_selector') return;
+				handler(warning);
+			},
+			adapter: adapter({
+				fallback: 'index.html'
+			})
+		})
+	],
 	server: {
 		port: 3000,
 		proxy: {
@@ -17,12 +30,17 @@ export default defineConfig({
 			}
 		}
 	},
+	test: {
+		include: ['src/**/*.{test,spec}.ts'],
+		environment: 'node'
+	},
 	css: {
 		preprocessorOptions: {
 			scss: {
+				loadPaths: ['src/lib'],
 				additionalData: `
-					@use '$lib/styles/variables' as *;
-					@use '$lib/styles/mixins' as *;
+					@use 'styles/variables' as *;
+					@use 'styles/mixins' as *;
 				`
 			}
 		}

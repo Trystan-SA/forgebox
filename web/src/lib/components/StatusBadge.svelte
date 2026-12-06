@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { TaskStatus } from '$lib/api/types';
+	import type { TaskStatus } from '#lib/api/types';
 
 	interface Props {
 		status: TaskStatus;

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import Crate from '$lib/components/Crate.svelte';
-	import Logo from '$lib/components/Logo.svelte';
+	import Crate from '#lib/components/Crate.svelte';
+	import Logo from '#lib/components/Logo.svelte';
 
 	interface Props {
 		title: string;

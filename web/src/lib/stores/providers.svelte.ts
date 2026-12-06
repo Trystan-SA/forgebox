@@ -1,5 +1,5 @@
-import { listProviders } from '$lib/api/client';
-import type { Provider } from '$lib/api/types';
+import { listProviders } from '#lib/api/client';
+import type { Provider } from '#lib/api/types';
 
 // Shared provider list cache. The app layout reads this for the sidebar's
 // "no providers configured" indicator; the providers pages refresh() after

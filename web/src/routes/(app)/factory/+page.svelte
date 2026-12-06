@@ -2,12 +2,12 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Factory, Unit } from '$lib/api/types';
-	import { listFactories, listUnits, rejectUnit, takeUnit } from '$lib/api/client';
-	import FactoryGraph from '$lib/components/work/FactoryGraph.svelte';
-	import { projectStore } from '$lib/stores/projects.svelte';
-	import { pushToast } from '$lib/stores/toasts.svelte';
-	import { canReject, canTake, lineName, stateLabel, stations } from '$lib/work/units';
+	import type { Factory, Unit } from '#lib/api/types';
+	import { listFactories, listUnits, rejectUnit, takeUnit } from '#lib/api/client';
+	import FactoryGraph from '#lib/components/work/FactoryGraph.svelte';
+	import { projectStore } from '#lib/stores/projects.svelte';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { canReject, canTake, lineName, stateLabel, stations } from '#lib/work/units';
 
 	let factories = $state<Factory[]>([]);
 	let units = $state<Unit[]>([]);

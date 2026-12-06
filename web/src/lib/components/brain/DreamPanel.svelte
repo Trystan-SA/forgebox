@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
-	import type { DreamProposal, DreamChange } from '$lib/api/types';
+	import type { DreamProposal, DreamChange } from '#lib/api/types';
 
 	interface Props {
 		proposals: DreamProposal[];

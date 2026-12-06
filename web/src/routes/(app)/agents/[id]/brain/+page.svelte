@@ -2,16 +2,16 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import EmptyState from '$lib/components/EmptyState.svelte';
-	import Spinner from '$lib/components/Spinner.svelte';
-	import BrainGraph from '$lib/components/brain/BrainGraph.svelte';
-	import BrainEditor from '$lib/components/brain/BrainEditor.svelte';
-	import BrainFileMeta from '$lib/components/brain/BrainFileMeta.svelte';
-	import BrainSearch from '$lib/components/brain/BrainSearch.svelte';
-	import DreamPanel from '$lib/components/brain/DreamPanel.svelte';
-	import * as brain from '$lib/stores/brain.svelte';
-	import { pushToast } from '$lib/stores/toasts.svelte';
-	import type { BrainFile, BrainFileWithMeta } from '$lib/api/types';
+	import EmptyState from '#lib/components/EmptyState.svelte';
+	import Spinner from '#lib/components/Spinner.svelte';
+	import BrainGraph from '#lib/components/brain/BrainGraph.svelte';
+	import BrainEditor from '#lib/components/brain/BrainEditor.svelte';
+	import BrainFileMeta from '#lib/components/brain/BrainFileMeta.svelte';
+	import BrainSearch from '#lib/components/brain/BrainSearch.svelte';
+	import DreamPanel from '#lib/components/brain/DreamPanel.svelte';
+	import * as brain from '#lib/stores/brain.svelte';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import type { BrainFile, BrainFileWithMeta } from '#lib/api/types';
 
 	let agentId = $derived(page.params.id ?? '');
 

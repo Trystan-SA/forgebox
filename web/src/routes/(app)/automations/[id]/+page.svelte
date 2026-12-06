@@ -2,9 +2,9 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { getAutomation, getAutomationYaml } from '$lib/api/client';
-	import { saveAutomationGraph, saveAutomationMeta } from '$lib/api/automations';
-	import type { Automation } from '$lib/api/types';
+	import { getAutomation, getAutomationYaml } from '#lib/api/client';
+	import { saveAutomationGraph, saveAutomationMeta } from '#lib/api/automations';
+	import type { Automation } from '#lib/api/types';
 	import {
 		SvelteFlow,
 		Controls,
@@ -19,16 +19,16 @@
 	} from '@xyflow/svelte';
 	import '@xyflow/svelte/dist/style.css';
 
-	import TriggerNode from '$lib/components/nodes/TriggerNode.svelte';
-	import AIStepNode from '$lib/components/nodes/AIStepNode.svelte';
-	import ToolNode from '$lib/components/nodes/ToolNode.svelte';
-	import ConditionNode from '$lib/components/nodes/ConditionNode.svelte';
-	import SwitchNode from '$lib/components/nodes/SwitchNode.svelte';
-	import MetroEdge from '$lib/components/nodes/MetroEdge.svelte';
-	import NodeConfigPanel from '$lib/components/nodes/NodeConfigPanel.svelte';
-	import NodeContextMenu from '$lib/components/nodes/NodeContextMenu.svelte';
-	import YamlPreviewModal from '$lib/components/YamlPreviewModal.svelte';
-	import AutomationMetaEditor from '$lib/components/AutomationMetaEditor.svelte';
+	import TriggerNode from '#lib/components/nodes/TriggerNode.svelte';
+	import AIStepNode from '#lib/components/nodes/AIStepNode.svelte';
+	import ToolNode from '#lib/components/nodes/ToolNode.svelte';
+	import ConditionNode from '#lib/components/nodes/ConditionNode.svelte';
+	import SwitchNode from '#lib/components/nodes/SwitchNode.svelte';
+	import MetroEdge from '#lib/components/nodes/MetroEdge.svelte';
+	import NodeConfigPanel from '#lib/components/nodes/NodeConfigPanel.svelte';
+	import NodeContextMenu from '#lib/components/nodes/NodeContextMenu.svelte';
+	import YamlPreviewModal from '#lib/components/YamlPreviewModal.svelte';
+	import AutomationMetaEditor from '#lib/components/AutomationMetaEditor.svelte';
 
 	const nodeTypes: NodeTypes = {
 		trigger: TriggerNode,

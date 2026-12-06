@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { App } from '$lib/api/types';
-	import { listApps, deleteApp } from '$lib/api/client';
-	import EmptyState from '$lib/components/EmptyState.svelte';
+	import type { App } from '#lib/api/types';
+	import { listApps, deleteApp } from '#lib/api/client';
+	import EmptyState from '#lib/components/EmptyState.svelte';
 	import { formatDistanceToNow } from 'date-fns';
 
 	let apps = $state<App[]>([]);

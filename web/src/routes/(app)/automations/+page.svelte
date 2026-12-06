@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { listAutomations, deleteAutomation } from '$lib/api/client';
-	import type { Automation } from '$lib/api/types';
-	import EmptyState from '$lib/components/EmptyState.svelte';
+	import { listAutomations, deleteAutomation } from '#lib/api/client';
+	import type { Automation } from '#lib/api/types';
+	import EmptyState from '#lib/components/EmptyState.svelte';
 	import { formatDistanceToNow } from 'date-fns';
 
 	let automations = $state<Automation[]>([]);

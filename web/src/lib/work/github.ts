@@ -1,4 +1,4 @@
-import type { GitHubRepository, Project } from '$lib/api/types';
+import type { GitHubRepository, Project } from '#lib/api/types';
 
 export const STATE_KEY = 'forgebox_github_state';
 

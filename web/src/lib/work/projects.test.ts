@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import type { Project } from '$lib/api/types';
-import type { UserRole } from '$lib/api/types';
+import type { Project } from '#lib/api/types';
+import type { UserRole } from '#lib/api/types';
 import { canAddProject, pickProject } from './projects';
 
 function project(id: string): Project {

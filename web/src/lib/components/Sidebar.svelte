@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { auth, currentUser } from '$lib/stores/auth';
-	import { socketStore } from '$lib/stores/socket.svelte';
+	import { auth, currentUser } from '#lib/stores/auth';
+	import { socketStore } from '#lib/stores/socket.svelte';
 
 	interface NavItem {
 		name: string;

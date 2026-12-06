@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { createTask, getTask } from '$lib/api/client';
-	import { currentUser } from '$lib/stores/auth';
-	import { loadProviders, providersStore } from '$lib/stores/providers.svelte';
-	import ModelSelector from '$lib/components/ModelSelector.svelte';
+	import { createTask, getTask } from '#lib/api/client';
+	import { currentUser } from '#lib/stores/auth';
+	import { loadProviders, providersStore } from '#lib/stores/providers.svelte';
+	import ModelSelector from '#lib/components/ModelSelector.svelte';
 
 	interface ChatMessage {
 		id: string;

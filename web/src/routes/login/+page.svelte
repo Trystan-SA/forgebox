@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { auth, isAuthenticated } from '$lib/stores/auth';
+	import { auth, isAuthenticated } from '#lib/stores/auth';
 	import { goto } from '$app/navigation';
 
 	let email = $state('');

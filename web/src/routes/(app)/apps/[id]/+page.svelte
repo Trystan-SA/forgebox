@@ -2,8 +2,8 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
-	import type { App } from '$lib/api/types';
-	import { getApp, deleteApp, createTask, getTask } from '$lib/api/client';
+	import type { App } from '#lib/api/types';
+	import { getApp, deleteApp, createTask, getTask } from '#lib/api/client';
 
 	interface ChatMessage {
 		id: string;

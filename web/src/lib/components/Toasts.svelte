@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { toasts, dismissToast } from '$lib/stores/toasts.svelte';
+	import { toasts, dismissToast } from '#lib/stores/toasts.svelte';
 </script>
 
 <div class="toasts" role="region" aria-label="Notifications" aria-live="polite">

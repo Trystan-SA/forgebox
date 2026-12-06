@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { pushToast } from '$lib/stores/toasts.svelte';
+	import { pushToast } from '#lib/stores/toasts.svelte';
 
 	type Role = 'owner' | 'admin' | 'editor' | 'viewer';
 	type Status = 'active' | 'invited' | 'suspended';

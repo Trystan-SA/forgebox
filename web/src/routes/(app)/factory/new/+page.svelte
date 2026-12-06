@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import type { Automation } from '$lib/api/types';
-	import { createFactory, listAutomations } from '$lib/api/client';
-	import { projectStore } from '$lib/stores/projects.svelte';
+	import type { Automation } from '#lib/api/types';
+	import { createFactory, listAutomations } from '#lib/api/client';
+	import { projectStore } from '#lib/stores/projects.svelte';
 
 	let automations = $state<Automation[]>([]);
 	let loading = $state(true);

@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { pushToast } from '$lib/stores/toasts.svelte';
-	import { createProvider } from '$lib/api/client';
-	import { refreshProviders } from '$lib/stores/providers.svelte';
-	import type { ProviderType } from '$lib/api/types';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { createProvider } from '#lib/api/client';
+	import { refreshProviders } from '#lib/stores/providers.svelte';
+	import type { ProviderType } from '#lib/api/types';
 
 	type ProviderOption = {
 		value: ProviderType;

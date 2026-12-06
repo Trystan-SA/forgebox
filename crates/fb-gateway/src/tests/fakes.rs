@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::Utc;
 use fb_events::Event;
-use fb_github::{Conversion, Repository, Secret};
+use fb_github::{Account, Conversion, Device, Repository, Secret, Sign};
 use fb_sdk::{
     AgentFilter, AgentRecord, AgentStore, AppFilter, AppRecord, AppStore, AutomationFilter,
     AutomationRecord, AutomationStore, Error, Message, ProviderRecord, ProviderStore, Result,
@@ -18,8 +18,9 @@ use fb_sdk::{
     UserStore,
 };
 use fb_storage::{
-    Addition, Direction, Edit, Factory, FactoryStore, GitHubApp, GitHubAppStore, Handoff, Move,
-    Place, Project, ProjectStore, Removal, Unit, UnitFilter, UnitState, UnitStore,
+    Addition, Direction, Edit, Factory, FactoryStore, GitHubApp, GitHubAppStore, GitHubConnection,
+    GitHubConnectionStore, Handoff, Move, Place, Project, ProjectStore, Removal, Unit, UnitFilter,
+    UnitState, UnitStore,
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -654,6 +655,64 @@ impl GitHubAppStore for MemGitHubApps {
     }
 }
 
+#[derive(Default)]
+pub struct MemGitHubConnections {
+    state: Mutex<Vec<GitHubConnection>>,
+    pub fail: AtomicBool,
+}
+
+impl MemGitHubConnections {
+    pub fn lock(&self) -> MutexGuard<'_, Vec<GitHubConnection>> {
+        self.state.lock().unwrap()
+    }
+
+    fn check(&self) -> fb_storage::Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            Err(fb_storage::Error::Data {
+                context: "fake GitHub connection store",
+                message: "database is down".to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait]
+impl GitHubConnectionStore for MemGitHubConnections {
+    async fn save_github_connection(
+        &self,
+        connection: &GitHubConnection,
+    ) -> fb_storage::Result<()> {
+        self.check()?;
+        let mut connections = self.lock();
+        match connections
+            .iter_mut()
+            .find(|c| c.github_id == connection.github_id)
+        {
+            Some(existing) => {
+                existing.login.clone_from(&connection.login);
+                existing.token_sealed.clone_from(&connection.token_sealed);
+            }
+            None => connections.push(connection.clone()),
+        }
+        Ok(())
+    }
+
+    async fn list_github_connections(&self) -> fb_storage::Result<Vec<GitHubConnection>> {
+        self.check()?;
+        Ok(self.lock().clone())
+    }
+
+    async fn delete_github_connection(&self, id: &str) -> fb_storage::Result<bool> {
+        self.check()?;
+        let mut connections = self.lock();
+        let before = connections.len();
+        connections.retain(|c| c.id != id);
+        Ok(connections.len() < before)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitHubFailure {
     CodeRefused,
@@ -676,6 +735,12 @@ impl From<GitHubFailure> for fb_github::Error {
 
 #[derive(Default)]
 pub struct GitHubCalls {
+    pub device: Option<Result<Device, GitHubFailure>>,
+    pub signs: Vec<Result<Sign, GitHubFailure>>,
+    pub account: Option<Result<Account, GitHubFailure>>,
+    pub user_repositories: HashMap<String, Result<Vec<Repository>, GitHubFailure>>,
+    pub polled: Vec<(String, String)>,
+    pub tokens: Vec<String>,
     pub conversion: Option<Result<Conversion, GitHubFailure>>,
     pub repositories: HashMap<String, Result<Vec<Repository>, GitHubFailure>>,
     pub codes: Vec<String>,
@@ -720,6 +785,55 @@ impl GitHub for FakeGitHub {
             None => Ok(Vec::new()),
         }
     }
+
+    async fn start_device(
+        &self,
+        _client_id: &str,
+    ) -> std::result::Result<Device, fb_github::Error> {
+        match self.lock().device.clone() {
+            Some(Ok(device)) => Ok(device),
+            Some(Err(failure)) => Err(failure.into()),
+            None => Err(fb_github::Error::Device),
+        }
+    }
+
+    async fn poll_device(
+        &self,
+        client_id: &str,
+        device_code: &Secret,
+    ) -> std::result::Result<Sign, fb_github::Error> {
+        let mut calls = self.lock();
+        calls
+            .polled
+            .push((client_id.to_owned(), device_code.expose().to_owned()));
+        if calls.signs.is_empty() {
+            return Ok(Sign::Pending);
+        }
+        calls.signs.remove(0).map_err(Into::into)
+    }
+
+    async fn account(&self, token: &Secret) -> std::result::Result<Account, fb_github::Error> {
+        let mut calls = self.lock();
+        calls.tokens.push(token.expose().to_owned());
+        match calls.account.clone() {
+            Some(Ok(account)) => Ok(account),
+            Some(Err(failure)) => Err(failure.into()),
+            None => Err(fb_github::Error::Device),
+        }
+    }
+
+    async fn user_repositories(
+        &self,
+        token: &Secret,
+    ) -> std::result::Result<Vec<Repository>, fb_github::Error> {
+        let mut calls = self.lock();
+        calls.tokens.push(token.expose().to_owned());
+        match calls.user_repositories.get(token.expose()).cloned() {
+            Some(Ok(repositories)) => Ok(repositories),
+            Some(Err(failure)) => Err(failure.into()),
+            None => Ok(Vec::new()),
+        }
+    }
 }
 
 /// Everything a test may want to configure; defaults give a bare gateway.
@@ -733,6 +847,7 @@ pub struct Options {
     pub first_password: Option<String>,
     pub dashboard: Option<Dashboard>,
     pub registry: Option<Arc<fb_plugins::Registry>>,
+    pub shared_app: Option<crate::SharedApp>,
 }
 
 /// A response with its body read.
@@ -763,6 +878,7 @@ pub struct TestApp {
     pub store: Arc<MemStore>,
     pub work: Arc<MemWork>,
     pub github_apps: Arc<MemGitHubApps>,
+    pub github_connections: Arc<MemGitHubConnections>,
     pub github: Arc<FakeGitHub>,
     pub bus: mpsc::Sender<Event>,
     pub shutdown: CancellationToken,
@@ -778,6 +894,7 @@ impl TestApp {
         let store = Arc::new(MemStore::default());
         let work = Arc::new(MemWork::default());
         let github_apps = Arc::new(MemGitHubApps::default());
+        let github_connections = Arc::new(MemGitHubConnections::default());
         let github = Arc::new(FakeGitHub::default());
         let registry = options.registry.unwrap_or_default();
         let (bus, events) = mpsc::channel(16);
@@ -788,7 +905,9 @@ impl TestApp {
                 store: store.clone(),
                 work: work.clone(),
                 github_apps: github_apps.clone(),
+                github_connections: github_connections.clone(),
                 github: github.clone(),
+                shared_app: options.shared_app,
                 registry: registry.clone(),
                 brain: options.brain,
                 secret_box: options.secret_box,
@@ -807,6 +926,7 @@ impl TestApp {
             store,
             work,
             github_apps,
+            github_connections,
             github,
             bus,
             shutdown,

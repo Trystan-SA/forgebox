@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
-use reqwest::header::{ACCEPT, CONTENT_LENGTH, HeaderMap, HeaderValue};
+use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -11,6 +11,7 @@ use crate::secret::Secret;
 use crate::token::app_token;
 
 pub const API: &str = "https://api.github.com";
+pub const LOGIN: &str = "https://github.com";
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -22,6 +23,11 @@ const EXCHANGE: &str = "exchange the manifest code";
 const INSTALLATIONS: &str = "list the app's installations";
 const INSTALLATION_TOKEN: &str = "create an installation token";
 const REPOSITORIES: &str = "list an installation's repositories";
+const DEVICE_START: &str = "start the sign-in";
+const DEVICE_POLL: &str = "check the sign-in";
+const ACCOUNT: &str = "read the account";
+const USER_INSTALLATIONS: &str = "list the person's installations";
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 #[must_use]
 pub fn valid_code(code: &str) -> bool {
@@ -87,6 +93,50 @@ pub struct Repository {
     pub private: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub device_code: Secret,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub interval: u64,
+    pub expires_in: u64,
+}
+
+#[derive(Deserialize)]
+struct RawDevice {
+    device_code: Secret,
+    user_code: String,
+    verification_uri: String,
+    interval: u64,
+    expires_in: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sign {
+    Pending,
+    SlowDown,
+    Expired,
+    Denied,
+    Token(Secret),
+}
+
+#[derive(Deserialize)]
+struct RawSign {
+    access_token: Option<Secret>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Account {
+    pub id: i64,
+    pub login: String,
+}
+
+#[derive(Deserialize)]
+struct InstallationPage {
+    installations: Vec<Installation>,
+}
+
 #[derive(Deserialize)]
 struct Installation {
     id: u64,
@@ -140,6 +190,7 @@ fn now() -> u64 {
 pub struct Client {
     http: reqwest::Client,
     base: String,
+    login: String,
 }
 
 impl Client {
@@ -168,7 +219,136 @@ impl Client {
         Ok(Self {
             http,
             base: base.trim_end_matches('/').to_owned(),
+            login: LOGIN.to_owned(),
         })
+    }
+
+    #[must_use]
+    pub fn with_login(mut self, login: &str) -> Self {
+        login.trim_end_matches('/').clone_into(&mut self.login);
+        self
+    }
+
+    pub async fn start_device(&self, client_id: &str) -> Result<Device, Error> {
+        let response = self
+            .login_post(
+                "/login/device/code",
+                &serde_json::json!({ "client_id": client_id }),
+                DEVICE_START,
+            )
+            .await?;
+        if response.status() != StatusCode::OK {
+            return Err(Error::Status {
+                call: DEVICE_START,
+                status: response.status().as_u16(),
+            });
+        }
+        decode::<RawDevice>(response, DEVICE_START)
+            .await
+            .map(|raw| Device {
+                device_code: raw.device_code,
+                user_code: raw.user_code,
+                verification_uri: raw.verification_uri,
+                interval: raw.interval,
+                expires_in: raw.expires_in,
+            })
+    }
+
+    pub async fn poll_device(&self, client_id: &str, device_code: &Secret) -> Result<Sign, Error> {
+        let response = self
+            .login_post(
+                "/login/oauth/access_token",
+                &serde_json::json!({
+                    "client_id": client_id,
+                    "device_code": device_code.expose(),
+                    "grant_type": DEVICE_GRANT,
+                }),
+                DEVICE_POLL,
+            )
+            .await?;
+        if response.status() != StatusCode::OK {
+            return Err(Error::Status {
+                call: DEVICE_POLL,
+                status: response.status().as_u16(),
+            });
+        }
+        let raw: RawSign = decode(response, DEVICE_POLL).await?;
+        match (raw.access_token, raw.error.as_deref()) {
+            (Some(token), _) => Ok(Sign::Token(token)),
+            (None, Some("authorization_pending")) => Ok(Sign::Pending),
+            (None, Some("slow_down")) => Ok(Sign::SlowDown),
+            (None, Some("expired_token")) => Ok(Sign::Expired),
+            (None, Some("access_denied")) => Ok(Sign::Denied),
+            (None, _) => Err(Error::Device),
+        }
+    }
+
+    pub async fn account(&self, token: &Secret) -> Result<Account, Error> {
+        let response = self
+            .http
+            .get(format!("{}/user", self.base))
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(transport(ACCOUNT))?;
+        if response.status() != StatusCode::OK {
+            return Err(Error::Status {
+                call: ACCOUNT,
+                status: response.status().as_u16(),
+            });
+        }
+        decode(response, ACCOUNT).await
+    }
+
+    pub async fn user_repositories(&self, token: &Secret) -> Result<Vec<Repository>, Error> {
+        let installations: Vec<Installation> = self
+            .pages(
+                USER_INSTALLATIONS,
+                "/user/installations",
+                token,
+                |page: InstallationPage| page.installations,
+            )
+            .await?;
+        let mut found = Vec::new();
+        for installation in installations {
+            if installation.suspended_at.is_some() {
+                continue;
+            }
+            let repositories = self
+                .pages(
+                    REPOSITORIES,
+                    &format!("/user/installations/{}/repositories", installation.id),
+                    token,
+                    |page: RepositoryPage| page.repositories,
+                )
+                .await?;
+            found.extend(repositories.into_iter().map(|raw| Repository {
+                name: raw.full_name,
+                address: raw.clone_url,
+                private: raw.private,
+            }));
+        }
+        Ok(found)
+    }
+
+    async fn login_post(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        call: &'static str,
+    ) -> Result<reqwest::Response, Error> {
+        let body = serde_json::to_vec(body).map_err(|err| Error::Decode {
+            call,
+            category: err.classify(),
+        })?;
+        self.http
+            .post(format!("{}{path}", self.login))
+            .header(ACCEPT, "application/json")
+            .header(CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(transport(call))
     }
 
     pub async fn convert(&self, code: &str) -> Result<Conversion, Error> {
@@ -665,5 +845,205 @@ mod tests {
             matches!(failed, Err(Error::Endless { pages: 100, .. })),
             "{failed:?}"
         );
+    }
+
+    fn device_body() -> Value {
+        json!({
+            "device_code": "dev-code-value",
+            "user_code": "WDJB-MJHT",
+            "verification_uri": "https://github.com/login/device",
+            "expires_in": 899,
+            "interval": 5
+        })
+    }
+
+    #[tokio::test]
+    async fn the_sign_in_starts_with_the_client_id_only() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/login/device/code"))
+            .and(header("accept", "application/json"))
+            .and(wiremock::matchers::body_json(
+                json!({"client_id": "Iv23liShared"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(device_body()))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let device = client(&server)
+            .with_login(&server.uri())
+            .start_device("Iv23liShared")
+            .await
+            .unwrap();
+
+        assert_eq!(device.device_code.expose(), "dev-code-value");
+        assert_eq!(device.user_code, "WDJB-MJHT");
+        assert_eq!(device.verification_uri, "https://github.com/login/device");
+        assert_eq!((device.interval, device.expires_in), (5, 899));
+    }
+
+    #[rstest]
+    #[case::refused(404)]
+    #[case::unavailable(503)]
+    #[tokio::test]
+    async fn a_sign_in_that_cannot_start_names_the_status_only(#[case] status: u16) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/login/device/code"))
+            .respond_with(ResponseTemplate::new(status).set_body_string("device_code secret"))
+            .mount(&server)
+            .await;
+        let failed = client(&server)
+            .with_login(&server.uri())
+            .start_device("Iv23liShared")
+            .await;
+        let Err(err @ Error::Status { status: got, .. }) = failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(got, status);
+        assert!(!err.to_string().contains("secret"));
+    }
+
+    #[rstest]
+    #[case::pending(json!({"error": "authorization_pending"}), Sign::Pending)]
+    #[case::slow_down(json!({"error": "slow_down", "interval": 10}), Sign::SlowDown)]
+    #[case::expired(json!({"error": "expired_token"}), Sign::Expired)]
+    #[case::denied(json!({"error": "access_denied"}), Sign::Denied)]
+    #[case::token(
+        json!({"access_token": "ghu_token", "token_type": "bearer", "scope": ""}),
+        Sign::Token(Secret::new("ghu_token"))
+    )]
+    #[tokio::test]
+    async fn the_sign_in_is_polled_with_the_device_code(
+        #[case] answer: Value,
+        #[case] expected: Sign,
+    ) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/login/oauth/access_token"))
+            .and(header("accept", "application/json"))
+            .and(wiremock::matchers::body_json(json!({
+                "client_id": "Iv23liShared",
+                "device_code": "dev-code-value",
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let sign = client(&server)
+            .with_login(&server.uri())
+            .poll_device("Iv23liShared", &Secret::new("dev-code-value"))
+            .await
+            .unwrap();
+
+        assert_eq!(sign, expected);
+    }
+
+    #[rstest]
+    #[case("incorrect_device_code")]
+    #[case("device_flow_disabled")]
+    #[case("incorrect_client_credentials")]
+    #[tokio::test]
+    async fn any_other_answer_to_the_poll_is_a_refusal(#[case] error: &str) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/login/oauth/access_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"error": error})))
+            .mount(&server)
+            .await;
+        let failed = client(&server)
+            .with_login(&server.uri())
+            .poll_device("Iv23liShared", &Secret::new("dev-code-value"))
+            .await;
+        let Err(err @ Error::Device) = failed else {
+            panic!("{failed:?}");
+        };
+        assert!(!err.to_string().contains(error));
+    }
+
+    #[tokio::test]
+    async fn the_account_is_read_with_the_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/user"))
+            .and(header("authorization", "Bearer ghu_token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": 99, "login": "ana", "type": "User"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let account = client(&server)
+            .account(&Secret::new("ghu_token"))
+            .await
+            .unwrap();
+        assert_eq!(
+            account,
+            Account {
+                id: 99,
+                login: "ana".to_owned()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_repositories_of_a_person_come_from_every_unsuspended_installation() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/user/installations"))
+            .and(query_param("per_page", "100"))
+            .and(query_param("page", "1"))
+            .and(header("authorization", "Bearer ghu_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "total_count": 3,
+                "installations": [installation(1, false), installation(2, true), installation(3, false)]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        for (id, from) in [(1, 1), (3, 10)] {
+            Mock::given(method("GET"))
+                .and(path(format!("/user/installations/{id}/repositories")))
+                .and(query_param("page", "1"))
+                .and(header("authorization", "Bearer ghu_token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(repositories(from, 2)))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        let found = client(&server)
+            .user_repositories(&Secret::new("ghu_token"))
+            .await
+            .unwrap();
+
+        let names: Vec<&str> = found.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["acme/repo-1", "acme/repo-2", "acme/repo-10", "acme/repo-11"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_github_refuses_fails_the_listing_without_showing_it() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/user/installations"))
+            .respond_with(
+                ResponseTemplate::new(401).set_body_json(json!({"message": "Bad credentials"})),
+            )
+            .mount(&server)
+            .await;
+        let failed = client(&server)
+            .user_repositories(&Secret::new("ghu_token"))
+            .await;
+        let Err(err @ Error::Status { status: 401, .. }) = failed else {
+            panic!("{failed:?}");
+        };
+        assert!(!err.to_string().contains("ghu_token"));
     }
 }

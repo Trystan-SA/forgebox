@@ -10,7 +10,7 @@ use fb_config::Config;
 use fb_engine::{Approvals, Engine, TaskOptions};
 use fb_events::Bus;
 use fb_gateway::{
-    BrainApi, Dashboard, Deps, EventPublisher, LiveBrain, Server, TaskDispatcher,
+    BrainApi, Dashboard, Deps, EventPublisher, LiveBrain, Server, SharedApp, TaskDispatcher,
     TaskTokenResolver, Worker, WorkerConfig,
 };
 use fb_permissions::Checker;
@@ -28,6 +28,8 @@ use crate::cli::Role;
 /// are idempotent, so every replica may run them (specs 14.2.6).
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const KEY_FILE_NAME: &str = "encryption.key";
+const SHARED_CLIENT_ID: &str = "Iv23liFUmF1kIvfFHB28";
+const SHARED_APP_SLUG: &str = "forgeboxai";
 const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Subscription buffer of the event bus; 0 selects the bus default.
@@ -121,6 +123,13 @@ fn embedder(cfg: &Config) -> anyhow::Result<Arc<dyn Embedder>> {
     let embedder = OpenAiEmbedder::new(api_key, model).context("brain embedder")?;
     tracing::info!(provider, model, "brain embedder configured");
     Ok(Arc::new(embedder))
+}
+
+fn shared_app(client_id: Option<String>, slug: Option<String>) -> Option<SharedApp> {
+    SharedApp::from_parts(
+        &client_id.unwrap_or_else(|| SHARED_CLIENT_ID.to_owned()),
+        &slug.unwrap_or_else(|| SHARED_APP_SLUG.to_owned()),
+    )
 }
 
 fn dashboard() -> Option<Dashboard> {
@@ -284,8 +293,13 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
                 store: base.store.clone(),
                 work: base.store.clone(),
                 github_apps: base.store.clone(),
+                github_connections: base.store.clone(),
                 github: Arc::new(
                     fb_github::Client::new(fb_github::API).context("build the GitHub client")?,
+                ),
+                shared_app: shared_app(
+                    std::env::var("FORGEBOX_GITHUB_CLIENT_ID").ok(),
+                    std::env::var("FORGEBOX_GITHUB_APP_SLUG").ok(),
                 ),
                 registry: base.registry.clone(),
                 brain: Some(brain_api),
@@ -389,6 +403,30 @@ mod tests {
     fn api_base_url_maps_wildcard_listen_to_loopback() {
         assert_eq!(api_base_url(":8420"), "http://127.0.0.1:8420");
         assert_eq!(api_base_url("10.0.0.1:80"), "http://10.0.0.1:80");
+    }
+
+    #[test]
+    fn the_shared_app_defaults_to_the_one_the_project_registered() {
+        let app = shared_app(None, None).unwrap();
+        assert_eq!(
+            (app.client_id.as_str(), app.slug.as_str()),
+            ("Iv23liFUmF1kIvfFHB28", "forgeboxai")
+        );
+    }
+
+    #[test]
+    fn the_shared_app_comes_from_the_environment() {
+        let app = shared_app(Some("Iv23liShared".into()), Some("forgebox".into())).unwrap();
+        assert_eq!(
+            (app.client_id.as_str(), app.slug.as_str()),
+            ("Iv23liShared", "forgebox")
+        );
+    }
+
+    #[test]
+    fn an_empty_value_switches_the_shared_app_off() {
+        assert!(shared_app(Some(String::new()), Some("forgebox".into())).is_none());
+        assert!(shared_app(Some("Iv23liShared".into()), Some(String::new())).is_none());
     }
 
     #[test]

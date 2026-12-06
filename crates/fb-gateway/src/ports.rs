@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fb_events::Event;
-use fb_github::{Conversion, Repository, Secret};
+use fb_github::{Account, Conversion, Device, Repository, Secret, Sign};
 use fb_sdk::{
     AgentStore, AppStore, AutomationStore, BrainFile, BrainFileWithMeta, BrainGraph, BrainRecord,
     BrainStore, DreamProposal, DreamProposalStatus, ProviderStore, SessionStore, TaskStore,
@@ -48,6 +48,18 @@ pub trait GitHub: Send + Sync {
         client_id: &str,
         pem: &Secret,
     ) -> Result<Vec<Repository>, fb_github::Error>;
+
+    async fn start_device(&self, client_id: &str) -> Result<Device, fb_github::Error>;
+
+    async fn poll_device(
+        &self,
+        client_id: &str,
+        device_code: &Secret,
+    ) -> Result<Sign, fb_github::Error>;
+
+    async fn account(&self, token: &Secret) -> Result<Account, fb_github::Error>;
+
+    async fn user_repositories(&self, token: &Secret) -> Result<Vec<Repository>, fb_github::Error>;
 }
 
 #[async_trait]
@@ -62,6 +74,26 @@ impl GitHub for fb_github::Client {
         pem: &Secret,
     ) -> Result<Vec<Repository>, fb_github::Error> {
         Self::repositories(self, client_id, pem).await
+    }
+
+    async fn start_device(&self, client_id: &str) -> Result<Device, fb_github::Error> {
+        Self::start_device(self, client_id).await
+    }
+
+    async fn poll_device(
+        &self,
+        client_id: &str,
+        device_code: &Secret,
+    ) -> Result<Sign, fb_github::Error> {
+        Self::poll_device(self, client_id, device_code).await
+    }
+
+    async fn account(&self, token: &Secret) -> Result<Account, fb_github::Error> {
+        Self::account(self, token).await
+    }
+
+    async fn user_repositories(&self, token: &Secret) -> Result<Vec<Repository>, fb_github::Error> {
+        Self::user_repositories(self, token).await
     }
 }
 

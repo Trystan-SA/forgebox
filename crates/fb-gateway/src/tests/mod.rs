@@ -4,6 +4,7 @@
 
 mod fakes;
 mod github;
+mod github_shared;
 mod rest;
 mod work;
 mod ws_tests;

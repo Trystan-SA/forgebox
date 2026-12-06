@@ -1667,6 +1667,7 @@ async fn dashboard_is_served_under_root_with_spa_fallback() {
     std::fs::write(dir.path().join("index.html"), "<html>shell</html>").unwrap();
     std::fs::write(dir.path().join("_app/immutable/app.js"), "console.log(1)").unwrap();
     std::fs::write(dir.path().join("favicon.png"), [0x89, b'P']).unwrap();
+    std::fs::write(dir.path().join("favicon.svg"), "<svg/>").unwrap();
     let app = TestApp::with(Options {
         dashboard: crate::Dashboard::from_dir(dir.path()),
         ..Options::default()
@@ -1698,6 +1699,10 @@ async fn dashboard_is_served_under_root_with_spa_fallback() {
     assert_eq!(
         app.get("/favicon.png").await.headers[header::CONTENT_TYPE],
         "image/png"
+    );
+    assert_eq!(
+        app.get("/favicon.svg").await.headers[header::CONTENT_TYPE],
+        "image/svg+xml"
     );
 
     // A missing asset is a 404, not the shell; the API and probes are

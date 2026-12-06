@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use sqlx::postgres::PgRow;
 
 use crate::error::{Error, Result};
-use crate::github::{GitHubApp, GitHubAppStore};
+use crate::github::{GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore};
 use crate::project::Addition;
 use crate::rows::{get, trusted};
 use crate::store::PgStore;
@@ -74,6 +74,62 @@ impl GitHubAppStore for PgStore {
             .execute(&self.pool)
             .await
             .map_err(Error::query("delete GitHub App"))?;
+        Ok(done.rows_affected() > 0)
+    }
+}
+
+const CONNECTION_COLUMNS: &str = "id, github_id, login, token_sealed, created_by, created_at";
+
+fn connection(row: &PgRow) -> Result<GitHubConnection> {
+    const C: &str = "scan GitHub connection";
+    Ok(GitHubConnection {
+        id: get(row, "id", C)?,
+        github_id: get(row, "github_id", C)?,
+        login: get(row, "login", C)?,
+        token_sealed: get(row, "token_sealed", C)?,
+        created_by: get(row, "created_by", C)?,
+        created_at: get(row, "created_at", C)?,
+    })
+}
+
+#[async_trait]
+impl GitHubConnectionStore for PgStore {
+    async fn save_github_connection(&self, connection: &GitHubConnection) -> Result<()> {
+        let sql = format!(
+            "INSERT INTO github_connections ({CONNECTION_COLUMNS})
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (github_id) DO UPDATE
+             SET login = EXCLUDED.login, token_sealed = EXCLUDED.token_sealed"
+        );
+        sqlx::query(trusted(&sql))
+            .bind(&connection.id)
+            .bind(connection.github_id)
+            .bind(&connection.login)
+            .bind(&connection.token_sealed)
+            .bind(&connection.created_by)
+            .bind(connection.created_at)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::query("save GitHub connection"))?;
+        Ok(())
+    }
+
+    async fn list_github_connections(&self) -> Result<Vec<GitHubConnection>> {
+        let sql =
+            format!("SELECT {CONNECTION_COLUMNS} FROM github_connections ORDER BY created_at, id");
+        let rows = sqlx::query(trusted(&sql))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::query("list GitHub connections"))?;
+        rows.iter().map(connection).collect()
+    }
+
+    async fn delete_github_connection(&self, id: &str) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM github_connections WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::query("delete GitHub connection"))?;
         Ok(done.rows_affected() > 0)
     }
 }

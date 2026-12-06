@@ -9,6 +9,7 @@ mod automations;
 mod brain;
 mod factories;
 mod github;
+mod github_device;
 mod health;
 mod projects;
 mod providers;
@@ -132,6 +133,14 @@ pub fn api() -> Router<AppState> {
         )
         .route("/api/v1/github/apps/{id}", delete(github::remove))
         .route("/api/v1/github/repositories", get(github::repositories))
+        .route("/api/v1/github/shared", get(github_device::shared_status))
+        .route("/api/v1/github/device", post(github_device::start))
+        .route("/api/v1/github/device/poll", post(github_device::poll))
+        .route("/api/v1/github/connections", get(github_device::list))
+        .route(
+            "/api/v1/github/connections/{id}",
+            delete(github_device::remove),
+        )
 }
 
 /// Helper for the `{"status": ...}`-style bodies; keys are sorted like Go's

@@ -45,9 +45,9 @@ mod work;
 mod work_pg;
 
 pub use error::{Error, Result};
+pub use github::{GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore};
 #[cfg(feature = "mocks")]
-pub use github::MockGitHubAppStore;
-pub use github::{GitHubApp, GitHubAppStore};
+pub use github::{MockGitHubAppStore, MockGitHubConnectionStore};
 pub use journal::{
     ApprovalRecord, ApprovalStatus, ApprovalStore, CAUSE_WORKER_LOST, Finish, JournalStore,
     NewApproval, NewStep, StepRecord, StepStatus, StepType, TaskQueue,

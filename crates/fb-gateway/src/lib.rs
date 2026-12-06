@@ -44,5 +44,5 @@ pub use ports::{
     RunOptions, Store, TaskDispatcher, TaskTokenResolver, Work,
 };
 pub use server::{Error, Server, normalize_listen_addr};
-pub use state::{AppState, Caller, Deps};
+pub use state::{AppState, Caller, Deps, SharedApp};
 pub use worker::{TaskRunner, Worker, WorkerConfig};

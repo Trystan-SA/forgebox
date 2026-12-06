@@ -398,6 +398,7 @@ async fn factory_for(s: &PgStore, project_id: &str) -> Factory {
         lines: vec![Line {
             automation_id,
             name: "Review".into(),
+            skills: vec![],
         }],
         created_by: "ana".into(),
         created_at: now(),
@@ -642,6 +643,7 @@ async fn a_unit_in_a_factory_is_not_deleted() {
             lines: vec![Line {
                 automation_id,
                 name: "Build".into(),
+                skills: vec![],
             }],
             created_by: "ana".into(),
             created_at: now(),

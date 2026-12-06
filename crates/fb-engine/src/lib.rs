@@ -7,6 +7,7 @@ mod error;
 mod events;
 mod journal;
 mod ports;
+pub mod skills;
 pub mod terminals;
 pub mod workbench;
 

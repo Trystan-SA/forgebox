@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::rows::{get, text, trusted};
+use crate::skill::Ref as SkillRef;
 use crate::store::PgStore;
 use crate::work::{
     Direction, Edit, Factory, FactoryStore, Handoff, Line, Move, Place, Removal, Unit, UnitFilter,
@@ -93,15 +94,39 @@ impl PgStore {
         .fetch_all(&self.pool)
         .await
         .map_err(Error::query(C))?;
+        let attached = sqlx::query(
+            "SELECT ls.factory_id, ls.automation_id, s.id, s.name, s.description
+             FROM factory_line_skills ls JOIN skills s ON s.id = ls.skill_id
+             WHERE $1 = '' OR ls.factory_id = $1
+             ORDER BY ls.factory_id, ls.automation_id, ls.position",
+        )
+        .bind(factory_id.unwrap_or_default())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Error::query(C))?;
+        let mut skills: HashMap<(String, String), Vec<SkillRef>> = HashMap::new();
+        for row in &attached {
+            skills
+                .entry((get(row, "factory_id", C)?, get(row, "automation_id", C)?))
+                .or_default()
+                .push(SkillRef {
+                    id: get(row, "id", C)?,
+                    name: get(row, "name", C)?,
+                    description: get(row, "description", C)?,
+                });
+        }
         let mut lines: HashMap<String, Vec<Line>> = HashMap::new();
         for row in &rows {
-            lines
-                .entry(get(row, "factory_id", C)?)
-                .or_default()
-                .push(Line {
-                    automation_id: get(row, "automation_id", C)?,
-                    name: get(row, "name", C)?,
-                });
+            let factory_id: String = get(row, "factory_id", C)?;
+            let automation_id: String = get(row, "automation_id", C)?;
+            let line_skills = skills
+                .remove(&(factory_id.clone(), automation_id.clone()))
+                .unwrap_or_default();
+            lines.entry(factory_id).or_default().push(Line {
+                automation_id,
+                name: get(row, "name", C)?,
+                skills: line_skills,
+            });
         }
         Ok(lines)
     }

@@ -17,9 +17,10 @@ use fb_sdk::{
     UserStore,
 };
 use fb_storage::{
-    Addition, Direction, Edit, Factory, FactoryStore, GitHubApp, GitHubAppStore, GitHubConnection,
-    GitHubConnectionStore, Handoff, Move, Place, Project, ProjectStore, Removal, SignIn,
-    SignInStore, Unit, UnitFilter, UnitState, UnitStore,
+    Addition, Attach, Direction, Edit, Factory, FactoryStore, GitHubApp, GitHubAppStore,
+    GitHubConnection, GitHubConnectionStore, Handoff, Move, Place, Project, ProjectStore, Removal,
+    Rewrite, Saved, Scope, Shift, SignIn, SignInStore, Skill, SkillRef, SkillStore, SkillUse, Unit,
+    UnitFilter, UnitState, UnitStore,
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -344,6 +345,8 @@ pub struct WorkState {
     pub units: Vec<Unit>,
     pub handoffs: Vec<Handoff>,
     pub factories: Vec<Factory>,
+    pub skills: Vec<Skill>,
+    pub disabled: HashMap<String, Vec<String>>,
 }
 
 impl MemWork {
@@ -599,6 +602,238 @@ impl FactoryStore for MemWork {
         }
         st.factories.retain(|f| f.id != id);
         Ok(Removal::Removed)
+    }
+}
+
+#[async_trait]
+impl SkillStore for MemWork {
+    async fn create_skill(&self, skill: &Skill) -> fb_storage::Result<Saved> {
+        self.check()?;
+        let mut st = self.lock();
+        let taken = st.skills.iter().any(|other| {
+            other.project_id == skill.project_id
+                && other.name == skill.name
+                && match skill.scope {
+                    Scope::Project => other.scope == Scope::Project,
+                    Scope::Personal => other.scope == Scope::Project || other.owner == skill.owner,
+                }
+        });
+        if taken {
+            return Ok(Saved::NameTaken);
+        }
+        st.skills.push(skill.clone());
+        Ok(Saved::Saved(skill.clone()))
+    }
+
+    async fn get_skill(&self, id: &str) -> fb_storage::Result<Option<Skill>> {
+        self.check()?;
+        Ok(self.lock().skills.iter().find(|s| s.id == id).cloned())
+    }
+
+    async fn list_skills(&self, project_id: &str, user_id: &str) -> fb_storage::Result<Vec<Skill>> {
+        self.check()?;
+        let mut skills: Vec<Skill> = self
+            .lock()
+            .skills
+            .iter()
+            .filter(|s| s.project_id == project_id && s.visible_to(user_id))
+            .cloned()
+            .collect();
+        skills.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(skills)
+    }
+
+    async fn rewrite_skill(
+        &self,
+        id: &str,
+        user_id: &str,
+        rewrite: &Rewrite,
+    ) -> fb_storage::Result<Saved> {
+        self.check()?;
+        let mut st = self.lock();
+        let Some(index) = st
+            .skills
+            .iter()
+            .position(|s| s.id == id && s.visible_to(user_id))
+        else {
+            return Ok(Saved::Missing);
+        };
+        if let Some(name) = &rewrite.name {
+            let current = st.skills[index].clone();
+            let clash = st.skills.iter().any(|other| {
+                other.id != current.id
+                    && other.project_id == current.project_id
+                    && other.name == name.as_str()
+                    && (other.scope == Scope::Project
+                        || (current.scope == Scope::Personal && other.owner == current.owner))
+            });
+            if clash {
+                return Ok(Saved::NameTaken);
+            }
+            st.skills[index].name = name.as_str().to_owned();
+        }
+        if let Some(description) = &rewrite.description {
+            st.skills[index].description.clone_from(description);
+        }
+        if let Some(instructions) = &rewrite.instructions {
+            st.skills[index].instructions.clone_from(instructions);
+        }
+        st.skills[index].updated_at = Utc::now();
+        Ok(Saved::Saved(st.skills[index].clone()))
+    }
+
+    async fn share_skill(&self, id: &str, user_id: &str) -> fb_storage::Result<Shift> {
+        self.check()?;
+        let mut st = self.lock();
+        let Some(index) = st
+            .skills
+            .iter()
+            .position(|s| s.id == id && s.visible_to(user_id))
+        else {
+            return Ok(Shift::Missing);
+        };
+        let current = st.skills[index].clone();
+        if current.scope == Scope::Project {
+            return Ok(Shift::Refused(current));
+        }
+        if st.skills.iter().any(|other| {
+            other.project_id == current.project_id
+                && other.scope == Scope::Project
+                && other.name == current.name
+        }) {
+            return Ok(Shift::NameTaken);
+        }
+        st.skills[index].scope = Scope::Project;
+        st.skills[index].owner = String::new();
+        Ok(Shift::Shifted(st.skills[index].clone()))
+    }
+
+    async fn unshare_skill(&self, id: &str, user_id: &str) -> fb_storage::Result<Shift> {
+        self.check()?;
+        let mut st = self.lock();
+        let Some(index) = st
+            .skills
+            .iter()
+            .position(|s| s.id == id && s.visible_to(user_id))
+        else {
+            return Ok(Shift::Missing);
+        };
+        let current = st.skills[index].clone();
+        if current.scope == Scope::Personal {
+            return Ok(Shift::Refused(current));
+        }
+        if st.skills.iter().any(|other| {
+            other.project_id == current.project_id
+                && other.scope == Scope::Personal
+                && other.owner == user_id
+                && other.name == current.name
+        }) {
+            return Ok(Shift::NameTaken);
+        }
+        st.skills[index].scope = Scope::Personal;
+        st.skills[index].owner = user_id.to_owned();
+        for factory in &mut st.factories {
+            for line in &mut factory.lines {
+                line.skills.retain(|r| r.id != id);
+            }
+        }
+        Ok(Shift::Shifted(st.skills[index].clone()))
+    }
+
+    async fn delete_skill(&self, id: &str, user_id: &str) -> fb_storage::Result<Removal> {
+        self.check()?;
+        let mut st = self.lock();
+        if !st
+            .skills
+            .iter()
+            .any(|s| s.id == id && s.visible_to(user_id))
+        {
+            return Ok(Removal::Missing);
+        }
+        st.skills.retain(|s| s.id != id);
+        for factory in &mut st.factories {
+            for line in &mut factory.lines {
+                line.skills.retain(|r| r.id != id);
+            }
+        }
+        Ok(Removal::Removed)
+    }
+
+    async fn skill_uses(&self, id: &str) -> fb_storage::Result<Vec<SkillUse>> {
+        self.check()?;
+        let st = self.lock();
+        let mut uses = Vec::new();
+        for factory in &st.factories {
+            for line in &factory.lines {
+                if line.skills.iter().any(|r| r.id == id) {
+                    uses.push(SkillUse {
+                        factory_id: factory.id.clone(),
+                        factory_name: factory.name.clone(),
+                        automation_id: line.automation_id.clone(),
+                        line_name: line.name.clone(),
+                    });
+                }
+            }
+        }
+        Ok(uses)
+    }
+
+    async fn set_line_skills(
+        &self,
+        factory_id: &str,
+        automation_id: &str,
+        skill_ids: &[String],
+    ) -> fb_storage::Result<Attach> {
+        self.check()?;
+        let mut st = self.lock();
+        let mut refs = Vec::new();
+        for skill_id in skill_ids {
+            match st
+                .skills
+                .iter()
+                .find(|s| &s.id == skill_id && s.scope == Scope::Project)
+            {
+                Some(skill) => refs.push(SkillRef {
+                    id: skill.id.clone(),
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                }),
+                None => return Ok(Attach::Refused(skill_id.clone())),
+            }
+        }
+        let Some(line) = st
+            .factories
+            .iter_mut()
+            .filter(|f| f.id == factory_id)
+            .flat_map(|f| f.lines.iter_mut())
+            .find(|l| l.automation_id == automation_id)
+        else {
+            return Ok(Attach::Missing);
+        };
+        line.skills = refs;
+        Ok(Attach::Set)
+    }
+
+    async fn disabled_skills(&self, unit_id: &str) -> fb_storage::Result<Vec<String>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .disabled
+            .get(unit_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn set_disabled_skills(
+        &self,
+        unit_id: &str,
+        skill_ids: &[String],
+    ) -> fb_storage::Result<()> {
+        self.check()?;
+        self.lock()
+            .disabled
+            .insert(unit_id.to_owned(), skill_ids.to_vec());
+        Ok(())
     }
 }
 

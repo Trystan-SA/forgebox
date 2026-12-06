@@ -86,6 +86,7 @@ fn factory(id: &str) -> Factory {
         lines: vec![Line {
             automation_id: LINE.to_owned(),
             name: "Review".to_owned(),
+            skills: Vec::new(),
         }],
         created_by: ME.to_owned(),
         created_at: now,
@@ -634,8 +635,8 @@ async fn factories_are_created_listed_read_and_deleted() {
     assert_eq!(
         created["lines"],
         json!([
-            {"automation_id": "a2", "name": "Review"},
-            {"automation_id": "a1", "name": "Ticket validation"},
+            {"automation_id": "a2", "name": "Review", "skills": []},
+            {"automation_id": "a1", "name": "Ticket validation", "skills": []},
         ])
     );
     assert!(created["created_at"].is_string());

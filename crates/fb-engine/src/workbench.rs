@@ -4,13 +4,15 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use fb_storage::workbench::{Change, Deletion, Outcome, Session, Start};
-use fb_storage::{ProjectStore, UnitStore};
+use fb_storage::{Loadable, ProjectStore, SkillStore, UnitStore, loadable};
 use fb_workbench::{
-    Agent, Checkout, Connections, Plan, Sandbox, SandboxSpec, State, Step, agent_home, reason,
+    Agent, Checked, Checkout, Connections, Plan, Sandbox, SandboxSpec, State, Step, agent_home,
+    reason,
 };
 use uuid::Uuid;
 
 use crate::bootlog::BootLog;
+use crate::skills;
 
 const PORT_POLL: Duration = Duration::from_millis(500);
 
@@ -74,10 +76,18 @@ pub struct Service {
     pub sandbox: Arc<dyn Sandbox>,
 }
 
+#[derive(Clone)]
+pub struct Records {
+    pub units: Arc<dyn UnitStore>,
+    pub projects: Arc<dyn ProjectStore>,
+    pub skills: Arc<dyn SkillStore>,
+}
+
 pub struct Workbench {
     pub(crate) store: Arc<dyn fb_storage::workbench::Store>,
     pub(crate) units: Arc<dyn UnitStore>,
     pub(crate) projects: Arc<dyn ProjectStore>,
+    pub(crate) skills: Arc<dyn SkillStore>,
     pub(crate) sandbox: Arc<dyn Sandbox>,
     pub(crate) checkout: Arc<dyn Checkout>,
     pub(crate) connections: Arc<dyn Connections>,
@@ -89,8 +99,7 @@ impl Workbench {
     #[must_use]
     pub fn new(
         store: Arc<dyn fb_storage::workbench::Store>,
-        units: Arc<dyn UnitStore>,
-        projects: Arc<dyn ProjectStore>,
+        records: Records,
         sandbox: Arc<dyn Sandbox>,
         checkout: Arc<dyn Checkout>,
         connections: Arc<dyn Connections>,
@@ -98,8 +107,9 @@ impl Workbench {
     ) -> Self {
         Self {
             store,
-            units,
-            projects,
+            units: records.units,
+            projects: records.projects,
+            skills: records.skills,
             sandbox,
             checkout,
             connections,
@@ -306,6 +316,7 @@ impl Workbench {
             .map_err(step(Step::Clone))?;
         note(&checked.log);
         let plan = Plan::of(&checked.root).map_err(|err| step(Step::Clone)(err.to_string()))?;
+        self.load_skills(session, &checked, &secrets).await?;
         self.within(
             Step::Clone,
             self.sandbox.copy_in(&sandbox_id, checked.path()),
@@ -352,6 +363,53 @@ impl Workbench {
         self.advance(session, State::Launching, &Change::to(State::Ready))
             .await?;
         note("✓ Ready");
+        Ok(())
+    }
+
+    async fn load_skills(
+        &self,
+        session: &Session,
+        checked: &Checked,
+        secrets: &[&str],
+    ) -> Result<(), Halt> {
+        let fail = |text: String| Halt::failed(Step::Clone, text, secrets);
+        let unit = self
+            .units
+            .get_unit(&session.unit_id)
+            .await
+            .map_err(Halt::Store)?
+            .ok_or_else(|| fail("unit of work not found".into()))?;
+        let candidates = self
+            .skills
+            .list_skills(&unit.project_id, &unit.holder)
+            .await
+            .map_err(|err| fail(format!("reading the skills failed: {err}")))?;
+        let disabled = self
+            .skills
+            .disabled_skills(&unit.id)
+            .await
+            .map_err(|err| fail(format!("reading the disabled skills failed: {err}")))?;
+        let Loadable { skills, skipped } = loadable(candidates, &disabled);
+        let note = |text: &str| self.log.line(&session.id, text, secrets);
+        for one in &skipped {
+            note(&format!("Skills: {} skipped, {}", one.name, one.reason));
+        }
+        if skills.is_empty() {
+            return Ok(());
+        }
+        if session.agent != Agent::Claude && !self.settings.agents.contains(&Agent::Claude) {
+            note(&format!(
+                "Skills: not loaded, {} has no skill folder",
+                session.agent
+            ));
+            return Ok(());
+        }
+        let done = skills::install(checked.path(), &skills)
+            .map_err(|err| fail(format!("loading the skills failed: {err}")))?;
+        for one in &done.skipped {
+            note(&format!("Skills: {} skipped, {}", one.name, one.reason));
+        }
+        note(&format!("Skills: loaded {}", done.written.len()));
         Ok(())
     }
 
@@ -490,10 +548,11 @@ mod tests {
     use async_trait::async_trait;
     use chrono::{DateTime, Utc};
     use fb_storage::workbench::{Change, Deletion, Outcome, Start, Store};
-    use fb_storage::{MockProjectStore, MockUnitStore, Place, Project, Unit};
+    use fb_storage::{
+        MockProjectStore, MockSkillStore, MockUnitStore, Place, Project, Scope, Skill, Unit,
+    };
     use fb_workbench::{
-        Checked, Error as WbError, Exec, MockCheckout, MockConnections, MockSandbox, Root, State,
-        Token,
+        Error as WbError, Exec, MockCheckout, MockConnections, MockSandbox, Root, State, Token,
     };
     use mockall::predicate::eq;
     use tempfile::tempdir;
@@ -708,6 +767,63 @@ mod tests {
         projects
     }
 
+    fn no_skills() -> MockSkillStore {
+        let mut skills = MockSkillStore::new();
+        skills.expect_list_skills().returning(|_, _| Ok(Vec::new()));
+        skills
+            .expect_disabled_skills()
+            .returning(|_| Ok(Vec::new()));
+        skills
+    }
+
+    fn a_skill(name: &str, scope: Scope, owner: &str) -> Skill {
+        Skill {
+            id: format!("id-{name}-{owner}"),
+            project_id: "p1".into(),
+            name: name.into(),
+            description: format!("when to use {name}"),
+            instructions: format!("how to {name}"),
+            scope,
+            owner: owner.into(),
+            created_by: "ana".into(),
+            created_at: at(),
+            updated_at: at(),
+        }
+    }
+
+    fn skills_of(listed: Vec<Skill>, disabled: Vec<String>) -> MockSkillStore {
+        let mut skills = MockSkillStore::new();
+        skills
+            .expect_list_skills()
+            .withf(|project, user| project == "p1" && user == "ana")
+            .returning(move |_, _| Ok(listed.clone()));
+        skills
+            .expect_disabled_skills()
+            .withf(|unit| unit == "u1")
+            .returning(move |_| Ok(disabled.clone()));
+        skills
+    }
+
+    fn bench_with_skills(
+        store: Arc<FakeStore>,
+        sandbox: MockSandbox,
+        checkout: MockCheckout,
+        skills: MockSkillStore,
+    ) -> Workbench {
+        Workbench::new(
+            store,
+            Records {
+                units: Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
+                projects: Arc::new(projects()),
+                skills: Arc::new(skills),
+            },
+            Arc::new(sandbox),
+            Arc::new(checkout),
+            Arc::new(connected()),
+            settings(),
+        )
+    }
+
     fn connected() -> MockConnections {
         let mut connections = MockConnections::new();
         connections
@@ -748,8 +864,11 @@ mod tests {
     ) -> Workbench {
         Workbench::new(
             store,
-            Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
-            Arc::new(projects()),
+            Records {
+                units: Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
+                projects: Arc::new(projects()),
+                skills: Arc::new(no_skills()),
+            },
             Arc::new(sandbox),
             Arc::new(checkout),
             Arc::new(connections),
@@ -758,6 +877,12 @@ mod tests {
     }
 
     const DEV: &str = r#"{"scripts":{"dev":"vite"}}"#;
+
+    fn a_sandbox_for_any_agent() -> MockSandbox {
+        let mut sandbox = MockSandbox::new();
+        sandbox.expect_create().returning(|_| Ok("box-1".into()));
+        sandbox
+    }
 
     fn a_booting_sandbox() -> MockSandbox {
         let mut sandbox = MockSandbox::new();
@@ -1114,6 +1239,169 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_skills_of_the_worker_are_in_the_working_copy_before_it_is_copied() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = a_sandbox_for_any_agent();
+        sandbox.expect_copy_in().times(1).returning(|_, from| {
+            let skill = std::fs::read_to_string(from.join(".claude/skills/review/SKILL.md"))
+                .map_err(|err| WbError::Backend(err.to_string()))?;
+            assert!(skill.contains("name: review"), "{skill}");
+            assert!(from.join(".claude/skills/mine/SKILL.md").is_file());
+            assert!(!from.join(".claude/skills/off").exists());
+            Ok(())
+        });
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        let skills = skills_of(
+            vec![
+                a_skill("review", Scope::Project, ""),
+                a_skill("mine", Scope::Personal, "ana"),
+                a_skill("off", Scope::Project, ""),
+            ],
+            vec![a_skill("off", Scope::Project, "").id],
+        );
+        let mut bench = bench_with_skills(
+            store.clone(),
+            sandbox,
+            checkout_of(checked(&[], None)),
+            skills,
+        );
+        bench.settings.agents = vec![Agent::Copilot, Agent::Claude];
+
+        bench.run(session).await;
+
+        let log = bench.log().read("s1");
+        assert_eq!(store.get("s1").state, State::Ready, "{log}");
+        assert!(log.contains("Skills: loaded 2"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_personal_skill_that_a_project_skill_shadows_is_reported_not_loaded() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = a_sandbox_for_any_agent();
+        sandbox.expect_copy_in().returning(|_, from| {
+            let text = std::fs::read_to_string(from.join(".claude/skills/review/SKILL.md"))
+                .map_err(|err| WbError::Backend(err.to_string()))?;
+            assert!(text.contains("how to review"));
+            Ok(())
+        });
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        let skills = skills_of(
+            vec![
+                a_skill("review", Scope::Project, ""),
+                a_skill("review", Scope::Personal, "ana"),
+            ],
+            vec![],
+        );
+        let mut bench = bench_with_skills(store, sandbox, checkout_of(checked(&[], None)), skills);
+        bench.settings.agents = vec![Agent::Claude];
+
+        bench.run(session).await;
+
+        let log = bench.log().read("s1");
+        assert!(
+            log.contains("Skills: review skipped, a project skill has the same name"),
+            "{log}"
+        );
+        assert!(log.contains("Skills: loaded 1"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_a_skill_folder_gets_nothing_and_the_log_says_so() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = a_booting_sandbox();
+        sandbox.expect_copy_in().returning(|_, from| {
+            assert!(!from.join(".claude").exists());
+            Ok(())
+        });
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        let skills = skills_of(vec![a_skill("review", Scope::Project, "")], vec![]);
+        let bench = bench_with_skills(store, sandbox, checkout_of(checked(&[], None)), skills);
+
+        bench.run(session).await;
+
+        let log = bench.log().read("s1");
+        assert!(
+            log.contains("Skills: not loaded, copilot has no skill folder"),
+            "{log}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_skill_means_no_skill_line_in_the_log() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = a_sandbox_for_any_agent();
+        sandbox.expect_copy_in().returning(|_, _| Ok(()));
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        let mut bench = bench_with_skills(
+            store,
+            sandbox,
+            checkout_of(checked(&[], None)),
+            skills_of(vec![], vec![]),
+        );
+        bench.settings.agents = vec![Agent::Claude];
+
+        bench.run(session).await;
+
+        assert!(!bench.log().read("s1").contains("Skills"));
+    }
+
+    #[tokio::test]
+    async fn a_failure_to_read_the_skills_fails_the_clone_step_with_its_cause() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let sandbox = a_booting_sandbox();
+        let mut skills = MockSkillStore::new();
+        skills
+            .expect_list_skills()
+            .returning(|_, _| Err(fb_storage::Error::NotFound("skills")));
+        let bench = bench_with_skills(
+            store.clone(),
+            sandbox,
+            checkout_of(checked(&[], None)),
+            skills,
+        );
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Clone));
+        assert!(
+            got.reason
+                .contains("reading the skills failed: skills: not found"),
+            "{}",
+            got.reason
+        );
+    }
+
+    #[tokio::test]
+    async fn a_skill_folder_that_cannot_be_written_fails_the_clone_step() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let sandbox = a_sandbox_for_any_agent();
+        let checked = checked(&[], None);
+        std::fs::write(checked.path().join(".claude"), "a file").unwrap();
+        let skills = skills_of(vec![a_skill("review", Scope::Project, "")], vec![]);
+        let mut bench = bench_with_skills(store.clone(), sandbox, checkout_of(checked), skills);
+        bench.settings.agents = vec![Agent::Claude];
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Clone));
+        assert!(
+            got.reason.contains("loading the skills failed"),
+            "{}",
+            got.reason
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_install_that_never_ends_times_out() {
         let session = new_session();
@@ -1121,8 +1409,11 @@ mod tests {
         let checkout = checkout_of(checked(&["package.json"], Some(DEV)));
         let bench = Workbench::new(
             store.clone(),
-            Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
-            Arc::new(projects()),
+            Records {
+                units: Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
+                projects: Arc::new(projects()),
+                skills: Arc::new(no_skills()),
+            },
             Arc::new(Hanging),
             Arc::new(checkout),
             Arc::new(connected()),
@@ -1204,8 +1495,11 @@ mod tests {
         let bench_with = |unit: Option<Unit>, connections: MockConnections, store: FakeStore| {
             Workbench::new(
                 Arc::new(store),
-                Arc::new(units_returning(unit)),
-                Arc::new(projects()),
+                Records {
+                    units: Arc::new(units_returning(unit)),
+                    projects: Arc::new(projects()),
+                    skills: Arc::new(no_skills()),
+                },
                 Arc::new(MockSandbox::new()),
                 Arc::new(MockCheckout::new()),
                 Arc::new(connections),
@@ -1365,8 +1659,11 @@ mod tests {
         let store = Arc::new(FakeStore::default());
         let bench = Workbench::new(
             store.clone(),
-            Arc::new(units_returning(Some(unit(Place::Workbench, "bob")))),
-            Arc::new(projects()),
+            Records {
+                units: Arc::new(units_returning(Some(unit(Place::Workbench, "bob")))),
+                projects: Arc::new(projects()),
+                skills: Arc::new(no_skills()),
+            },
             Arc::new(MockSandbox::new()),
             Arc::new(MockCheckout::new()),
             Arc::new(connected()),
@@ -1409,8 +1706,11 @@ mod tests {
         ));
         let theirs = Workbench::new(
             Arc::new(FakeStore::default()),
-            Arc::new(units_returning(Some(unit(Place::Workbench, "bob")))),
-            Arc::new(projects()),
+            Records {
+                units: Arc::new(units_returning(Some(unit(Place::Workbench, "bob")))),
+                projects: Arc::new(projects()),
+                skills: Arc::new(no_skills()),
+            },
             Arc::new(MockSandbox::new()),
             Arc::new(MockCheckout::new()),
             Arc::new(connected()),

@@ -10,13 +10,14 @@ pub(crate) mod preview;
 mod projects;
 mod providers;
 mod sessions;
+mod skills;
 mod tasks;
 mod terminal;
 mod units;
 mod workbench;
 
 use axum::Router;
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, delete, get, post, put};
 
 use crate::state::AppState;
 use crate::ws;
@@ -121,6 +122,23 @@ pub fn api() -> Router<AppState> {
         .route(
             "/api/v1/factories/{id}",
             get(factories::get_one).delete(factories::remove),
+        )
+        .route(
+            "/api/v1/factories/{id}/lines/{automation_id}/skills",
+            put(skills::set_line_skills),
+        )
+        .route("/api/v1/skills", get(skills::list).post(skills::create))
+        .route(
+            "/api/v1/skills/{id}",
+            get(skills::get_one)
+                .put(skills::update)
+                .delete(skills::remove),
+        )
+        .route("/api/v1/skills/{id}/share", post(skills::share))
+        .route("/api/v1/skills/{id}/unshare", post(skills::unshare))
+        .route(
+            "/api/v1/units/{id}/skills",
+            get(skills::unit_skills).put(skills::set_unit_skills),
         )
         .route(
             "/api/v1/github/apps",

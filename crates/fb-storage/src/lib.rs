@@ -12,6 +12,8 @@ mod project_pg;
 mod rows;
 mod sign_in;
 mod sign_in_pg;
+mod skill;
+mod skill_pg;
 mod store;
 mod work;
 mod work_pg;
@@ -35,6 +37,12 @@ pub use project::{Addition, Project, ProjectStore, Repository, RepositoryError};
 #[cfg(feature = "mocks")]
 pub use sign_in::MockSignInStore;
 pub use sign_in::{SignIn, SignInStore};
+#[cfg(feature = "mocks")]
+pub use skill::MockSkillStore;
+pub use skill::{
+    Attach, Fields, Loadable, Name, Ref as SkillRef, Rewrite, RuleError as SkillRuleError, Saved,
+    Scope, Shift, Skill, SkillStore, Skipped, Use as SkillUse, loadable,
+};
 pub use store::{MAX_CONNECTION_LIFETIME, MAX_CONNECTIONS, MIN_CONNECTIONS, PgStore};
 pub use work::{
     Direction, Edit, Factory, FactoryStore, Handoff, Line, Move, Place, Removal, Unit, UnitFilter,

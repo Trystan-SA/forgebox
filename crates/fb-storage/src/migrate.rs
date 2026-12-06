@@ -303,6 +303,36 @@ pub const MIGRATIONS: &[&str] = &[
 		END $$",
     "CREATE INDEX IF NOT EXISTS idx_factories_project ON factories(project_id)",
     "CREATE INDEX IF NOT EXISTS idx_units_of_work_project ON units_of_work(project_id)",
+    "CREATE TABLE IF NOT EXISTS skills (
+			id TEXT PRIMARY KEY,
+			project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL,
+			instructions TEXT NOT NULL,
+			scope TEXT NOT NULL,
+			owner TEXT NOT NULL DEFAULT '',
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL,
+			CHECK (scope IN ('personal', 'project')),
+			CHECK ((scope = 'personal') = (owner <> ''))
+		)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_skills_project_name ON skills(project_id, name) WHERE scope = 'project'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_skills_personal_name ON skills(project_id, owner, name) WHERE scope = 'personal'",
+    "CREATE TABLE IF NOT EXISTS factory_line_skills (
+			factory_id TEXT NOT NULL,
+			automation_id TEXT NOT NULL,
+			skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+			position INTEGER NOT NULL,
+			PRIMARY KEY (factory_id, automation_id, skill_id),
+			FOREIGN KEY (factory_id, automation_id) REFERENCES factory_lines(factory_id, automation_id) ON DELETE CASCADE
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_factory_line_skills_skill ON factory_line_skills(skill_id)",
+    "CREATE TABLE IF NOT EXISTS unit_disabled_skills (
+			unit_id TEXT NOT NULL REFERENCES units_of_work(id) ON DELETE CASCADE,
+			skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+			PRIMARY KEY (unit_id, skill_id)
+		)",
     "CREATE TABLE IF NOT EXISTS github_apps (
 			id TEXT PRIMARY KEY,
 			app_id BIGINT NOT NULL UNIQUE,
@@ -465,6 +495,9 @@ mod tests {
             "github_connections",
             "workbench_sessions",
             "sign_ins",
+            "skills",
+            "factory_line_skills",
+            "unit_disabled_skills",
         ];
         for table in tables {
             let needle = format!("CREATE TABLE IF NOT EXISTS {table} (");

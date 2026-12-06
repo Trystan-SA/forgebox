@@ -124,7 +124,7 @@ border-radius: $radius-lg;
 Full-page centered forms follow this pattern:
 - Outer wrapper: `@include flex-center; min-height: 100vh; background: $neutral-50`
 - Card: `@include card; max-width: 400px; padding: $space-8`
-- Header: title, plus a one-line subtitle only when it adds information. No logo panel, tagline, feature list or step counter (see the `minimal-ui` skill)
+- Header: title, plus a one-line subtitle only when it adds information. No logo panel, tagline, feature list or step counter (see the `minimal-ui` skill). Exception: the `Gate` component (no project, error page) shows the logo and one illustration, see `specs/17.0.0-github.md` 17.5.6
 - Form: Flex column with `gap: $space-4`
 - Labels: `$text-sm`, `$font-medium`, `$neutral-700`
 - Submit button: `.btn-primary` full width with `margin-top: $space-2`

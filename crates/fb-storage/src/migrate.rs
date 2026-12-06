@@ -338,6 +338,20 @@ pub const MIGRATIONS: &[&str] = &[
 			created_by TEXT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL
 		)",
+    "CREATE TABLE IF NOT EXISTS github_connections (
+			id TEXT PRIMARY KEY,
+			github_id BIGINT NOT NULL UNIQUE,
+			login TEXT NOT NULL,
+			token_sealed TEXT NOT NULL,
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE TABLE IF NOT EXISTS sign_ins (
+			token_hash TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			expires_at TIMESTAMPTZ NOT NULL
+		)",
 ];
 
 pub(crate) async fn run(pool: &PgPool) -> Result<()> {
@@ -452,6 +466,8 @@ mod tests {
             "units_of_work",
             "unit_handoffs",
             "github_apps",
+            "github_connections",
+            "sign_ins",
         ];
         for table in tables {
             let needle = format!("CREATE TABLE IF NOT EXISTS {table} (");

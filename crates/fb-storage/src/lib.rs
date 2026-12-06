@@ -40,14 +40,16 @@ mod migrate;
 mod project;
 mod project_pg;
 mod rows;
+mod sign_in;
+mod sign_in_pg;
 mod store;
 mod work;
 mod work_pg;
 
 pub use error::{Error, Result};
+pub use github::{GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore};
 #[cfg(feature = "mocks")]
-pub use github::MockGitHubAppStore;
-pub use github::{GitHubApp, GitHubAppStore};
+pub use github::{MockGitHubAppStore, MockGitHubConnectionStore};
 pub use journal::{
     ApprovalRecord, ApprovalStatus, ApprovalStore, CAUSE_WORKER_LOST, Finish, JournalStore,
     NewApproval, NewStep, StepRecord, StepStatus, StepType, TaskQueue,
@@ -58,6 +60,9 @@ pub use migrate::MIGRATIONS;
 #[cfg(feature = "mocks")]
 pub use project::MockProjectStore;
 pub use project::{Addition, Project, ProjectStore, Repository, RepositoryError};
+#[cfg(feature = "mocks")]
+pub use sign_in::MockSignInStore;
+pub use sign_in::{SignIn, SignInStore};
 pub use store::{MAX_CONNECTION_LIFETIME, MAX_CONNECTIONS, MIN_CONNECTIONS, PgStore};
 pub use work::{
     Direction, Edit, Factory, FactoryStore, Handoff, Line, Move, Place, Removal, Unit, UnitFilter,

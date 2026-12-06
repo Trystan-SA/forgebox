@@ -2,11 +2,14 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
+	import Gate from '$lib/components/Gate.svelte';
 	import ProjectForm from '$lib/components/work/ProjectForm.svelte';
 	import Sidebar from '$lib/components/Sidebar.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import Toasts from '$lib/components/Toasts.svelte';
+	import { userRole } from '$lib/stores/auth';
 	import { projectStore, loadProjects } from '$lib/stores/projects.svelte';
+	import { canAddProject } from '$lib/work/projects';
 	import { providersStore, loadProviders } from '$lib/stores/providers.svelte';
 	import type { Snippet } from 'svelte';
 
@@ -86,12 +89,16 @@
 	{:else if !projectStore.loaded}
 		<main class="layout__gate"></main>
 	{:else if !projectStore.selectedId}
-		<main class="layout__gate">
-			<div class="layout__first">
-				<p>No project yet.</p>
+		<Gate title="No project yet">
+			{#if canAddProject($userRole)}
 				<ProjectForm onadded={() => page.url.pathname === '/projects/new' && goto('/factory')} />
-			</div>
-		</main>
+			{:else}
+				<p>
+					A project is a GitHub repository ForgeBox works on. An administrator or a manager must add
+					one.
+				</p>
+			{/if}
+		</Gate>
 	{:else}
 		<TopBar />
 		<div class="layout__body">
@@ -123,18 +130,6 @@
 			@include flex-center;
 			padding: $space-6;
 			background: $neutral-50;
-		}
-
-		&__first {
-			@include card;
-			display: flex;
-			flex-direction: column;
-			gap: $space-4;
-			width: 100%;
-			max-width: 28rem;
-			padding: $space-8;
-			font-size: $text-sm;
-			color: $neutral-500;
 		}
 
 		&__error {

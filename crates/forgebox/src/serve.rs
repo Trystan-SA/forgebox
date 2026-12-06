@@ -10,8 +10,8 @@ use fb_config::Config;
 use fb_engine::{Approvals, Engine, TaskOptions};
 use fb_events::Bus;
 use fb_gateway::{
-    BrainApi, Dashboard, Deps, EventPublisher, LiveBrain, Server, TaskDispatcher,
-    TaskTokenResolver, Worker, WorkerConfig,
+    BrainApi, Dashboard, Deps, EventPublisher, LiveBrain, Server, SharedApp, StoreAccounts,
+    TaskDispatcher, TaskTokenResolver, Worker, WorkerConfig,
 };
 use fb_permissions::Checker;
 use fb_plugins::Registry;
@@ -28,6 +28,8 @@ use crate::cli::Role;
 /// are idempotent, so every replica may run them (specs 14.2.6).
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const KEY_FILE_NAME: &str = "encryption.key";
+const SHARED_CLIENT_ID: &str = "Iv23liFUmF1kIvfFHB28";
+const SHARED_APP_SLUG: &str = "forgeboxai";
 const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Subscription buffer of the event bus; 0 selects the bus default.
@@ -121,6 +123,16 @@ fn embedder(cfg: &Config) -> anyhow::Result<Arc<dyn Embedder>> {
     let embedder = OpenAiEmbedder::new(api_key, model).context("brain embedder")?;
     tracing::info!(provider, model, "brain embedder configured");
     Ok(Arc::new(embedder))
+}
+
+const CLIENT_ID_VARIABLE: &str = "FORGEBOX_GITHUB_CLIENT_ID";
+const APP_SLUG_VARIABLE: &str = "FORGEBOX_GITHUB_APP_SLUG";
+
+fn shared_app(lookup: impl Fn(&str) -> Option<String>) -> Option<SharedApp> {
+    SharedApp::from_parts(
+        &lookup(CLIENT_ID_VARIABLE).unwrap_or_else(|| SHARED_CLIENT_ID.to_owned()),
+        &lookup(APP_SLUG_VARIABLE).unwrap_or_else(|| SHARED_APP_SLUG.to_owned()),
+    )
 }
 
 fn dashboard() -> Option<Dashboard> {
@@ -283,10 +295,13 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
             Deps {
                 store: base.store.clone(),
                 work: base.store.clone(),
+                accounts: Arc::new(StoreAccounts::new(base.store.clone(), base.store.clone())),
                 github_apps: base.store.clone(),
+                github_connections: base.store.clone(),
                 github: Arc::new(
                     fb_github::Client::new(fb_github::API).context("build the GitHub client")?,
                 ),
+                shared_app: shared_app(|name| std::env::var(name).ok()),
                 registry: base.registry.clone(),
                 brain: Some(brain_api),
                 secret_box: Some(secret_box),
@@ -389,6 +404,55 @@ mod tests {
     fn api_base_url_maps_wildcard_listen_to_loopback() {
         assert_eq!(api_base_url(":8420"), "http://127.0.0.1:8420");
         assert_eq!(api_base_url("10.0.0.1:80"), "http://10.0.0.1:80");
+    }
+
+    fn environment(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    fn pair(app: Option<SharedApp>) -> Option<(String, String)> {
+        app.map(|app| (app.client_id, app.slug))
+    }
+
+    #[test]
+    fn the_shared_app_defaults_to_the_one_the_project_registered() {
+        assert_eq!(
+            pair(shared_app(environment(&[]))),
+            Some(("Iv23liFUmF1kIvfFHB28".to_owned(), "forgeboxai".to_owned()))
+        );
+    }
+
+    #[test]
+    fn each_variable_sets_its_own_part_of_the_shared_app() {
+        let app = shared_app(environment(&[
+            ("FORGEBOX_GITHUB_CLIENT_ID", "Iv23liOwn"),
+            ("FORGEBOX_GITHUB_APP_SLUG", "own-app"),
+        ]));
+        assert_eq!(
+            pair(app),
+            Some(("Iv23liOwn".to_owned(), "own-app".to_owned()))
+        );
+        let only_slug = shared_app(environment(&[("FORGEBOX_GITHUB_APP_SLUG", "own-app")]));
+        assert_eq!(
+            pair(only_slug),
+            Some(("Iv23liFUmF1kIvfFHB28".to_owned(), "own-app".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_empty_value_switches_the_shared_app_off() {
+        for name in ["FORGEBOX_GITHUB_CLIENT_ID", "FORGEBOX_GITHUB_APP_SLUG"] {
+            assert!(shared_app(environment(&[(name, "")])).is_none(), "{name}");
+        }
     }
 
     #[test]

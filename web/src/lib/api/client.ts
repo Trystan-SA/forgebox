@@ -33,9 +33,14 @@ import type {
 	Project,
 	CreateProjectRequest,
 	GitHubApp,
-	GitHubRepository
+	GitHubRepository,
+	GitHubShared,
+	GitHubDevice,
+	GitHubDevicePoll,
+	GitHubConnection
 } from './types';
 import { getBaseUrl } from '$lib/platform';
+import { forgetSession, shouldSignOut } from './session';
 import { subscribe as subscribeSocket } from '$lib/stores/socket.svelte';
 
 function getToken(): string | null {
@@ -57,6 +62,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 	});
 
 	if (!res.ok) {
+		if (shouldSignOut(res.status, token !== null, path)) {
+			forgetSession(localStorage, (path) => window.location.assign(path));
+		}
 		const body = await res.json().catch(() => ({}));
 		throw new Error(body.error || `HTTP ${res.status}`);
 	}
@@ -335,6 +343,29 @@ export async function connectGitHub(code: string): Promise<GitHubApp> {
 
 export async function listGitHubRepositories(): Promise<GitHubRepository[]> {
 	return (await request<GitHubRepository[] | null>('/github/repositories')) ?? [];
+}
+
+export async function getGitHubShared(): Promise<GitHubShared> {
+	return request('/github/shared');
+}
+
+export async function startGitHubDevice(): Promise<GitHubDevice> {
+	return request('/github/device', { method: 'POST' });
+}
+
+export async function pollGitHubDevice(handle: string): Promise<GitHubDevicePoll> {
+	return request('/github/device/poll', {
+		method: 'POST',
+		body: JSON.stringify({ handle })
+	});
+}
+
+export async function listGitHubConnections(): Promise<GitHubConnection[]> {
+	return (await request<GitHubConnection[] | null>('/github/connections')) ?? [];
+}
+
+export async function deleteGitHubConnection(id: string): Promise<void> {
+	await request(`/github/connections/${id}`, { method: 'DELETE' });
 }
 
 export async function listUnits(projectId: string, place: UnitPlace): Promise<Unit[]> {

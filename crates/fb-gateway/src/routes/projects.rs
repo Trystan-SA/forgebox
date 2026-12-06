@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::status_body;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
-use crate::state::{AppState, Caller};
+use crate::state::{AppState, Manager};
 
 pub(super) const NOT_FOUND: &str = "project not found";
 
@@ -46,7 +46,7 @@ struct Create {
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    caller: Caller,
+    Manager(caller): Manager,
     body: Bytes,
 ) -> ApiResult {
     let req: Create = decode_body(&body)?;
@@ -72,7 +72,11 @@ pub(super) async fn create(
     }
 }
 
-pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(super) async fn remove(
+    State(state): State<AppState>,
+    _manager: Manager,
+    Path(id): Path<String>,
+) -> ApiResult {
     match state.deps.work.delete_project(&id).await {
         Ok(Removal::Removed) => Ok(json_response(
             StatusCode::OK,

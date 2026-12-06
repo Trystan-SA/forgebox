@@ -35,6 +35,8 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - FORGEBOX_FIRST_PASSWORD=${FORGEBOX_FIRST_PASSWORD:-}
       - FORGEBOX_DB_ENCRYPTION_KEY=${FORGEBOX_DB_ENCRYPTION_KEY:-}
+      - FORGEBOX_GITHUB_CLIENT_ID
+      - FORGEBOX_GITHUB_APP_SLUG
     depends_on:
       postgres:
         condition: service_healthy

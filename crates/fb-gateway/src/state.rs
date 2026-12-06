@@ -3,18 +3,19 @@
 use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
+use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use fb_crypto::SecretBox;
 use fb_engine::Approvals;
 use fb_plugins::Registry;
-use fb_storage::GitHubAppStore;
+use fb_storage::{GitHubAppStore, GitHubConnectionStore};
 
 use crate::dashboard::Dashboard;
 use crate::http::ApiError;
 use crate::hub::Hub;
-use crate::ports::{BrainApi, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work};
+use crate::ports::{Accounts, BrainApi, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work};
 use crate::setup_guard::SetupGuard;
 
 /// Caller id when no bearer token is sent.
@@ -25,14 +26,44 @@ pub const AUTHENTICATED_USER: &str = "authenticated-user";
 /// Prefix of the WebSocket fan-out key derived from a bearer token.
 pub const AUDIENCE_PREFIX: &str = "tok:";
 
+pub struct SharedApp {
+    pub client_id: String,
+    pub slug: String,
+}
+
+impl SharedApp {
+    #[must_use]
+    pub fn from_parts(client_id: &str, slug: &str) -> Option<Self> {
+        let (client_id, slug) = (client_id.trim(), slug.trim());
+        let word = |value: &str, extra: &[char]| {
+            !value.is_empty()
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
+        };
+        (word(client_id, &['-', '_', '.']) && word(slug, &['-'])).then(|| Self {
+            client_id: client_id.to_owned(),
+            slug: slug.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn install_url(&self) -> String {
+        format!("https://github.com/apps/{}/installations/new", self.slug)
+    }
+}
+
 /// What the handlers need, built once at startup. Every field is immutable
 /// configuration or a handle to shared infrastructure (specs 14.2.4).
 pub struct Deps {
     /// All the REST stores.
     pub store: Arc<dyn Store>,
     pub work: Arc<dyn Work>,
+    pub accounts: Arc<dyn Accounts>,
     pub github_apps: Arc<dyn GitHubAppStore>,
+    pub github_connections: Arc<dyn GitHubConnectionStore>,
     pub github: Arc<dyn GitHub>,
+    pub shared_app: Option<SharedApp>,
     /// Providers and tools.
     pub registry: Arc<Registry>,
     /// Brain feature; `None` answers 503 on the brain routes.
@@ -122,6 +153,48 @@ impl Caller {
     }
 }
 
+pub const SIGN_IN_AGAIN: &str = "sign in again";
+pub const MANAGERS_ONLY: &str = "only an administrator or a manager can do this";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manager(pub Caller);
+
+impl FromRequestParts<AppState> for Manager {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let header = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        let token = header
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
+        let Some(token) = token else {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN).into_response());
+        };
+        if token.starts_with(fb_tasktoken::PREFIX) {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, MANAGERS_ONLY).into_response());
+        }
+        let caller = Caller::resolve(header, state.deps.task_tokens.as_ref())
+            .await
+            .map_err(IntoResponse::into_response)?;
+        match state.deps.accounts.role(token).await {
+            Ok(Some(role)) if role.may_manage() => Ok(Self(caller)),
+            Ok(Some(_)) => Err(ApiError::new(StatusCode::FORBIDDEN, MANAGERS_ONLY).into_response()),
+            Ok(None) => Err(ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN).into_response()),
+            Err(err) => {
+                tracing::error!(error = %err, "resolve the role of a caller");
+                Err(ApiError::internal("failed to check the caller").into_response())
+            }
+        }
+    }
+}
+
 /// The hub key a WebSocket authenticated with `token` registers under.
 pub fn audience_for_token(token: &str) -> String {
     let token = token.trim();
@@ -146,5 +219,39 @@ impl FromRequestParts<AppState> for Caller {
         Self::resolve(header, state.deps.task_tokens.as_ref())
             .await
             .map_err(IntoResponse::into_response)
+    }
+}
+
+#[cfg(test)]
+mod shared_app_tests {
+    use rstest::rstest;
+
+    use super::SharedApp;
+
+    #[rstest]
+    #[case::both("Iv23liShared", "forgebox", true)]
+    #[case::padded("  Iv23liShared ", " forgebox ", true)]
+    #[case::no_client_id("", "forgebox", false)]
+    #[case::no_slug("Iv23liShared", "", false)]
+    #[case::neither("", "", false)]
+    #[case::blank("  ", "  ", false)]
+    #[case::slug_with_a_path("Iv23liShared", "forgebox/../x", false)]
+    #[case::slug_with_a_query("Iv23liShared", "forgebox?x=1", false)]
+    #[case::client_id_with_a_space("Iv23li Shared", "forgebox", false)]
+    fn the_shared_app_needs_a_client_id_and_a_slug(
+        #[case] client_id: &str,
+        #[case] slug: &str,
+        #[case] available: bool,
+    ) {
+        assert_eq!(SharedApp::from_parts(client_id, slug).is_some(), available);
+    }
+
+    #[test]
+    fn the_installation_page_is_the_apps() {
+        let app = SharedApp::from_parts("Iv23liShared", "forgebox").unwrap();
+        assert_eq!(
+            app.install_url(),
+            "https://github.com/apps/forgebox/installations/new"
+        );
     }
 }

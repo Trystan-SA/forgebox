@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::status_body;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
-use crate::state::{AppState, Caller};
+use crate::state::{AppState, Manager};
 
 const NOT_FOUND: &str = "GitHub App not found";
 const NO_KEY: &str = "encryption key not configured";
@@ -100,7 +100,7 @@ fn listed(mut repositories: Vec<RepositoryView>) -> Vec<RepositoryView> {
     repositories
 }
 
-pub(super) async fn list(State(state): State<AppState>) -> ApiResult {
+pub(super) async fn list(State(state): State<AppState>, _manager: Manager) -> ApiResult {
     match state.deps.github_apps.list_github_apps().await {
         Ok(apps) => {
             let views: Vec<AppView<'_>> = apps.iter().map(AppView::from).collect();
@@ -118,7 +118,7 @@ struct Connect {
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    caller: Caller,
+    Manager(caller): Manager,
     body: Bytes,
 ) -> ApiResult {
     let secret_box = secret_box(&state)?;
@@ -164,7 +164,11 @@ pub(super) async fn create(
     }
 }
 
-pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(super) async fn remove(
+    State(state): State<AppState>,
+    _manager: Manager,
+    Path(id): Path<String>,
+) -> ApiResult {
     match state.deps.github_apps.delete_github_app(&id).await {
         Ok(true) => Ok(json_response(
             StatusCode::OK,
@@ -175,14 +179,20 @@ pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>
     }
 }
 
-pub(super) async fn repositories(State(state): State<AppState>) -> ApiResult {
+pub(super) async fn repositories(State(state): State<AppState>, _manager: Manager) -> ApiResult {
     let apps = state
         .deps
         .github_apps
         .list_github_apps()
         .await
         .map_err(|err| failed(&err, "failed to list GitHub Apps"))?;
-    if apps.is_empty() {
+    let connections = state
+        .deps
+        .github_connections
+        .list_github_connections()
+        .await
+        .map_err(|err| failed(&err, "failed to list GitHub connections"))?;
+    if apps.is_empty() && connections.is_empty() {
         return Ok(json_response(StatusCode::OK, &Vec::<RepositoryView>::new()));
     }
     let secret_box = secret_box(&state)?;
@@ -201,13 +211,54 @@ pub(super) async fn repositories(State(state): State<AppState>) -> ApiResult {
                     format!("{UPSTREAM} for {}", app.name),
                 )
             })?;
-        found.extend(repositories.into_iter().map(|repository| RepositoryView {
-            name: repository.name,
-            repository: repository.address,
-            private: repository.private,
-        }));
+        found.extend(repositories.into_iter().map(view));
+    }
+    for connection in &connections {
+        let token = open_token(secret_box, connection)?;
+        let repositories = state
+            .deps
+            .github
+            .user_repositories(&token)
+            .await
+            .map_err(|err| {
+                tracing::error!(
+                    error = %err,
+                    login = %connection.login,
+                    "list GitHub repositories of a connection"
+                );
+                ApiError::new(
+                    StatusCode::BAD_GATEWAY,
+                    format!("{UPSTREAM} for {}", connection.login),
+                )
+            })?;
+        found.extend(repositories.into_iter().map(view));
     }
     Ok(json_response(StatusCode::OK, &listed(found)))
+}
+
+fn view(repository: fb_github::Repository) -> RepositoryView {
+    RepositoryView {
+        name: repository.name,
+        repository: repository.address,
+        private: repository.private,
+    }
+}
+
+fn open_token(
+    secret_box: &SecretBox,
+    connection: &fb_storage::GitHubConnection,
+) -> Result<Secret, ApiError> {
+    let refused = || ApiError::internal("failed to open the GitHub connection");
+    let plain = secret_box
+        .decrypt(&connection.token_sealed)
+        .map_err(|err| {
+            tracing::error!(error = %err, login = %connection.login, "open GitHub token");
+            refused()
+        })?;
+    String::from_utf8(plain).map(Secret::new).map_err(|_| {
+        tracing::error!(login = %connection.login, "GitHub token is not text");
+        refused()
+    })
 }
 
 #[cfg(test)]

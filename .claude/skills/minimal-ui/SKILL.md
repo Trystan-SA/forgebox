@@ -22,10 +22,11 @@ Read `web/DESIGN_SYSTEM.md` for the look. This skill decides what is shown.
 - A label is 1 to 3 words. A button is a verb (`Continue`, `Create account`), never `Click here to proceed`.
 - No subtitle that restates the title. No intro paragraph when the label is clear.
 - Explain a field only if a wrong value is likely and costly. Then use one line under the field, not a collapsible, tooltip or modal.
+- Say what a step is for, in one or two plain sentences next to it, whenever the user could not guess it: a code to type on another site, an access being granted, why a list is empty. Unexplained is worse than long. Keep it concrete (what happens, what they do next), not marketing.
 - Never put technical identifiers (environment variable names, endpoints, status codes) in user-facing copy unless the user is the operator who must type them. Prefer words the user already uses.
 - Do not announce limits, rules or internals the user has not hit (rate limits, lockouts, retry windows). Show them when they happen, in the error, with the one thing to do next.
 - Errors say what happened and what to do, in one sentence, without apology or blame: `Wrong password. Try again.`
-- Empty states are one line and one action. No illustration or pep talk.
+- Empty states say what is missing and why in one or two short sentences, with one action. No illustration or pep talk, except the full-page `Gate` (no project, error page), which shows the logo and one illustration (`specs/17.0.0-github.md` 17.5.6).
 - Defaults over options. Do not ask what can be inferred or defaulted.
 - Placeholders show an example value, not an instruction, and never repeat the label.
 - No decorative copy: taglines, feature lists, welcome banners, step counters for two steps, marketing on a functional screen.

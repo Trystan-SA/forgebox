@@ -6,6 +6,8 @@ pub enum Error {
     Build(#[source] reqwest::Error),
     #[error("GitHub did not accept this code")]
     CodeRefused,
+    #[error("GitHub refused the sign-in")]
+    Device,
     #[error("GitHub answered {status} to {call}")]
     Status { call: &'static str, status: u16 },
     #[error("reach GitHub to {call}")]

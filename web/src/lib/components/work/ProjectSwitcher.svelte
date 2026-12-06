@@ -1,17 +1,33 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { userRole } from '#lib/stores/auth';
 	import { projectStore, selectProject } from '#lib/stores/projects.svelte';
-	import { canAddProject } from '#lib/work/projects';
+	import { canAddProject, repositoryLabel } from '#lib/work/projects';
+	import { moveIndex } from '#lib/work/picker';
 
 	let open = $state(false);
 	let root = $state<HTMLElement | null>(null);
+	let trigger = $state<HTMLButtonElement | null>(null);
+	let items = $state<HTMLButtonElement[]>([]);
 
 	const selected = $derived(
 		projectStore.projects.find((p) => p.id === projectStore.selectedId) ?? null
 	);
 
-	function choose(id: string) {
+	async function show() {
+		open = true;
+		await tick();
+		const index = projectStore.projects.findIndex((p) => p.id === projectStore.selectedId);
+		items[Math.max(0, index)]?.focus();
+	}
+
+	function close(refocus: boolean) {
 		open = false;
+		if (refocus) trigger?.focus();
+	}
+
+	function choose(id: string) {
+		close(true);
 		if (id !== projectStore.selectedId) selectProject(id);
 	}
 
@@ -19,21 +35,30 @@
 		if (open && root && !root.contains(event.target as Node)) open = false;
 	}
 
-	function escape(event: KeyboardEvent) {
-		if (event.key === 'Escape') open = false;
+	function onkeydown(event: KeyboardEvent) {
+		if (!open) return;
+		if (event.key === 'Escape') {
+			close(true);
+			return;
+		}
+		if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+		event.preventDefault();
+		const current = items.findIndex((item) => item === document.activeElement);
+		items[moveIndex(Math.max(0, current), event.key, items.length)]?.focus();
 	}
 </script>
 
-<svelte:window onclick={outside} onkeydown={escape} />
+<svelte:window onclick={outside} />
 
-<div class="switcher" bind:this={root}>
+<div class="switcher" bind:this={root} {onkeydown} role="presentation">
 	<button
+		bind:this={trigger}
 		type="button"
 		class="switcher__button"
 		aria-haspopup="true"
 		aria-expanded={open}
 		aria-label="Project"
-		onclick={() => (open = !open)}
+		onclick={() => (open ? close(false) : show())}
 	>
 		<span class="switcher__name">{selected?.name}</span>
 		<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -43,24 +68,39 @@
 
 	{#if open}
 		<div class="switcher__menu">
+			<div class="switcher__head">
+				{#if canAddProject($userRole)}
+					<a href="/settings?tab=projects" class="switcher__add" aria-label="Add project" title="Add project" onclick={() => (open = false)}>
+						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<line x1="12" y1="5" x2="12" y2="19" />
+							<line x1="5" y1="12" x2="19" y2="12" />
+						</svg>
+					</a>
+				{/if}
+				<span class="switcher__caption">Projects</span>
+			</div>
 			<ul class="switcher__list">
-				{#each projectStore.projects as project (project.id)}
+				{#each projectStore.projects as project, index (project.id)}
 					<li>
 						<button
+							bind:this={items[index]}
 							type="button"
 							class="switcher__item"
 							class:switcher__item--on={project.id === projectStore.selectedId}
 							aria-current={project.id === projectStore.selectedId ? 'true' : undefined}
 							onclick={() => choose(project.id)}
 						>
-							{project.name}
+							<span class="switcher__text">
+								<span class="switcher__title">{project.name}</span>
+								<span class="switcher__repo">{repositoryLabel(project.repository)}</span>
+							</span>
+							{#if project.id === projectStore.selectedId}
+								<svg class="switcher__check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+							{/if}
 						</button>
 					</li>
 				{/each}
 			</ul>
-			{#if canAddProject($userRole)}
-				<a href="/projects/new" class="switcher__add" onclick={() => (open = false)}>Add project</a>
-			{/if}
 		</div>
 	{/if}
 </div>
@@ -114,7 +154,7 @@
 			top: calc(100% + #{$space-1});
 			left: 0;
 			z-index: 20;
-			min-width: 14rem;
+			min-width: 16rem;
 			padding: $space-1;
 			background: $neutral-0;
 			border: 1px solid $neutral-200;
@@ -131,14 +171,15 @@
 			@include scrollbar-thin;
 		}
 
-		&__item,
-		&__add {
-			display: block;
+		&__item {
+			display: flex;
+			align-items: center;
+			gap: $space-2;
 			width: 100%;
 			padding: $space-2 $space-3;
 			font-size: $text-sm;
+			color: $neutral-700;
 			text-align: left;
-			text-decoration: none;
 			background: none;
 			border: 0;
 			border-radius: $radius-lg;
@@ -150,25 +191,72 @@
 				outline: 2px solid $primary-500;
 				outline-offset: -2px;
 			}
-		}
-
-		&__item {
-			@include truncate;
-			color: $neutral-700;
 
 			&--on,
 			&--on:hover {
 				background: $primary-50;
 				color: $primary-700;
-				font-weight: $font-medium;
 			}
 		}
 
-		&__add {
-			margin-top: $space-1;
+		&__text {
+			display: flex;
+			flex: 1;
+			flex-direction: column;
+			min-width: 0;
+		}
+
+		&__title {
+			font-weight: $font-medium;
+			@include truncate;
+		}
+
+		&__repo {
+			font-size: $text-xs;
+			color: $neutral-500;
+			@include truncate;
+		}
+
+		&__check {
+			flex-shrink: 0;
 			color: $primary-600;
-			border-top: 1px solid $neutral-200;
-			border-radius: 0 0 $radius-lg $radius-lg;
+		}
+
+		&__head {
+			display: flex;
+			align-items: center;
+			gap: $space-2;
+			padding: $space-1 $space-2 $space-2 $space-1;
+			margin-bottom: $space-1;
+			border-bottom: 1px solid $neutral-200;
+		}
+
+		&__caption {
+			font-size: 11px;
+			font-weight: $font-semibold;
+			letter-spacing: 0.04em;
+			text-transform: uppercase;
+			color: $neutral-500;
+		}
+
+		&__add {
+			@include flex-center;
+			width: 2rem;
+			height: 2rem;
+			flex-shrink: 0;
+			color: $neutral-500;
+			border-radius: $radius-lg;
+			transition: background $transition-fast, color $transition-fast;
+
+			&:hover {
+				color: $primary-600;
+				background: $neutral-100;
+			}
+
+			&:focus-visible {
+				outline: 2px solid $primary-500;
+				outline-offset: 2px;
+			}
 		}
 	}
 </style>

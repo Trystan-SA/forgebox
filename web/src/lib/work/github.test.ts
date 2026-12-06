@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import type { GitHubRepository, Project } from '#lib/api/types';
-import { addable, manifest, randomHex, registrationUrl, returned, validOrganisation } from './github';
+import type { GitHubApp, GitHubRepository, GitHubShared, Project } from '#lib/api/types';
+import { addable, installLinks, manifest, randomHex, registrationUrl, returned, validOrganisation } from './github';
 
 describe('validOrganisation', () => {
 	it.each([
@@ -119,5 +119,44 @@ describe('addable', () => {
 		['every repository when the projects come from elsewhere', [project('git@example.com:x/y.git')], ['acme/billing', 'acme/shop']]
 	])('keeps %s', (_name, projects, expected) => {
 		expect(addable(repositories, projects).map((r) => r.name)).toEqual(expected);
+	});
+});
+
+describe('installLinks', () => {
+	const app = (owner: string): GitHubApp => ({
+		id: owner,
+		name: `forgebox-${owner}`,
+		slug: `forgebox-${owner}`,
+		owner,
+		url: `https://github.com/apps/forgebox-${owner}`,
+		install_url: `https://github.com/apps/forgebox-${owner}/installations/new`,
+		created_by: 'someone',
+		created_at: '2026-12-05T00:00:00Z'
+	});
+	const shared = (available: boolean): GitHubShared => ({
+		available,
+		install_url: 'https://github.com/apps/forgebox/installations/new'
+	});
+
+	it.each([
+		['no shared app and no private app', null, [], []],
+		['an unavailable shared app', shared(false), [], []],
+		[
+			'the shared app',
+			shared(true),
+			[],
+			[{ label: 'Choose repositories on GitHub', href: 'https://github.com/apps/forgebox/installations/new' }]
+		],
+		[
+			'one link per private app',
+			null,
+			[app('acme'), app('Trystan-SA')],
+			[
+				{ label: 'Choose repositories for acme', href: 'https://github.com/apps/forgebox-acme/installations/new' },
+				{ label: 'Choose repositories for Trystan-SA', href: 'https://github.com/apps/forgebox-Trystan-SA/installations/new' }
+			]
+		]
+	])('lists %s', (_name, sharedApp, apps, expected) => {
+		expect(installLinks(sharedApp, apps)).toEqual(expected);
 	});
 });

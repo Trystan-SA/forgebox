@@ -1,0 +1,179 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { auth, currentUser } from '#lib/stores/auth';
+	import { providersStore } from '#lib/stores/providers.svelte';
+	import { socketStore } from '#lib/stores/socket.svelte';
+	import { closeTarget } from '#lib/work/settingsReturn';
+	import { version } from '../../../package.json';
+
+	function signOut() {
+		auth.logout();
+		goto('/login');
+	}
+
+	const settingsOpen = $derived(page.url.pathname.startsWith('/settings'));
+
+	function toggleSettings(event: MouseEvent) {
+		if (!settingsOpen) return;
+		event.preventDefault();
+		goto(closeTarget());
+	}
+
+	const hasProviders = $derived(!providersStore.loaded || providersStore.providers.length > 0);
+</script>
+
+<footer class="statusbar">
+	<a href="/settings" class="statusbar__settings" onclick={toggleSettings} aria-label={hasProviders ? 'Settings' : 'Settings — no providers configured'} title={hasProviders ? 'Settings' : 'No providers configured'}>
+		<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+		{#if !hasProviders}
+			<span class="statusbar__warn" aria-hidden="true"></span>
+		{/if}
+	</a>
+	{#if $currentUser}
+		<div class="statusbar__account">
+			<button class="statusbar__account-name" type="button" aria-haspopup="true">
+				{$currentUser.name || $currentUser.email.split('@')[0]}
+			</button>
+			<div class="statusbar__popup" role="group" aria-label="Account">
+				<span class="statusbar__popup-name">{$currentUser.name || $currentUser.email.split('@')[0]}</span>
+				<span class="statusbar__popup-email">{$currentUser.email}</span>
+				<span class="statusbar__popup-role">{$currentUser.role}</span>
+				<button class="btn-secondary statusbar__signout" type="button" onclick={signOut}>Sign out</button>
+			</div>
+		</div>
+	{/if}
+	<span class="statusbar__state">
+		<span class="statusbar__pulse" class:statusbar__pulse--off={!socketStore.connected}></span>
+		<span>{socketStore.connected ? 'Connected' : 'Disconnected'}</span>
+		<span class="statusbar__version">v{version}</span>
+	</span>
+</footer>
+
+<style lang="scss">
+	.statusbar {
+		display: flex;
+		align-items: center;
+		gap: $space-2;
+		height: 2.25rem;
+		padding: 0 $space-4;
+		flex-shrink: 0;
+		background: $neutral-900;
+		border-top: 1px solid rgba(255, 255, 255, 0.07);
+		font-size: $text-xs;
+		color: $neutral-400;
+
+		&__pulse {
+			width: 7px;
+			height: 7px;
+			border-radius: 50%;
+			background: $success-500;
+			box-shadow: 0 0 0 2px rgba($success-500, 0.2);
+
+			&--off {
+				background: $error-500;
+				box-shadow: 0 0 0 2px rgba($error-500, 0.2);
+			}
+		}
+
+		&__warn {
+			position: absolute;
+			top: 2px;
+			right: 2px;
+			width: 8px;
+			height: 8px;
+			border-radius: 50%;
+			background: $warning-500;
+			box-shadow: 0 0 0 2px $neutral-900;
+		}
+
+		&__account {
+			position: relative;
+			display: flex;
+			align-items: center;
+			height: 100%;
+			min-width: 0;
+
+			&:hover .statusbar__popup,
+			&:focus-within .statusbar__popup {
+				display: flex;
+			}
+		}
+
+		&__account-name {
+			border: none;
+			background: transparent;
+			padding: 0 $space-1;
+			font: inherit;
+			color: $neutral-100;
+			font-weight: $font-medium;
+			cursor: default;
+			@include truncate;
+		}
+
+		&__popup {
+			display: none;
+			position: absolute;
+			left: 0;
+			bottom: 100%;
+			min-width: 14rem;
+			flex-direction: column;
+			gap: 2px;
+			padding: $space-3;
+			background: $neutral-800;
+			border: 1px solid rgba(255, 255, 255, 0.1);
+			border-radius: $radius-lg;
+			box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+			z-index: 200;
+		}
+
+		&__popup-name {
+			color: $neutral-100;
+			font-weight: $font-semibold;
+		}
+
+		&__popup-email {
+			font-family: $font-mono;
+			font-size: 10px;
+			@include truncate;
+		}
+
+		&__popup-role {
+			text-transform: capitalize;
+			opacity: 0.7;
+			margin-bottom: $space-2;
+		}
+
+		&__signout {
+			width: 100%;
+		}
+
+		&__state {
+			display: flex;
+			align-items: center;
+			gap: $space-2;
+			margin-left: auto;
+		}
+
+		&__version {
+			font-family: $font-mono;
+			font-size: 10px;
+			opacity: 0.6;
+		}
+
+		&__settings {
+			position: relative;
+			@include flex-center;
+			width: 30px;
+			height: 30px;
+			border-radius: $radius-md;
+			color: $neutral-400;
+			transition: color $transition-fast, background $transition-fast;
+
+			&:hover {
+				color: $neutral-100;
+				background: rgba(255, 255, 255, 0.06);
+			}
+		}
+	}
+</style>

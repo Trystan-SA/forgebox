@@ -1,8 +1,5 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { goto } from '$app/navigation';
-	import { auth, currentUser } from '#lib/stores/auth';
-	import { socketStore } from '#lib/stores/socket.svelte';
 
 	interface NavItem {
 		name: string;
@@ -22,11 +19,10 @@
 		groups: NavGroup[];
 		title?: string;
 		collapsed?: boolean;
-		footerLink?: NavItem;
 		brand?: boolean;
 	}
 
-	let { groups, title = 'ForgeBox', collapsed = $bindable(false), footerLink, brand = true }: Props = $props();
+	let { groups, title = 'ForgeBox', collapsed = $bindable(false), brand = true }: Props = $props();
 
 	function isActive(href: string, exact = false): boolean {
 		if (exact) return page.url.pathname === href;
@@ -39,19 +35,6 @@
 		return isActive(item.href) || item.children.some((c) => isActive(c.href));
 	}
 
-	function handleLogout() {
-		auth.logout();
-		goto('/login');
-	}
-
-	function initials(value: string): string {
-		return value
-			.split(/[\s@.]+/)
-			.filter(Boolean)
-			.slice(0, 2)
-			.map((p) => p[0]?.toUpperCase() ?? '')
-			.join('') || '?';
-	}
 </script>
 
 <aside class="sb" class:sb--c={collapsed}>
@@ -130,62 +113,6 @@
 		{/each}
 	</nav>
 
-	{#if footerLink}
-		<div class="sb__pre-foot">
-			<a
-				href={footerLink.href}
-				class="sb__link"
-				class:sb__link--active={isActive(footerLink.href)}
-			>
-				<span class="sb__link-icon">
-					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={footerLink.icon} /></svg>
-					{#if footerLink.warning && collapsed}
-						<span class="sb__warn-dot" aria-hidden="true"></span>
-					{/if}
-				</span>
-				{#if !collapsed}
-					<span class="sb__link-name">{footerLink.name}</span>
-					{#if footerLink.warning}
-						<span class="sb__warn" title={footerLink.warningLabel ?? `${footerLink.name} needs attention`} aria-label={footerLink.warningLabel ?? `${footerLink.name} needs attention`}>
-							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>
-						</span>
-					{/if}
-				{/if}
-				{#if collapsed}
-					<span class="sb__tip">{footerLink.warning ? `${footerLink.name} — ${footerLink.warningLabel ?? 'needs attention'}` : footerLink.name}</span>
-				{/if}
-			</a>
-		</div>
-	{/if}
-
-	<div class="sb__foot">
-		{#if $currentUser}
-			<div class="sb__acct">
-				<span class="sb__acct-avatar">{initials($currentUser.name || $currentUser.email)}</span>
-				{#if !collapsed}
-					<div class="sb__acct-info">
-						<span class="sb__acct-name">{$currentUser.name || $currentUser.email.split('@')[0]}</span>
-						<span class="sb__acct-email">{$currentUser.email}</span>
-					</div>
-					<button class="sb__logout" type="button" onclick={handleLogout} aria-label="Sign out">
-						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>
-					</button>
-				{:else}
-					<button class="sb__logout sb__logout--mini" type="button" onclick={handleLogout} aria-label="Sign out">
-						<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>
-						<span class="sb__tip">Sign out</span>
-					</button>
-				{/if}
-			</div>
-		{/if}
-		<div class="sb__status">
-			<span class="sb__pulse" class:sb__pulse--off={!socketStore.connected}></span>
-			{#if !collapsed}
-				<span class="sb__foot-text">{socketStore.connected ? 'Connected' : 'Disconnected'}</span>
-				<span class="sb__foot-ver">v0.1.0</span>
-			{/if}
-		</div>
-	</div>
 </aside>
 
 <style lang="scss">
@@ -499,147 +426,6 @@
 			background: rgba(255, 255, 255, 0.15);
 			flex-shrink: 0;
 			transition: all $transition-fast;
-		}
-
-		&__pre-foot {
-			padding: 0 $space-2 $space-2;
-			flex-shrink: 0;
-
-			.sb--c & {
-				align-items: center;
-				padding: 0 $space-2 $space-2;
-			}
-		}
-
-		&__foot {
-			display: flex;
-			flex-direction: column;
-			gap: 2px;
-			padding: $space-2;
-			border-top: 1px solid $sb-border;
-			flex-shrink: 0;
-
-			.sb--c & {
-				align-items: center;
-				padding: $space-2;
-			}
-		}
-
-		&__status {
-			display: flex;
-			align-items: center;
-			gap: $space-2;
-			padding: 4px $space-2 2px;
-			opacity: 0.7;
-
-			.sb--c & {
-				justify-content: center;
-				padding: 4px 0 2px;
-			}
-		}
-
-		&__acct {
-			display: flex;
-			align-items: center;
-			gap: $space-2;
-			width: 100%;
-			padding: 6px $space-1;
-			border-radius: $radius-lg;
-			min-width: 0;
-
-			.sb--c & {
-				padding: 0;
-				justify-content: center;
-			}
-		}
-
-		&__acct-avatar {
-			@include flex-center;
-			width: 28px;
-			height: 28px;
-			flex-shrink: 0;
-			border-radius: 999px;
-			background: rgba($primary-400, 0.18);
-			color: $primary-300;
-			font-size: 11px;
-			font-weight: $font-semibold;
-			letter-spacing: 0.02em;
-			border: 1px solid rgba($primary-400, 0.25);
-		}
-
-		&__acct-info {
-			flex: 1;
-			min-width: 0;
-			display: flex;
-			flex-direction: column;
-			gap: 1px;
-			line-height: 1.1;
-		}
-
-		&__acct-name {
-			font-size: $text-xs;
-			font-weight: $font-semibold;
-			color: $sb-bright;
-			@include truncate;
-		}
-
-		&__acct-email {
-			font-family: $font-mono;
-			font-size: 10px;
-			color: $sb-text;
-			opacity: 0.7;
-			@include truncate;
-		}
-
-		&__logout {
-			@include flex-center;
-			width: 26px;
-			height: 26px;
-			flex-shrink: 0;
-			border: none;
-			background: transparent;
-			border-radius: $radius-md;
-			color: $sb-text;
-			opacity: 0.55;
-			cursor: pointer;
-			transition: color $transition-fast, background $transition-fast, opacity $transition-fast;
-
-			&:hover {
-				opacity: 1;
-				color: $error-500;
-				background: rgba($error-500, 0.08);
-			}
-
-			&--mini {
-				position: relative;
-			}
-		}
-
-		&__pulse {
-			width: 7px;
-			height: 7px;
-			border-radius: 50%;
-			background: $success-500;
-			flex-shrink: 0;
-			box-shadow: 0 0 0 2px rgba($success-500, 0.2);
-
-			&--off {
-				background: $error-500;
-				box-shadow: 0 0 0 2px rgba($error-500, 0.2);
-			}
-		}
-
-		&__foot-text {
-			font-size: $text-xs;
-			color: $sb-text;
-		}
-
-		&__foot-ver {
-			font-family: $font-mono;
-			font-size: 10px;
-			color: $sb-text;
-			opacity: 0.35;
-			margin-left: auto;
 		}
 	}
 </style>

@@ -1,4 +1,4 @@
-import type { GitHubRepository, Project } from '#lib/api/types';
+import type { GitHubApp, GitHubRepository, GitHubShared, Project } from '#lib/api/types';
 
 export const STATE_KEY = 'forgebox_github_state';
 
@@ -49,4 +49,16 @@ export function returned(code: string | null, state: string | null, expected: st
 export function addable(repositories: GitHubRepository[], projects: Project[]): GitHubRepository[] {
 	const added = new Set(projects.map((project) => project.repository));
 	return repositories.filter((repo) => !added.has(repo.repository));
+}
+
+export interface InstallLink {
+	label: string;
+	href: string;
+}
+
+export function installLinks(shared: GitHubShared | null, apps: GitHubApp[]): InstallLink[] {
+	if (shared?.available) {
+		return [{ label: 'Choose repositories on GitHub', href: shared.install_url }];
+	}
+	return apps.map((app) => ({ label: `Choose repositories for ${app.owner}`, href: app.install_url }));
 }

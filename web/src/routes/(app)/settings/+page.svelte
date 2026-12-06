@@ -1,6 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
+	import { closeTarget } from '#lib/work/settingsReturn';
+	import { tabFromQuery, tabsFor, type TabKey } from '#lib/work/settingsTabs';
+	import { userRole } from '#lib/stores/auth';
+	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
 	import { listProviders, deleteProvider } from '#lib/api/client';
 	import type { Provider } from '#lib/api/types';
 	import { providerLabel } from '#lib/utils/providerLabels';
@@ -13,14 +18,7 @@
 	import Team from '#lib/components/Team.svelte';
 	import Channels from '#lib/components/Channels.svelte';
 
-	type TabKey = 'general' | 'team' | 'channels' | 'providers' | 'vm' | 'observability' | 'token-usage' | 'audit';
-	const validTabs: TabKey[] = ['general', 'team', 'channels', 'providers', 'vm', 'observability', 'token-usage', 'audit'];
-
-	function tabFromQuery(value: string | null): TabKey {
-		return validTabs.includes(value as TabKey) ? (value as TabKey) : 'general';
-	}
-
-	let activeTab = $state<TabKey>(tabFromQuery(page.url.searchParams.get('tab')));
+	let activeTab = $state<TabKey>(tabFromQuery(page.url.searchParams.get('tab'), $userRole));
 
 
 
@@ -114,16 +112,7 @@
 		pendingDelete = null;
 	}
 
-	const tabs = $derived([
-		{ key: 'general' as const, label: 'General' },
-		{ key: 'team' as const, label: 'Team' },
-		{ key: 'channels' as const, label: 'Channels' },
-		{ key: 'providers' as const, label: 'Providers' },
-		{ key: 'vm' as const, label: 'VM' },
-		{ key: 'observability' as const, label: 'Observability' },
-		{ key: 'token-usage' as const, label: 'Token Usage' },
-		{ key: 'audit' as const, label: 'Audit Log' }
-	]);
+	const tabs = $derived(tabsFor($userRole));
 
 	function selectTab(key: TabKey) {
 		activeTab = key;
@@ -140,6 +129,9 @@
 <div class="page">
 	<div class="page__header">
 		<h1>Settings</h1>
+		<button class="page__close" type="button" aria-label="Close" onclick={() => goto(closeTarget())}>
+			<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+		</button>
 	</div>
 
 	<div class="tabs">
@@ -168,6 +160,11 @@
 					<span class="settings-row__value">Enabled</span>
 				</div>
 			</div>
+		</div>
+	{:else if activeTab === 'projects'}
+		<div class="section section--narrow">
+			<h2>New project</h2>
+			<ProjectForm onadded={() => goto(closeTarget())} />
 		</div>
 	{:else if activeTab === 'team'}
 		<Team />
@@ -294,8 +291,27 @@
 
 <style lang="scss">
 	.page {
+		max-width: 60rem;
+		margin: 0 auto;
+
 		&__header {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
 			margin-bottom: $space-8;
+
+			.page__close {
+				@include flex-center;
+				width: 32px;
+				height: 32px;
+				border: none;
+				background: transparent;
+				border-radius: $radius-md;
+				color: $neutral-500;
+				cursor: pointer;
+
+				&:hover { background: $neutral-100; color: $neutral-800; }
+			}
 
 			h1 { font-size: $text-2xl; font-weight: $font-bold; color: $neutral-900; }
 		}
@@ -323,6 +339,8 @@
 			&:hover:not(&--active) { color: $neutral-700; }
 		}
 	}
+
+	.section--narrow { max-width: 28rem; }
 
 	.text-muted { color: $neutral-500; font-size: $text-sm; }
 

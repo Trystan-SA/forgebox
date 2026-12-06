@@ -42,7 +42,7 @@ services:
 
   # ---------- Dashboard (web UI) ---------------------------------------------
   dashboard:
-    image: node:20-slim
+    image: node:24-slim
     container_name: forgebox-dashboard
     working_dir: /app
     command: ["sh", "-c", "npm install --production && npx next start -p 3000"]

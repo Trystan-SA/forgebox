@@ -7,7 +7,7 @@
 import type { Automation } from './types';
 import type { Node, Edge } from '@xyflow/svelte';
 import { updateAutomation } from './client';
-import { pushToast } from '$lib/stores/toasts.svelte';
+import { pushToast } from '#lib/stores/toasts.svelte';
 
 export async function saveAutomationGraph(
 	id: string,

@@ -1,17 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { listProviders, deleteProvider } from '$lib/api/client';
-	import type { Provider } from '$lib/api/types';
-	import { providerLabel } from '$lib/utils/providerLabels';
-	import { refreshProviders } from '$lib/stores/providers.svelte';
-	import { pushToast } from '$lib/stores/toasts.svelte';
-	import EmptyState from '$lib/components/EmptyState.svelte';
-	import Sparkline from '$lib/components/Sparkline.svelte';
-	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
-	import AuditLog from '$lib/components/AuditLog.svelte';
-	import Team from '$lib/components/Team.svelte';
-	import Channels from '$lib/components/Channels.svelte';
+	import { listProviders, deleteProvider } from '#lib/api/client';
+	import type { Provider } from '#lib/api/types';
+	import { providerLabel } from '#lib/utils/providerLabels';
+	import { refreshProviders } from '#lib/stores/providers.svelte';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import EmptyState from '#lib/components/EmptyState.svelte';
+	import Sparkline from '#lib/components/Sparkline.svelte';
+	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+	import AuditLog from '#lib/components/AuditLog.svelte';
+	import Team from '#lib/components/Team.svelte';
+	import Channels from '#lib/components/Channels.svelte';
 
 	type TabKey = 'general' | 'team' | 'channels' | 'providers' | 'vm' | 'observability' | 'token-usage' | 'audit';
 	const validTabs: TabKey[] = ['general', 'team', 'channels', 'providers', 'vm', 'observability', 'token-usage', 'audit'];

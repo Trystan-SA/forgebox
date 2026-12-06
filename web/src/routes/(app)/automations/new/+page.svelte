@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { createAutomation } from '$lib/api/client';
+	import { createAutomation } from '#lib/api/client';
 	import { goto } from '$app/navigation';
 
 	let name = $state('');

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { stateLabel, type Station } from '$lib/work/units';
+	import { stateLabel, type Station } from '#lib/work/units';
 
 	interface Props {
 		stations: Station[];

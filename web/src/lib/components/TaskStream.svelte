@@ -1,8 +1,8 @@
 <script lang="ts">
-	import type { TaskEvent } from '$lib/api/types';
-	import ToolApprovalCard from '$lib/components/ToolApprovalCard.svelte';
-	import { sendMessage } from '$lib/stores/socket.svelte';
-	import { renderMarkdown } from '$lib/utils/markdown';
+	import type { TaskEvent } from '#lib/api/types';
+	import ToolApprovalCard from '#lib/components/ToolApprovalCard.svelte';
+	import { sendMessage } from '#lib/stores/socket.svelte';
+	import { renderMarkdown } from '#lib/utils/markdown';
 
 	interface Props {
 		events: TaskEvent[];

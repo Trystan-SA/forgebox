@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import ProjectForm from '$lib/components/work/ProjectForm.svelte';
-	import { userRole } from '$lib/stores/auth';
-	import { canAddProject } from '$lib/work/projects';
+	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
+	import { userRole } from '#lib/stores/auth';
+	import { canAddProject } from '#lib/work/projects';
 </script>
 
 <div class="new-project">

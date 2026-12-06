@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tokenizeYaml } from '$lib/utils/yamlHighlight';
+	import { tokenizeYaml } from '#lib/utils/yamlHighlight';
 
 	interface Props {
 		open: boolean;

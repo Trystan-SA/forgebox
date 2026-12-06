@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Factory, Handoff, Unit, UnitState } from '$lib/api/types';
+import type { Factory, Handoff, Unit, UnitState } from '#lib/api/types';
 import { canReject, canTake, lastTake, needsPerson, origin, stateLabel, stations } from './units';
 
 function unit(patch: Partial<Unit>): Unit {

@@ -5,7 +5,7 @@ import type {
 	BrainGraph,
 	DreamProposal
 } from './types';
-import { getBaseUrl } from '$lib/platform';
+import { getBaseUrl } from '#lib/platform';
 
 function getToken(): string | null {
 	if (typeof window === 'undefined') return null;

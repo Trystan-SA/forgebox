@@ -1,4 +1,4 @@
-import type { DevicePollStatus } from '$lib/api/types';
+import type { DevicePollStatus } from '#lib/api/types';
 
 export const SLOW_DOWN_MS = 5000;
 

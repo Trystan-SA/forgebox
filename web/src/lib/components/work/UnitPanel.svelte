@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import type { Factory, Handoff, Unit, UpdateUnitRequest } from '$lib/api/types';
-	import { getUnit, sendUnit, updateUnit } from '$lib/api/client';
-	import { pushToast } from '$lib/stores/toasts.svelte';
-	import { lastTake, origin } from '$lib/work/units';
+	import type { Factory, Handoff, Unit, UpdateUnitRequest } from '#lib/api/types';
+	import { getUnit, sendUnit, updateUnit } from '#lib/api/client';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { lastTake, origin } from '#lib/work/units';
 
 	interface Props {
 		unit: Unit;

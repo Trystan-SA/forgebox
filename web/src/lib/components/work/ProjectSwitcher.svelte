@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { userRole } from '$lib/stores/auth';
-	import { projectStore, selectProject } from '$lib/stores/projects.svelte';
-	import { canAddProject } from '$lib/work/projects';
+	import { userRole } from '#lib/stores/auth';
+	import { projectStore, selectProject } from '#lib/stores/projects.svelte';
+	import { canAddProject } from '#lib/work/projects';
 
 	let open = $state(false);
 	let root = $state<HTMLElement | null>(null);

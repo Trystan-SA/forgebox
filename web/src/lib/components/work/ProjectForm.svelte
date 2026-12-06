@@ -7,7 +7,7 @@
 		GitHubRepository,
 		GitHubShared,
 		Project
-	} from '$lib/api/types';
+	} from '#lib/api/types';
 	import {
 		getGitHubShared,
 		deleteGitHubConnection,
@@ -16,10 +16,10 @@
 		listGitHubRepositories,
 		pollGitHubDevice,
 		startGitHubDevice
-	} from '$lib/api/client';
-	import { addProject, projectStore } from '$lib/stores/projects.svelte';
-	import type { Wait } from '$lib/work/device';
-	import { afterAnswer, afterFailure, expiryMinutes, pollDelay } from '$lib/work/device';
+	} from '#lib/api/client';
+	import { addProject, projectStore } from '#lib/stores/projects.svelte';
+	import type { Wait } from '#lib/work/device';
+	import { afterAnswer, afterFailure, expiryMinutes, pollDelay } from '#lib/work/device';
 	import {
 		STATE_KEY,
 		addable,
@@ -27,7 +27,7 @@
 		randomHex,
 		registrationUrl,
 		validOrganisation
-	} from '$lib/work/github';
+	} from '#lib/work/github';
 
 	interface Props {
 		onadded?: (project: Project) => void;

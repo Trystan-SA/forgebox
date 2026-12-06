@@ -7,7 +7,7 @@
 		type Simulation,
 		type SimulationNodeDatum
 	} from 'd3-force';
-	import type { BrainGraph, GraphNode, BrainLink, GraphCluster } from '$lib/api/types';
+	import type { BrainGraph, GraphNode, BrainLink, GraphCluster } from '#lib/api/types';
 
 	interface Props {
 		graph: BrainGraph | null;

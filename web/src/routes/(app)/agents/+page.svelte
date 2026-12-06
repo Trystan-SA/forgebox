@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { Agent } from '$lib/api/types';
-	import { listAgents, deleteAgent } from '$lib/api/client';
-	import EmptyState from '$lib/components/EmptyState.svelte';
+	import type { Agent } from '#lib/api/types';
+	import { listAgents, deleteAgent } from '#lib/api/client';
+	import EmptyState from '#lib/components/EmptyState.svelte';
 	import { formatDistanceToNow } from 'date-fns';
 
 	let agents = $state<Agent[]>([]);

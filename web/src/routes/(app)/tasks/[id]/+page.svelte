@@ -2,11 +2,11 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { page } from '$app/state';
 	import { format } from 'date-fns';
-	import { getTask, streamTask, cancelTask } from '$lib/api/client';
-	import type { Task, TaskEvent } from '$lib/api/types';
-	import StatusBadge from '$lib/components/StatusBadge.svelte';
-	import ProviderBadge from '$lib/components/ProviderBadge.svelte';
-	import TaskStream from '$lib/components/TaskStream.svelte';
+	import { getTask, streamTask, cancelTask } from '#lib/api/client';
+	import type { Task, TaskEvent } from '#lib/api/types';
+	import StatusBadge from '#lib/components/StatusBadge.svelte';
+	import ProviderBadge from '#lib/components/ProviderBadge.svelte';
+	import TaskStream from '#lib/components/TaskStream.svelte';
 
 	let task = $state<Task | null>(null);
 	let events = $state<TaskEvent[]>([]);

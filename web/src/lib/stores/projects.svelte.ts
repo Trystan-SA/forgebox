@@ -1,6 +1,6 @@
-import { createProject, listProjects } from '$lib/api/client';
-import type { Project } from '$lib/api/types';
-import { pickProject } from '$lib/work/projects';
+import { createProject, listProjects } from '#lib/api/client';
+import type { Project } from '#lib/api/types';
+import { pickProject } from '#lib/work/projects';
 
 const KEY = 'forgebox_project';
 

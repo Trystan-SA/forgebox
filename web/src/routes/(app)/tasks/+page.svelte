@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { formatDistanceToNow } from 'date-fns';
-	import { listTasks } from '$lib/api/client';
-	import type { Task } from '$lib/api/types';
-	import StatusBadge from '$lib/components/StatusBadge.svelte';
-	import ProviderBadge from '$lib/components/ProviderBadge.svelte';
-	import EmptyState from '$lib/components/EmptyState.svelte';
+	import { listTasks } from '#lib/api/client';
+	import type { Task } from '#lib/api/types';
+	import StatusBadge from '#lib/components/StatusBadge.svelte';
+	import ProviderBadge from '#lib/components/ProviderBadge.svelte';
+	import EmptyState from '#lib/components/EmptyState.svelte';
 
 	let tasks = $state<Task[]>([]);
 	let loading = $state(true);

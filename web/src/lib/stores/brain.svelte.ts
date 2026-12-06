@@ -1,5 +1,5 @@
-import type { BrainFile, BrainGraph, DreamProposal, BrainFileWithMeta } from '$lib/api/types';
-import * as api from '$lib/api/brain';
+import type { BrainFile, BrainGraph, DreamProposal, BrainFileWithMeta } from '#lib/api/types';
+import * as api from '#lib/api/brain';
 
 interface BrainState {
 	files: BrainFile[];

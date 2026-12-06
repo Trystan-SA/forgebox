@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { connectGitHub } from '$lib/api/client';
-	import { STATE_KEY, returned } from '$lib/work/github';
+	import { connectGitHub } from '#lib/api/client';
+	import { STATE_KEY, returned } from '#lib/work/github';
 
 	let error = $state<string | null>(null);
 

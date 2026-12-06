@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import type { AgentRole, Provider } from '$lib/api/types';
-	import { getAgent, updateAgent, listProviders } from '$lib/api/client';
-	import { listBrainFiles } from '$lib/api/brain';
-	import ModelSelector from '$lib/components/ModelSelector.svelte';
+	import type { AgentRole, Provider } from '#lib/api/types';
+	import { getAgent, updateAgent, listProviders } from '#lib/api/client';
+	import { listBrainFiles } from '#lib/api/brain';
+	import ModelSelector from '#lib/components/ModelSelector.svelte';
 
 	let agentId = $derived(page.params.id!);
 	let notFound = $state(false);

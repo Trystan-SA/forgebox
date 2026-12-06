@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { setupAccount } from '$lib/api/client';
-	import { auth, isAuthenticated } from '$lib/stores/auth';
+	import { setupAccount } from '#lib/api/client';
+	import { auth, isAuthenticated } from '#lib/stores/auth';
 	import { goto } from '$app/navigation';
 
 	let name = $state('');

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
-	import type { BrainFile } from '$lib/api/types';
+	import type { BrainFile } from '#lib/api/types';
 
 	interface Props {
 		file: BrainFile;

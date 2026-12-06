@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { GitHubRepository, Project } from '$lib/api/types';
+import type { GitHubRepository, Project } from '#lib/api/types';
 import { addable, manifest, randomHex, registrationUrl, returned, validOrganisation } from './github';
 
 describe('validOrganisation', () => {

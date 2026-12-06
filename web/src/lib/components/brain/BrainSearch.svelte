@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
-	import * as brain from '$lib/stores/brain.svelte';
+	import * as brain from '#lib/stores/brain.svelte';
 
 	const dispatch = createEventDispatcher<{ highlight: { fileIds: string[] } }>();
 

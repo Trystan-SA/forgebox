@@ -1,7 +1,7 @@
 import { writable, derived } from 'svelte/store';
-import type { User, UserRole } from '$lib/api/types';
-import { login as apiLogin } from '$lib/api/client';
-import { reconnect as reconnectSocket } from '$lib/stores/socket.svelte';
+import type { User, UserRole } from '#lib/api/types';
+import { login as apiLogin } from '#lib/api/client';
+import { reconnect as reconnectSocket } from '#lib/stores/socket.svelte';
 
 interface AuthState {
 	user: User | null;

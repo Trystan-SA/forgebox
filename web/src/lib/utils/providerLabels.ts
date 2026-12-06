@@ -1,4 +1,4 @@
-import type { Provider, ProviderType } from '$lib/api/types';
+import type { Provider, ProviderType } from '#lib/api/types';
 
 // Canonical display label for a provider type. Mirrors the server-side
 // table in internal/plugins/labels.go — keep them in sync. Per specs/3.1.2

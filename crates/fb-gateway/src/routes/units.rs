@@ -14,11 +14,6 @@ const NOT_ON_WORKBENCH: &str = "unit of work is not on your workbench";
 const NOT_TAKEABLE: &str = "unit of work is not stalled, rejected or waiting";
 const NOT_IN_PROGRESS: &str = "unit of work is not in progress";
 
-fn failed(err: &fb_storage::Error, message: &'static str) -> ApiError {
-    tracing::error!(error = %err, "{message}");
-    ApiError::internal(message)
-}
-
 fn settle(outcome: Move, caller: &Caller, refusal: &'static str) -> ApiResult {
     match outcome {
         Move::Moved(unit) => Ok(json_response(StatusCode::OK, &unit)),
@@ -37,7 +32,7 @@ pub(super) async fn visible_unit(
         .work
         .get_unit(id)
         .await
-        .map_err(|err| failed(&err, "failed to get unit of work"))?;
+        .map_err(|err| ApiError::internal("failed to get unit of work", &err))?;
     unit.filter(|unit| unit.visible_to(&caller.user_id))
         .ok_or_else(|| ApiError::not_found(NOT_FOUND))
 }
@@ -60,10 +55,9 @@ pub(super) async fn list(
     let place = if query.place.is_empty() {
         None
     } else {
-        Some(
-            Place::parse(&query.place)
-                .map_err(|_| ApiError::bad_request("place must be workbench or factory"))?,
-        )
+        Some(Place::parse(&query.place).map_err(|err| {
+            ApiError::bad_request(format!("place must be workbench or factory ({err})"))
+        })?)
     };
     let filter = UnitFilter {
         holder: caller.user_id,
@@ -73,7 +67,7 @@ pub(super) async fn list(
     };
     match state.deps.work.list_units(&filter).await {
         Ok(units) => Ok(json_response(StatusCode::OK, &units)),
-        Err(err) => Err(failed(&err, "failed to list units of work")),
+        Err(err) => Err(ApiError::internal("failed to list units of work", &err)),
     }
 }
 
@@ -118,7 +112,7 @@ pub(super) async fn create(
         updated_at: now,
     };
     if let Err(err) = state.deps.work.create_unit(&unit).await {
-        return Err(failed(&err, "failed to open unit of work"));
+        return Err(ApiError::internal("failed to open unit of work", &err));
     }
     Ok(json_response(StatusCode::CREATED, &unit))
 }
@@ -141,7 +135,7 @@ pub(super) async fn get_one(
         .work
         .list_handoffs(&id)
         .await
-        .map_err(|err| failed(&err, "failed to list handoffs"))?;
+        .map_err(|err| ApiError::internal("failed to list handoffs", &err))?;
     Ok(json_response(
         StatusCode::OK,
         &WithHistory { unit, history },
@@ -179,7 +173,7 @@ pub(super) async fn update(
         .work
         .edit_unit(&id, &caller.user_id, &edit)
         .await
-        .map_err(|err| failed(&err, "failed to update unit of work"))?;
+        .map_err(|err| ApiError::internal("failed to update unit of work", &err))?;
     settle(outcome, &caller, NOT_ON_WORKBENCH)
 }
 
@@ -193,7 +187,7 @@ pub(super) async fn take(
         .work
         .take_unit(&id, &caller.user_id)
         .await
-        .map_err(|err| failed(&err, "failed to take unit of work"))?;
+        .map_err(|err| ApiError::internal("failed to take unit of work", &err))?;
     settle(outcome, &caller, NOT_TAKEABLE)
 }
 
@@ -221,7 +215,7 @@ pub(super) async fn send(
         .work
         .get_factory(&req.factory_id)
         .await
-        .map_err(|err| failed(&err, "failed to get factory"))?
+        .map_err(|err| ApiError::internal("failed to get factory", &err))?
         .ok_or_else(|| ApiError::not_found("factory not found"))?;
     if factory.project_id != unit.project_id {
         return Err(ApiError::bad_request("factory belongs to another project"));
@@ -236,7 +230,7 @@ pub(super) async fn send(
         .work
         .send_unit(&id, &caller.user_id, &req.factory_id, &req.line_id)
         .await
-        .map_err(|err| failed(&err, "failed to send unit of work"))?;
+        .map_err(|err| ApiError::internal("failed to send unit of work", &err))?;
     settle(outcome, &caller, NOT_ON_WORKBENCH)
 }
 
@@ -261,6 +255,6 @@ pub(super) async fn reject(
         .work
         .reject_unit(&id, &req.reason)
         .await
-        .map_err(|err| failed(&err, "failed to reject unit of work"))?;
+        .map_err(|err| ApiError::internal("failed to reject unit of work", &err))?;
     settle(outcome, &caller, NOT_IN_PROGRESS)
 }

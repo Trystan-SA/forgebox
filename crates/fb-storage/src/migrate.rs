@@ -1,7 +1,3 @@
-//! Schema migrations. The statements are the ones of the Go implementation
-//! (`internal/storage/postgres/postgres.go`), kept verbatim so both
-//! implementations create and accept the same schema (specs 2.2.2, 7.5.0).
-
 use std::time::Duration;
 
 use sqlx::PgPool;
@@ -15,13 +11,10 @@ const PAUSE: Duration = Duration::from_millis(100);
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 const DEADLOCK_DETECTED: &str = "40P01";
 
-/// Key of the advisory lock that serialises migrations across processes.
 const MIGRATION_LOCK_KEY: i64 = 0x0066_6f72_6765_6278;
 
-/// Ordered, idempotent migration statements.
 pub const MIGRATIONS: &[&str] = &[
     "CREATE EXTENSION IF NOT EXISTS vector",
-    // --- Core storage tables ---
     "CREATE TABLE IF NOT EXISTS tasks (
 			id TEXT PRIMARY KEY,
 			status TEXT NOT NULL DEFAULT 'pending',
@@ -121,8 +114,6 @@ pub const MIGRATIONS: &[&str] = &[
 			created_at TIMESTAMPTZ NOT NULL,
 			updated_at TIMESTAMPTZ NOT NULL
 		)",
-    // Names are now derived from type (specs/3.1.2). Drop the legacy
-    // per-row UNIQUE on name and enforce one row per type instead.
     "ALTER TABLE providers DROP CONSTRAINT IF EXISTS providers_name_key",
     "CREATE UNIQUE INDEX IF NOT EXISTS providers_type_unique ON providers(type)",
     "CREATE TABLE IF NOT EXISTS agents (
@@ -142,7 +133,6 @@ pub const MIGRATIONS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_agents_user ON agents(created_by)",
     "CREATE INDEX IF NOT EXISTS idx_agents_team ON agents(team_id)",
     "ALTER TABLE agents DROP COLUMN IF EXISTS role",
-    // --- Brain tables ---
     "CREATE TABLE IF NOT EXISTS brains (
 			id TEXT PRIMARY KEY,
 			automation_id TEXT NOT NULL UNIQUE,
@@ -195,9 +185,6 @@ pub const MIGRATIONS: &[&str] = &[
 			resolved_by TEXT
 		)",
     "CREATE INDEX IF NOT EXISTS idx_dream_proposals_brain ON dream_proposals(brain_id)",
-    // --- Appended after the Go schema (specs 7.4.3.2) ---
-    // Task tokens (fb-tasktoken, specs 14.3.6). Only the SHA-256 of a token is
-    // stored, never the token.
     "CREATE TABLE IF NOT EXISTS task_tokens (
 			token_hash TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL,
@@ -207,16 +194,10 @@ pub const MIGRATIONS: &[&str] = &[
 		)",
     "CREATE INDEX IF NOT EXISTS idx_task_tokens_task ON task_tokens(task_id)",
     "CREATE INDEX IF NOT EXISTS idx_task_tokens_expires ON task_tokens(expires_at)",
-    // Task claim (fb-engine, specs 14.3.3): which worker, since when, last
-    // heartbeat. Heartbeats are judged by the database clock.
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS claimed_by TEXT",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS idx_tasks_heartbeat ON tasks(heartbeat_at) WHERE status = 'running'",
-    // Step journal (fb-engine, specs 15.1.4, 15.2.0). Append-only: the crate
-    // offers no update or delete of a row. `position` orders the steps of a
-    // run; `started_position` links a finished row to the started row it
-    // completes (specs 15.2.3, 15.2.5).
     "CREATE TABLE IF NOT EXISTS task_steps (
 			task_id TEXT NOT NULL REFERENCES tasks(id),
 			position BIGINT NOT NULL,
@@ -235,8 +216,6 @@ pub const MIGRATIONS: &[&str] = &[
 			cost DOUBLE PRECISION NOT NULL DEFAULT 0,
 			PRIMARY KEY (task_id, position)
 		)",
-    // Human decisions waiting for an answer from any gateway replica
-    // (fb-engine, specs 14.3.5).
     "CREATE TABLE IF NOT EXISTS task_approvals (
 			id TEXT PRIMARY KEY,
 			task_id TEXT NOT NULL,
@@ -499,8 +478,6 @@ mod tests {
 
     #[test]
     fn appended_statements_never_touch_the_go_ones() {
-        // The Go schema ends with the dream_proposals index; everything after
-        // it is additive (specs 7.4.3.2, 7.4.4.1).
         let boundary = MIGRATIONS
             .iter()
             .position(|m| m.contains("idx_dream_proposals_brain"))

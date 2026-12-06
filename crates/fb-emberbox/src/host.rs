@@ -62,7 +62,7 @@ impl Backend for HostBackend {
         let Some(tool) = self.tools.get(tool) else {
             return Ok(ExecResult::error(format!("unknown tool: {tool}")));
         };
-        let bytes = serde_json::to_vec(input).unwrap_or_else(|_| b"null".to_vec());
+        let bytes = input.to_string().into_bytes();
         let start = Instant::now();
         let token = CancellationToken::new();
         let run = async {

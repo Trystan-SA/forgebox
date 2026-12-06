@@ -1,30 +1,18 @@
-//! Conversation sessions and transcripts.
-//!
-//! Unlike the Go `Manager`, this one keeps no cache: replicas must see each
-//! other's writes (specs 14.2.0, 14.4.0), so every call goes to the store.
-
 use std::sync::Arc;
 
 use chrono::Utc;
 use fb_sdk::{Message, SessionFilter, SessionRecord, SessionStore};
 
-/// Session lifecycle on top of a shared [`SessionStore`]. Holds no other state.
 pub struct Manager {
     store: Arc<dyn SessionStore>,
 }
 
 impl Manager {
-    /// Creates a session manager backed by the given store.
     #[must_use]
     pub fn new(store: Arc<dyn SessionStore>) -> Self {
         Self { store }
     }
 
-    /// Starts a new session.
-    ///
-    /// # Errors
-    ///
-    /// Returns the store's error if the session cannot be created.
     pub async fn create(
         &self,
         user_id: &str,
@@ -44,38 +32,18 @@ impl Manager {
         Ok(session)
     }
 
-    /// Returns a session by id, always read from the store.
-    ///
-    /// # Errors
-    ///
-    /// Returns the store's error, e.g. when the session does not exist.
     pub async fn get(&self, id: &str) -> fb_sdk::Result<SessionRecord> {
         self.store.get_session(id).await
     }
 
-    /// Appends a message to a session's transcript.
-    ///
-    /// # Errors
-    ///
-    /// Returns the store's error if the message cannot be appended.
     pub async fn add_message(&self, session_id: &str, msg: &Message) -> fb_sdk::Result<()> {
         self.store.append_message(session_id, msg).await
     }
 
-    /// Retrieves the full message history of a session.
-    ///
-    /// # Errors
-    ///
-    /// Returns the store's error if the transcript cannot be read.
     pub async fn get_transcript(&self, session_id: &str) -> fb_sdk::Result<Vec<Message>> {
         self.store.get_transcript(session_id).await
     }
 
-    /// Returns sessions for a user. An empty `user_id` means all users.
-    ///
-    /// # Errors
-    ///
-    /// Returns the store's error if the listing fails.
     pub async fn list(&self, user_id: &str, limit: i64) -> fb_sdk::Result<Vec<SessionRecord>> {
         self.store
             .list_sessions(&SessionFilter {
@@ -184,11 +152,11 @@ mod tests {
     async fn create_sets_required_fields() -> fb_sdk::Result<()> {
         let (mgr, store) = setup();
         let s = mgr
-            .create("user-1", "anthropic", "claude-sonnet-4-6")
+            .create("user-1", "anthropic-api", "claude-sonnet-4-6")
             .await?;
         assert!(!s.id.is_empty());
         assert_eq!(s.user_id, "user-1");
-        assert_eq!(s.provider, "anthropic");
+        assert_eq!(s.provider, "anthropic-api");
         assert_eq!(s.model, "claude-sonnet-4-6");
         assert_eq!(s.created_at, s.updated_at);
         assert!(s.created_at.timestamp() > 0);
@@ -199,13 +167,12 @@ mod tests {
     #[tokio::test]
     async fn create_generates_unique_ids() -> fb_sdk::Result<()> {
         let (mgr, _) = setup();
-        let a = mgr.create("user-1", "anthropic", "m").await?;
-        let b = mgr.create("user-1", "anthropic", "m").await?;
+        let a = mgr.create("user-1", "anthropic-api", "m").await?;
+        let b = mgr.create("user-1", "anthropic-api", "m").await?;
         assert_ne!(a.id, b.id);
         Ok(())
     }
 
-    /// Replaces Go's "cache hit must not call store.GetSession".
     #[tokio::test]
     async fn get_reads_the_store_every_time() -> fb_sdk::Result<()> {
         let (mgr, store) = setup();
@@ -216,7 +183,6 @@ mod tests {
         Ok(())
     }
 
-    /// Replaces the cache-staleness behaviour: another replica's update is seen.
     #[tokio::test]
     async fn get_sees_updates_made_behind_the_manager() -> fb_sdk::Result<()> {
         let (mgr, store) = setup();
@@ -230,7 +196,6 @@ mod tests {
         Ok(())
     }
 
-    /// Go's "falls back to store on cache miss": the only path now.
     #[tokio::test]
     async fn get_reads_session_written_directly_to_store() -> fb_sdk::Result<()> {
         let (mgr, store) = setup();

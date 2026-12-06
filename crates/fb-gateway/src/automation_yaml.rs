@@ -1,6 +1,3 @@
-//! Port of `internal/gateway/automation_yaml.go`: renders a stored
-//! automation as the YAML document a human reads or reviews.
-
 use fb_sdk::AutomationRecord;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -8,13 +5,10 @@ use serde_json::{Map, Value};
 use crate::http::nullable;
 use crate::yaml::{self, Node};
 
-/// Failure to render an automation.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The stored `nodes` JSON is not a list of nodes.
     #[error("parse nodes: {0}")]
     Nodes(#[source] serde_json::Error),
-    /// The stored `edges` JSON is not a list of edges.
     #[error("parse edges: {0}")]
     Edges(#[source] serde_json::Error),
 }
@@ -53,14 +47,12 @@ fn parse_list<T: for<'de> Deserialize<'de>>(raw: &str) -> Result<Vec<T>, serde_j
     )
 }
 
-/// `[x, y]` of a node position, or `None` when neither coordinate is a number.
 fn position_xy(position: &Map<String, Value>) -> Option<Vec<i64>> {
     let x = position.get("x").and_then(Value::as_f64);
     let y = position.get("y").and_then(Value::as_f64);
     if x.is_none() && y.is_none() {
         return None;
     }
-    // Go converts with `int(x)`: truncation toward zero.
     Some(vec![x.unwrap_or(0.0) as i64, y.unwrap_or(0.0) as i64])
 }
 
@@ -80,7 +72,6 @@ fn trigger_from_node(node: &FlowNode) -> Vec<(String, Node)> {
     out
 }
 
-/// Renders `automation` as YAML (`GET /api/v1/automations/{id}/yaml`).
 pub fn automation_to_yaml(automation: &AutomationRecord) -> Result<String, Error> {
     let nodes: Vec<FlowNode> = parse_list(&automation.nodes).map_err(Error::Nodes)?;
 

@@ -27,7 +27,6 @@ fb-crypto = { path = "crates/fb-crypto" }
 fb-auth = { path = "crates/fb-auth" }
 fb-agent = { path = "crates/fb-agent" }
 fb-providers = { path = "crates/fb-providers" }
-fb-brain = { path = "crates/fb-brain" }
 fb-permissions = { path = "crates/fb-permissions" }
 fb-telemetry = { path = "crates/fb-telemetry" }
 fb-storage = { path = "crates/fb-storage" }

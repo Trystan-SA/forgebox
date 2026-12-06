@@ -7,56 +7,65 @@
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import ProviderBadge from '#lib/components/ProviderBadge.svelte';
 	import TaskStream from '#lib/components/TaskStream.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { failureMessage } from '#lib/work/errors';
 
 	let task = $state<Task | null>(null);
 	let events = $state<TaskEvent[]>([]);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let isStreaming = $state(false);
+	let cancelling = $state(false);
 	let stopFn: (() => void) | null = null;
 
 	const taskId = $derived(page.params.id!);
 
-	onMount(async () => {
+	async function load() {
+		loading = true;
+		error = null;
 		try {
 			task = await getTask(taskId);
 
-			if (task.status === 'running') {
+			if (task.status === 'running' && !stopFn) {
 				isStreaming = true;
-				stopFn = streamTask(
-					taskId,
-					(event) => {
-						events = [...events, event];
-						if (event.type === 'done' || event.type === 'error') {
-							isStreaming = false;
-						}
-						if (event.status) {
-							task = task ? { ...task, status: event.status } : task;
-						}
-					},
-					() => { isStreaming = false; }
-				);
+				stopFn = streamTask(taskId, (event) => {
+					events = [...events, event];
+					if (event.type === 'done' || event.type === 'error') {
+						isStreaming = false;
+					}
+					if (event.status) {
+						task = task ? { ...task, status: event.status } : task;
+					}
+				});
 			}
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load task';
+			error = failureMessage('Task not loaded', err);
 		} finally {
 			loading = false;
 		}
-	});
+	}
+
+	onMount(load);
 
 	onDestroy(() => {
 		stopFn?.();
 	});
 
 	async function handleCancel() {
-		stopFn?.();
+		if (cancelling) return;
+		cancelling = true;
 		try {
 			await cancelTask(taskId);
+			stopFn?.();
+			stopFn = null;
+			isStreaming = false;
 			if (task) task = { ...task, status: 'cancelled' };
-		} catch {
-			// ignore
+		} catch (err) {
+			pushToast(failureMessage('Task not cancelled', err), 'error', 5000);
+		} finally {
+			cancelling = false;
 		}
-		isStreaming = false;
 	}
 </script>
 
@@ -64,7 +73,7 @@
 	{#if loading}
 		<p class="text-muted">Loading...</p>
 	{:else if error}
-		<p class="text-error">Error: {error}</p>
+		<LoadError message={error} onaction={load} />
 	{:else if task}
 		<div class="page__header">
 			<div>
@@ -75,7 +84,7 @@
 				<p class="page__id">{task.id}</p>
 			</div>
 			{#if task.status === 'running'}
-				<button class="btn-danger" onclick={handleCancel}>Cancel</button>
+				<button class="btn-danger" onclick={handleCancel} disabled={cancelling}>Cancel</button>
 			{/if}
 		</div>
 
@@ -147,7 +156,6 @@
 	}
 
 	.text-muted { color: $neutral-500; }
-	.text-error { color: $error-600; }
 
 	.detail-card {
 		@include card;

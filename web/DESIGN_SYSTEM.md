@@ -110,10 +110,13 @@ border: 1px solid $error-100;
 border-radius: $radius-lg;
 ```
 
+A failure the user can act on (a load to retry, a saved value to reset) uses the `LoadError` component: the same block with the message and one secondary button (`Retry` by default). Messages follow `specs/8.0.0-web-client.md` 8.3.2.
+
 ## Layout Conventions
 
 - **Sidebar:** `$sidebar-width` (16rem) fixed left
 - **Topbar:** `$topbar-height` (3.5rem) fixed top, full width. It holds the project switcher on the left and the Workbench / Factory switch in the middle (`specs/16.0.0-workbench-and-factory.md`, 16.9.1, 16.12.6)
+- **Status bar:** `$statusbar-height` (2.25rem) fixed bottom; toasts sit above it
 - **Workbench:** no sidebar; three columns that stack below `$bp-lg`
 - **Content:** Scrollable main area, padded with `$space-6` to `$space-8`
 - Responsive breakpoints: `$bp-sm` (640), `$bp-md` (768), `$bp-lg` (1024), `$bp-xl` (1280)

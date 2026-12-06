@@ -9,7 +9,6 @@ use super::status_body;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
 use crate::state::{AppState, Caller};
 
-/// `GET /api/v1/apps`.
 pub(super) async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult {
     let filter = AppFilter {
         user_id: Some(caller.user_id),
@@ -18,10 +17,7 @@ pub(super) async fn list(State(state): State<AppState>, caller: Caller) -> ApiRe
     };
     match state.deps.store.list_apps(&filter).await {
         Ok(apps) => Ok(json_response(StatusCode::OK, &apps)),
-        Err(err) => {
-            tracing::error!(error = %err, "failed to list apps");
-            Err(ApiError::internal("failed to list apps"))
-        }
+        Err(err) => Err(ApiError::internal("failed to list apps", &err)),
     }
 }
 
@@ -41,7 +37,6 @@ struct CreateApp {
     config: String,
 }
 
-/// `POST /api/v1/apps`.
 pub(super) async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -68,8 +63,7 @@ pub(super) async fn create(
         ..AppRecord::default()
     };
     if let Err(err) = state.deps.store.create_app(&app).await {
-        tracing::error!(error = %err, "failed to create app");
-        return Err(ApiError::internal("failed to create app"));
+        return Err(ApiError::internal("failed to create app", &err));
     }
     Ok(json_response(StatusCode::CREATED, &app))
 }
@@ -82,13 +76,11 @@ fn or_default(value: String, default: &str) -> String {
     }
 }
 
-/// `GET /api/v1/apps/{id}`.
 pub(super) async fn get_one(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     match state.deps.store.get_app(&id).await {
         Ok(app) => Ok(json_response(StatusCode::OK, &app)),
         Err(err) => Err(ApiError::from_lookup(
             &err,
-            "get app",
             "app not found",
             "failed to get app",
         )),
@@ -108,15 +100,17 @@ struct UpdateApp {
     enabled: Option<bool>,
 }
 
-/// `PUT /api/v1/apps/{id}`: partial update.
 pub(super) async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
-    let mut app = state.deps.store.get_app(&id).await.map_err(|err| {
-        ApiError::from_lookup(&err, "get app", "app not found", "failed to get app")
-    })?;
+    let mut app = state
+        .deps
+        .store
+        .get_app(&id)
+        .await
+        .map_err(|err| ApiError::from_lookup(&err, "app not found", "failed to get app"))?;
     let req: UpdateApp = decode_body(&body)?;
 
     if let Some(v) = req.name {
@@ -149,17 +143,14 @@ pub(super) async fn update(
     app.updated_at = Utc::now();
 
     if let Err(err) = state.deps.store.update_app(&app).await {
-        tracing::error!(error = %err, "failed to update app");
-        return Err(ApiError::internal("failed to update app"));
+        return Err(ApiError::internal("failed to update app", &err));
     }
     Ok(json_response(StatusCode::OK, &app))
 }
 
-/// `DELETE /api/v1/apps/{id}`.
 pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     if let Err(err) = state.deps.store.delete_app(&id).await {
-        tracing::error!(error = %err, "failed to delete app");
-        return Err(ApiError::internal("failed to delete app"));
+        return Err(ApiError::internal("failed to delete app", &err));
     }
     Ok(json_response(
         StatusCode::OK,

@@ -7,6 +7,7 @@ import {
 	streamTask as apiStreamTask
 } from '#lib/api/client';
 import type { CreateTaskRequest } from '#lib/api/types';
+import { failureMessage } from '#lib/work/errors';
 
 export const tasks = writable<Task[]>([]);
 export const tasksLoading = writable(false);
@@ -19,7 +20,7 @@ export async function fetchTasks() {
 		const result = await apiListTasks();
 		tasks.set(result);
 	} catch (err) {
-		tasksError.set(err instanceof Error ? err.message : 'Failed to fetch tasks');
+		tasksError.set(failureMessage('Tasks not loaded', err));
 	} finally {
 		tasksLoading.set(false);
 	}
@@ -27,11 +28,10 @@ export async function fetchTasks() {
 
 export async function submitTask(
 	req: CreateTaskRequest,
-	onEvent: (event: TaskEvent) => void,
-	onError?: (error: Error) => void
+	onEvent: (event: TaskEvent) => void
 ): Promise<{ taskId: string; stop: () => void }> {
 	const res = await apiCreateTask(req);
-	const stop = apiStreamTask(res.task_id, onEvent, onError);
+	const stop = apiStreamTask(res.task_id, onEvent);
 	return { taskId: res.task_id, stop };
 }
 

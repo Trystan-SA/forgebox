@@ -8,6 +8,7 @@
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
 	import { canReject, canTake, lineName, stateLabel, stations } from '#lib/work/units';
+	import { failureMessage } from '#lib/work/errors';
 
 	let factories = $state<Factory[]>([]);
 	let units = $state<Unit[]>([]);
@@ -41,7 +42,7 @@
 				listUnits(projectId, 'factory')
 			]);
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Factory not loaded';
+			error = failureMessage('Factory not loaded', err);
 		} finally {
 			loading = false;
 		}
@@ -58,7 +59,7 @@
 			await takeUnit(unit.id);
 			await goto(`/workbench?unit=${unit.id}`);
 		} catch (err) {
-			pushToast(err instanceof Error ? err.message : 'Not taken', 'error', 5000);
+			pushToast(failureMessage('Not taken', err), 'error', 5000);
 		} finally {
 			busy = false;
 		}
@@ -72,7 +73,7 @@
 			units = units.map((u) => (u.id === rejected.id ? rejected : u));
 			reason = '';
 		} catch (err) {
-			pushToast(err instanceof Error ? err.message : 'Not rejected', 'error', 5000);
+			pushToast(failureMessage('Not rejected', err), 'error', 5000);
 		} finally {
 			busy = false;
 		}

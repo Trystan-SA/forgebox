@@ -30,6 +30,7 @@
 		registrationUrl,
 		validOrganisation
 	} from '#lib/work/github';
+	import { describeError, failureMessage } from '#lib/work/errors';
 
 	interface Props {
 		onadded?: (project: Project) => void;
@@ -77,7 +78,7 @@
 			shared = await getGitHubShared();
 			await load();
 		} catch (err) {
-			githubError = err instanceof Error ? err.message : 'GitHub repositories not loaded';
+			githubError = failureMessage('GitHub repositories not loaded', err);
 		} finally {
 			loaded = true;
 		}
@@ -100,7 +101,7 @@
 			wait = { interval: device.interval, failures: 0 };
 			timer = setTimeout(poll, pollDelay(wait.interval));
 		} catch (err) {
-			githubError = err instanceof Error ? err.message : 'GitHub not reached';
+			githubError = failureMessage('GitHub not reached', err);
 		}
 	}
 
@@ -111,9 +112,9 @@
 			const answer = await pollGitHubDevice(device.handle);
 			if (stopped) return;
 			step = afterAnswer(answer.status, wait);
-		} catch {
+		} catch (err) {
 			if (stopped) return;
-			step = afterFailure(wait);
+			step = afterFailure(wait, describeError(err));
 		}
 		if (step.kind === 'wait') {
 			wait = step.wait;
@@ -128,7 +129,7 @@
 		try {
 			await load();
 		} catch (err) {
-			githubError = err instanceof Error ? err.message : 'GitHub repositories not loaded';
+			githubError = failureMessage('GitHub repositories not loaded', err);
 		}
 	}
 
@@ -138,7 +139,7 @@
 			await deleteGitHubConnection(id);
 			await load();
 		} catch (err) {
-			githubError = err instanceof Error ? err.message : 'GitHub account not disconnected';
+			githubError = failureMessage('GitHub account not disconnected', err);
 		}
 	}
 
@@ -149,7 +150,7 @@
 		try {
 			onadded?.(await addProject(repository));
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Project not added';
+			error = failureMessage('Project not added', err);
 		} finally {
 			busy = false;
 		}

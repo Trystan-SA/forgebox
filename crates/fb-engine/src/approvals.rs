@@ -1,18 +1,3 @@
-//! Human decisions on destructive tool calls (specs 5.4.0, 14.3.5).
-//!
-//! The Go registry kept channels in a map, so the answer had to reach the
-//! process that was waiting. Here a pending decision is a row in PostgreSQL:
-//! any gateway replica can answer it ([`Approvals::resolve`]) and the waiting
-//! worker sees the answer by polling the row ([`Approvals::await_decision`]).
-//! The first answer wins. Timeout, and dropping the waiting future, deny.
-//!
-//! # Ownership
-//!
-//! `Approvals` holds no state besides the store handle and is cheap to clone.
-//! The only task it ever spawns is the best-effort cancellation of a pending
-//! row when a waiting future is dropped; it owns a store handle and ends after
-//! one query.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,40 +7,25 @@ use fb_storage::{ApprovalStatus, ApprovalStore, NewApproval};
 
 use crate::error::{Error, Result};
 
-/// How long a worker waits for a person (specs 5.4.0).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How often the waiting worker re-reads the pending decision.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Random bytes in an approval id (before base64), as in Go.
 const ID_BYTES: usize = 12;
 
-/// The answer to a human decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// A person approved.
-    Approved {
-        /// Who answered.
-        by: String,
-    },
-    /// A person denied.
-    Denied {
-        /// Who answered.
-        by: String,
-    },
-    /// Nobody answered in time (or the decision was withdrawn): a denial.
+    Approved { by: String },
+    Denied { by: String },
     TimedOut,
 }
 
 impl Decision {
-    /// True only for an approval.
     #[must_use]
     pub fn is_approved(&self) -> bool {
         matches!(self, Self::Approved { .. })
     }
 
-    /// Who answered, if somebody did.
     #[must_use]
     pub fn decided_by(&self) -> Option<&str> {
         match self {
@@ -65,7 +35,6 @@ impl Decision {
     }
 }
 
-/// Registry of pending human decisions, backed by an [`ApprovalStore`].
 #[derive(Clone)]
 pub struct Approvals {
     store: Arc<dyn ApprovalStore>,
@@ -80,8 +49,6 @@ impl std::fmt::Debug for Approvals {
     }
 }
 
-/// Cancels the pending row if the waiting future is dropped before it
-/// decided (the Go `defer Cancel` / context cancellation).
 struct CancelOnDrop {
     store: Arc<dyn ApprovalStore>,
     id: String,
@@ -93,8 +60,12 @@ impl Drop for CancelOnDrop {
         if !self.armed {
             return;
         }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
+        let runtime = match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                tracing::warn!(approval_id = %self.id, error = %err, "dropped approval not withdrawn: no Tokio runtime; it stays pending until answered");
+                return;
+            }
         };
         let store = Arc::clone(&self.store);
         let id = std::mem::take(&mut self.id);
@@ -107,12 +78,10 @@ impl Drop for CancelOnDrop {
 }
 
 impl Approvals {
-    /// Approvals on `store`, polling every [`DEFAULT_POLL_INTERVAL`].
     pub fn new(store: Arc<dyn ApprovalStore>) -> Self {
         Self::with_poll_interval(store, DEFAULT_POLL_INTERVAL)
     }
 
-    /// Approvals polling every `poll_interval`.
     pub fn with_poll_interval(store: Arc<dyn ApprovalStore>, poll_interval: Duration) -> Self {
         Self {
             store,
@@ -120,8 +89,6 @@ impl Approvals {
         }
     }
 
-    /// Stores a new pending decision about `tool_call_id` of `task_id` and
-    /// returns its unguessable id. Pair it with [`Approvals::await_decision`].
     pub async fn register(&self, task_id: &str, tool_call_id: &str, tool: &str) -> Result<String> {
         let mut raw = [0_u8; ID_BYTES];
         getrandom::fill(&mut raw)?;
@@ -138,8 +105,6 @@ impl Approvals {
         Ok(id)
     }
 
-    /// Delivers a person's decision. `false` when the id is unknown or was
-    /// already settled (a late answer after a timeout is dropped silently).
     pub async fn resolve(&self, id: &str, approved: bool, resolved_by: &str) -> Result<bool> {
         self.store
             .resolve_approval(id, approved, resolved_by)
@@ -147,7 +112,6 @@ impl Approvals {
             .map_err(Error::store("resolve approval"))
     }
 
-    /// Withdraws a pending decision. Idempotent.
     pub async fn cancel(&self, id: &str) -> Result<()> {
         self.store
             .cancel_approval(id)
@@ -156,8 +120,6 @@ impl Approvals {
             .map_err(Error::store("cancel approval"))
     }
 
-    /// Waits until a person decides or `timeout` elapses. A timeout cancels
-    /// the pending decision and denies; so does dropping the returned future.
     pub async fn await_decision(&self, id: &str, timeout: Duration) -> Result<Decision> {
         let mut guard = CancelOnDrop {
             store: Arc::clone(&self.store),
@@ -198,9 +160,6 @@ impl Approvals {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! An in-memory [`ApprovalStore`] with the semantics of the PostgreSQL
-    //! one, for tests.
-
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -348,7 +307,6 @@ mod tests {
         assert!(!decision.is_approved());
         assert_eq!(decision.decided_by(), None);
         assert_eq!(store.status(&id), Some(ApprovalStatus::Canceled));
-        // A late answer is dropped silently.
         assert!(!a.resolve(&id, true, "alice").await.unwrap());
     }
 

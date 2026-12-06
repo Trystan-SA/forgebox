@@ -1,5 +1,3 @@
-//! Server-Sent Events parser.
-
 use std::collections::VecDeque;
 use std::io;
 
@@ -8,21 +6,15 @@ use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// Longest line the parser accepts; a longer line ends the stream.
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 
-/// One parsed event: its name and raw data payload. Multi-line data fields
-/// are joined with `\n`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SseEvent {
-    /// Event name (`event:` field), empty if absent.
     pub event: String,
-    /// Raw data payload.
     pub data: Vec<u8>,
 }
 
-/// Incremental SSE decoder: feed it bytes, it yields complete events.
 #[derive(Debug, Default)]
 pub struct SseDecoder {
     buf: Vec<u8>,
@@ -32,12 +24,10 @@ pub struct SseDecoder {
 }
 
 impl SseDecoder {
-    /// Creates an empty decoder.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Feeds a chunk and returns the events it completed.
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         let mut out = Vec::new();
         if self.overflowed {
@@ -56,8 +46,6 @@ impl SseDecoder {
         out
     }
 
-    /// Signals end of input: handles an unterminated last line and flushes a
-    /// pending event.
     pub fn finish(&mut self) -> Vec<SseEvent> {
         let mut out = Vec::new();
         if !self.overflowed && !self.buf.is_empty() {
@@ -75,7 +63,6 @@ impl SseDecoder {
         if line.is_empty() {
             self.flush(out);
         } else if line.starts_with(b":") {
-            // comment
         } else if let Some(rest) = line.strip_prefix(b"event:") {
             self.event = String::from_utf8_lossy(rest).trim().to_owned();
         } else if let Some(rest) = line.strip_prefix(b"data:") {
@@ -96,15 +83,11 @@ impl SseDecoder {
     }
 }
 
-/// Reads SSE-formatted bytes and surfaces events as a stream. The stream ends
-/// at EOF, on a read error (logged), or when a line exceeds 4 MiB; a pending
-/// event is flushed first. Dropping the stream drops the reader.
 pub struct SseParser {
     source: BoxStream<'static, io::Result<Bytes>>,
 }
 
 impl SseParser {
-    /// Wraps an async reader.
     pub fn new<R>(reader: R) -> Self
     where
         R: AsyncRead + Send + Unpin + 'static,
@@ -124,7 +107,6 @@ impl SseParser {
         Self { source }
     }
 
-    /// Wraps a stream of byte chunks, e.g. a response body.
     pub fn from_chunks<S>(chunks: S) -> Self
     where
         S: futures::Stream<Item = io::Result<Bytes>> + Send + 'static,
@@ -134,7 +116,6 @@ impl SseParser {
         }
     }
 
-    /// Consumes the parser and returns the event stream.
     pub fn events(self) -> BoxStream<'static, SseEvent> {
         struct State {
             source: BoxStream<'static, io::Result<Bytes>>,

@@ -1,7 +1,3 @@
-//! Tests against a live PostgreSQL (port of `internal/tasktoken/store_test.go`).
-//!
-//! Run with `FORGEBOX_TEST_DATABASE_URL=postgres://... cargo test -p
-//! fb-tasktoken --features integration`.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -71,7 +67,6 @@ async fn revoke_is_idempotent() {
     s.revoke(&token).await.unwrap();
 }
 
-/// 14.3.6: another replica is another store on another pool.
 #[tokio::test]
 async fn token_is_valid_and_revocable_across_stores() {
     let a = store().await;

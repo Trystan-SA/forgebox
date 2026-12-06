@@ -53,11 +53,6 @@ struct RepositoryView {
     private: bool,
 }
 
-fn failed(err: &fb_storage::Error, message: &'static str) -> ApiError {
-    tracing::error!(error = %err, "{message}");
-    ApiError::internal(message)
-}
-
 fn secret_box(state: &AppState) -> Result<&SecretBox, ApiError> {
     state
         .deps
@@ -69,22 +64,17 @@ fn secret_box(state: &AppState) -> Result<&SecretBox, ApiError> {
 fn seal(secret_box: &SecretBox, secret: &Secret) -> Result<String, ApiError> {
     secret_box
         .encrypt(secret.expose().as_bytes())
-        .map_err(|err| {
-            tracing::error!(error = %err, "encrypt GitHub App secrets");
-            ApiError::internal("encrypt GitHub App secrets")
-        })
+        .map_err(|err| ApiError::internal("encrypt GitHub App secrets", &err))
 }
 
 fn open(secret_box: &SecretBox, app: &GitHubApp) -> Result<Secret, ApiError> {
-    let refused = || ApiError::internal("failed to open GitHub App secrets");
-    let plain = secret_box.decrypt(&app.pem_sealed).map_err(|err| {
-        tracing::error!(error = %err, app = %app.name, "open GitHub App secrets");
-        refused()
-    })?;
-    String::from_utf8(plain).map(Secret::new).map_err(|_| {
-        tracing::error!(app = %app.name, "GitHub App private key is not text");
-        refused()
-    })
+    let refused = format!("failed to open the secrets of GitHub App {}", app.name);
+    let plain = secret_box
+        .decrypt(&app.pem_sealed)
+        .map_err(|err| ApiError::internal(&refused, &err))?;
+    String::from_utf8(plain)
+        .map(Secret::new)
+        .map_err(|err| ApiError::internal(&refused, &err.utf8_error()))
 }
 
 fn listed(mut repositories: Vec<RepositoryView>) -> Vec<RepositoryView> {
@@ -106,7 +96,7 @@ pub(super) async fn list(State(state): State<AppState>, _manager: Manager) -> Ap
             let views: Vec<AppView<'_>> = apps.iter().map(AppView::from).collect();
             Ok(json_response(StatusCode::OK, &views))
         }
-        Err(err) => Err(failed(&err, "failed to list GitHub Apps")),
+        Err(err) => Err(ApiError::internal("failed to list GitHub Apps", &err)),
     }
 }
 
@@ -133,10 +123,7 @@ pub(super) async fn create(
     let conversion = match state.deps.github.convert(code).await {
         Ok(conversion) => conversion,
         Err(fb_github::Error::CodeRefused) => return Err(ApiError::bad_request(CODE_REFUSED)),
-        Err(err) => {
-            tracing::error!(error = %err, "exchange GitHub manifest code");
-            return Err(ApiError::new(StatusCode::BAD_GATEWAY, UPSTREAM));
-        }
+        Err(err) => return Err(ApiError::bad_gateway(UPSTREAM, &err)),
     };
     let app = GitHubApp {
         id: uuid::Uuid::new_v4().to_string(),
@@ -160,7 +147,7 @@ pub(super) async fn create(
     match state.deps.github_apps.create_github_app(&app).await {
         Ok(Addition::Added) => Ok(json_response(StatusCode::CREATED, &AppView::from(&app))),
         Ok(Addition::Duplicate) => Err(ApiError::conflict("GitHub App already stored")),
-        Err(err) => Err(failed(&err, "failed to store GitHub App")),
+        Err(err) => Err(ApiError::internal("failed to store GitHub App", &err)),
     }
 }
 
@@ -175,7 +162,7 @@ pub(super) async fn remove(
             &status_body(&[("status", "deleted")]),
         )),
         Ok(false) => Err(ApiError::not_found(NOT_FOUND)),
-        Err(err) => Err(failed(&err, "failed to delete GitHub App")),
+        Err(err) => Err(ApiError::internal("failed to delete GitHub App", &err)),
     }
 }
 
@@ -185,13 +172,13 @@ pub(super) async fn repositories(State(state): State<AppState>, _manager: Manage
         .github_apps
         .list_github_apps()
         .await
-        .map_err(|err| failed(&err, "failed to list GitHub Apps"))?;
+        .map_err(|err| ApiError::internal("failed to list GitHub Apps", &err))?;
     let connections = state
         .deps
         .github_connections
         .list_github_connections()
         .await
-        .map_err(|err| failed(&err, "failed to list GitHub connections"))?;
+        .map_err(|err| ApiError::internal("failed to list GitHub connections", &err))?;
     if apps.is_empty() && connections.is_empty() {
         return Ok(json_response(StatusCode::OK, &Vec::<RepositoryView>::new()));
     }
@@ -204,13 +191,7 @@ pub(super) async fn repositories(State(state): State<AppState>, _manager: Manage
             .github
             .repositories(&app.client_id, &pem)
             .await
-            .map_err(|err| {
-                tracing::error!(error = %err, app = %app.name, "list GitHub repositories");
-                ApiError::new(
-                    StatusCode::BAD_GATEWAY,
-                    format!("{UPSTREAM} for {}", app.name),
-                )
-            })?;
+            .map_err(|err| ApiError::bad_gateway(format!("{UPSTREAM} for {}", app.name), &err))?;
         found.extend(repositories.into_iter().map(view));
     }
     for connection in &connections {
@@ -221,15 +202,7 @@ pub(super) async fn repositories(State(state): State<AppState>, _manager: Manage
             .user_repositories(&token)
             .await
             .map_err(|err| {
-                tracing::error!(
-                    error = %err,
-                    login = %connection.login,
-                    "list GitHub repositories of a connection"
-                );
-                ApiError::new(
-                    StatusCode::BAD_GATEWAY,
-                    format!("{UPSTREAM} for {}", connection.login),
-                )
+                ApiError::bad_gateway(format!("{UPSTREAM} for {}", connection.login), &err)
             })?;
         found.extend(repositories.into_iter().map(view));
     }
@@ -248,17 +221,16 @@ fn open_token(
     secret_box: &SecretBox,
     connection: &fb_storage::GitHubConnection,
 ) -> Result<Secret, ApiError> {
-    let refused = || ApiError::internal("failed to open the GitHub connection");
+    let refused = format!(
+        "failed to open the GitHub connection of {}",
+        connection.login
+    );
     let plain = secret_box
         .decrypt(&connection.token_sealed)
-        .map_err(|err| {
-            tracing::error!(error = %err, login = %connection.login, "open GitHub token");
-            refused()
-        })?;
-    String::from_utf8(plain).map(Secret::new).map_err(|_| {
-        tracing::error!(login = %connection.login, "GitHub token is not text");
-        refused()
-    })
+        .map_err(|err| ApiError::internal(&refused, &err))?;
+    String::from_utf8(plain)
+        .map(Secret::new)
+        .map_err(|err| ApiError::internal(&refused, &err.utf8_error()))
 }
 
 #[cfg(test)]

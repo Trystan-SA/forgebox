@@ -1,8 +1,3 @@
-//! Tests against a live PostgreSQL (port of `internal/events/bus_test.go`,
-//! plus cross-replica delivery, specs 14.3.4).
-//!
-//! Run with `FORGEBOX_TEST_DATABASE_URL=postgres://... cargo test -p
-//! fb-events --features integration`.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -121,7 +116,6 @@ async fn concurrent_publish_reaches_every_subscriber_in_order() {
     }
 }
 
-/// 14.3.4: a second bus has its own pool and listener, like another replica.
 #[tokio::test]
 async fn event_crosses_replicas() {
     let _alone = alone().await;

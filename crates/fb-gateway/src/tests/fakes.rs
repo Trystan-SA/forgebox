@@ -1,5 +1,3 @@
-//! In-memory stand-ins for the stores, and a harness that drives the router.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -30,19 +28,14 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use crate::dashboard::Dashboard;
-use crate::ports::{
-    Accounts, BoxError, BrainApi, GitHub, TaskDispatcher, TaskTokenResolver, WorkbenchApi,
-};
+use crate::ports::{Accounts, BoxError, GitHub, TaskDispatcher, TaskTokenResolver, WorkbenchApi};
 use crate::server::Server;
 use crate::state::Deps;
 
-/// Records of every kind, plus switches to make the store fail.
 #[derive(Default)]
 pub struct MemStore {
     state: Mutex<State>,
-    /// Every call fails with a database error.
     pub fail: AtomicBool,
-    /// Only `create_provider` fails.
     pub fail_create_provider: AtomicBool,
 }
 
@@ -823,7 +816,9 @@ impl From<GitHubFailure> for fb_github::Error {
                 call: "fake call",
                 status,
             },
-            GitHubFailure::Key => Self::Key,
+            GitHubFailure::Key => Self::Key {
+                reason: "no items found".to_owned(),
+            },
         }
     }
 }
@@ -931,10 +926,8 @@ impl GitHub for FakeGitHub {
     }
 }
 
-/// Everything a test may want to configure; defaults give a bare gateway.
 #[derive(Default)]
 pub struct Options {
-    pub brain: Option<Arc<dyn BrainApi>>,
     pub secret_box: Option<Arc<fb_crypto::SecretBox>>,
     pub task_tokens: Option<Arc<dyn TaskTokenResolver>>,
     pub approvals: Option<fb_engine::Approvals>,
@@ -1070,7 +1063,6 @@ impl WorkbenchApi for FakeWorkbench {
     }
 }
 
-/// A response with its body read.
 pub struct Reply {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -1092,7 +1084,6 @@ impl Reply {
     }
 }
 
-/// A router over a [`MemStore`], with the hub loop running.
 pub struct TestApp {
     pub router: Router,
     pub store: Arc<MemStore>,
@@ -1133,7 +1124,6 @@ impl TestApp {
                 github: github.clone(),
                 shared_app: options.shared_app,
                 registry: registry.clone(),
-                brain: options.brain,
                 secret_box: options.secret_box,
                 task_tokens: options.task_tokens,
                 approvals: options.approvals,

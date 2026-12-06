@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { failureMessage } from '#lib/work/errors';
+	import LoadError from '#lib/components/LoadError.svelte';
 
 	type Role = 'owner' | 'admin' | 'editor' | 'viewer';
 	type Status = 'active' | 'invited' | 'suspended';
@@ -86,16 +88,27 @@
 	let draftEmail = $state('');
 	let draftRole = $state<Role>('editor');
 
-	onMount(() => {
-		const raw = localStorage.getItem(STORAGE_KEY);
-		if (raw) {
-			try {
-				members = JSON.parse(raw);
-				return;
-			} catch {}
-		}
+	let loadError = $state<string | null>(null);
+
+	function reset() {
+		loadError = null;
 		members = seed;
 		localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+	}
+
+	onMount(() => {
+		const raw = localStorage.getItem(STORAGE_KEY);
+		if (raw === null) {
+			reset();
+			return;
+		}
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			if (!Array.isArray(parsed)) throw new Error('not a list');
+			members = parsed as Member[];
+		} catch (err) {
+			loadError = failureMessage('Team not read', err);
+		}
 	});
 
 	function persist() {
@@ -273,118 +286,122 @@
 		</div>
 	</div>
 
-	<div class="table">
-		<div class="row row--head" role="row">
-			<span class="col col--member">Member</span>
-			<span class="col col--role">Role</span>
-			<span class="col col--status">Status</span>
-			<span class="col col--active">Last active</span>
-			<span class="col col--actions"></span>
-		</div>
-
-		{#if filtered.length === 0}
-			<div class="empty">
-				<div class="empty__icon">
-					<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
-				</div>
-				<p class="empty__title">No matches</p>
-				<p class="empty__desc">
-					{query ? `Nothing matches "${query}"` : 'No members with this filter'}
-				</p>
+	{#if loadError}
+		<LoadError message={loadError} action="Reset" onaction={reset} />
+	{:else}
+		<div class="table">
+			<div class="row row--head" role="row">
+				<span class="col col--member">Member</span>
+				<span class="col col--role">Role</span>
+				<span class="col col--status">Status</span>
+				<span class="col col--active">Last active</span>
+				<span class="col col--actions"></span>
 			</div>
-		{:else}
-			{#each filtered as m (m.id)}
-				<div class="row">
-					<div class="col col--member">
-						<div class="avatar" style="--tone: {avatarTone(m.name)}">
-							<span>{initials(m.name)}</span>
-						</div>
-						<div class="ident">
-							<span class="ident__name">{m.name}</span>
-							<span class="ident__email">{m.email}</span>
-						</div>
-					</div>
 
-					<div class="col col--role">
-						<span class="pill pill--{roleMeta[m.role].tone}" title={roleMeta[m.role].hint}>
-							<span class="pill__dot"></span>
-							{roleMeta[m.role].label}
-						</span>
+			{#if filtered.length === 0}
+				<div class="empty">
+					<div class="empty__icon">
+						<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
 					</div>
-
-					<div class="col col--status">
-						<span class="status status--{m.status}">
-							<span class="status__dot"></span>
-							{m.status}
-						</span>
-					</div>
-
-					<div class="col col--active">
-						<span class="active-time">{relTime(m.last_active)}</span>
-					</div>
-
-					<div class="col col--actions">
-						<button
-							class="kebab"
-							type="button"
-							aria-label="Member actions"
-							onclick={(e) => { e.stopPropagation(); menuOpenFor = menuOpenFor === m.id ? null : m.id; }}
-						>
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
-						</button>
-						{#if menuOpenFor === m.id}
-							<button class="menu__overlay" onclick={() => { menuOpenFor = null; }} aria-label="Close"></button>
-							<div class="menu" role="menu">
-								<div class="menu__head">
-									<span class="menu__tag">member</span>
-									<span class="menu__name">{m.name}</span>
-								</div>
-								<button class="menu__item" onclick={() => openEdit(m)}>
-									<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4 12.5-12.5z" /></svg>
-									Edit details
-								</button>
-								<div class="menu__section">Change role</div>
-								{#each roleOrder as r}
-									<button
-										class="menu__item menu__item--role"
-										class:menu__item--active={m.role === r}
-										onclick={() => updateRole(m.id, r)}
-									>
-										<span class="menu__swatch menu__swatch--{roleMeta[r].tone}"></span>
-										{roleMeta[r].label}
-										<span class="menu__hint">{roleMeta[r].hint}</span>
-									</button>
-								{/each}
-								<div class="menu__sep"></div>
-								{#if m.status === 'invited'}
-									<button class="menu__item" onclick={() => resendInvite(m)}>
-										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 11-6.219-8.56" /><polyline points="21 3 21 9 15 9" /></svg>
-										Resend invite
-									</button>
-								{:else if m.role !== 'owner'}
-									<button class="menu__item" onclick={() => toggleStatus(m)}>
-										{#if m.status === 'active'}
-											<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" /><line x1="4.93" y1="4.93" x2="19.07" y2="19.07" /></svg>
-											Suspend
-										{:else}
-											<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12" /></svg>
-											Reinstate
-										{/if}
-									</button>
-								{/if}
-								{#if m.role !== 'owner'}
-									<button class="menu__item menu__item--danger" onclick={() => removeMember(m)}>
-										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-2 14a2 2 0 01-2 2H9a2 2 0 01-2-2L5 6" /></svg>
-										Remove
-									</button>
-								{/if}
-							</div>
-						{/if}
-					</div>
+					<p class="empty__title">No matches</p>
+					<p class="empty__desc">
+						{query ? `Nothing matches "${query}"` : 'No members with this filter'}
+					</p>
 				</div>
-			{/each}
-		{/if}
-	</div>
+			{:else}
+				{#each filtered as m (m.id)}
+					<div class="row">
+						<div class="col col--member">
+							<div class="avatar" style="--tone: {avatarTone(m.name)}">
+								<span>{initials(m.name)}</span>
+							</div>
+							<div class="ident">
+								<span class="ident__name">{m.name}</span>
+								<span class="ident__email">{m.email}</span>
+							</div>
+						</div>
+
+						<div class="col col--role">
+							<span class="pill pill--{roleMeta[m.role].tone}" title={roleMeta[m.role].hint}>
+								<span class="pill__dot"></span>
+								{roleMeta[m.role].label}
+							</span>
+						</div>
+
+						<div class="col col--status">
+							<span class="status status--{m.status}">
+								<span class="status__dot"></span>
+								{m.status}
+							</span>
+						</div>
+
+						<div class="col col--active">
+							<span class="active-time">{relTime(m.last_active)}</span>
+						</div>
+
+						<div class="col col--actions">
+							<button
+								class="kebab"
+								type="button"
+								aria-label="Member actions"
+								onclick={(e) => { e.stopPropagation(); menuOpenFor = menuOpenFor === m.id ? null : m.id; }}
+							>
+								<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+							</button>
+							{#if menuOpenFor === m.id}
+								<button class="menu__overlay" onclick={() => { menuOpenFor = null; }} aria-label="Close"></button>
+								<div class="menu" role="menu">
+									<div class="menu__head">
+										<span class="menu__tag">member</span>
+										<span class="menu__name">{m.name}</span>
+									</div>
+									<button class="menu__item" onclick={() => openEdit(m)}>
+										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4 12.5-12.5z" /></svg>
+										Edit details
+									</button>
+									<div class="menu__section">Change role</div>
+									{#each roleOrder as r}
+										<button
+											class="menu__item menu__item--role"
+											class:menu__item--active={m.role === r}
+											onclick={() => updateRole(m.id, r)}
+										>
+											<span class="menu__swatch menu__swatch--{roleMeta[r].tone}"></span>
+											{roleMeta[r].label}
+											<span class="menu__hint">{roleMeta[r].hint}</span>
+										</button>
+									{/each}
+									<div class="menu__sep"></div>
+									{#if m.status === 'invited'}
+										<button class="menu__item" onclick={() => resendInvite(m)}>
+											<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 11-6.219-8.56" /><polyline points="21 3 21 9 15 9" /></svg>
+											Resend invite
+										</button>
+									{:else if m.role !== 'owner'}
+										<button class="menu__item" onclick={() => toggleStatus(m)}>
+											{#if m.status === 'active'}
+												<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" /><line x1="4.93" y1="4.93" x2="19.07" y2="19.07" /></svg>
+												Suspend
+											{:else}
+												<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12" /></svg>
+												Reinstate
+											{/if}
+										</button>
+									{/if}
+									{#if m.role !== 'owner'}
+										<button class="menu__item menu__item--danger" onclick={() => removeMember(m)}>
+											<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-2 14a2 2 0 01-2 2H9a2 2 0 01-2-2L5 6" /></svg>
+											Remove
+										</button>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/each}
+			{/if}
+		</div>
+	{/if}
 </section>
 
 {#if drawerOpen}
@@ -496,7 +513,6 @@
 		svg { color: $neutral-0; }
 	}
 
-	/* ---------- TOOLBAR ---------- */
 	.toolbar {
 		display: flex;
 		align-items: center;
@@ -595,7 +611,6 @@
 		}
 	}
 
-	/* ---------- TABLE ---------- */
 	.table {
 		background: $neutral-0;
 		border: 1px solid $neutral-200;
@@ -793,7 +808,6 @@
 		&:hover { background: $neutral-100; color: $neutral-800; }
 	}
 
-	/* ---------- MENU ---------- */
 	.menu {
 		position: absolute;
 		top: calc(100% - 4px);
@@ -919,7 +933,6 @@
 		to { opacity: 1; transform: translateY(0) scale(1); }
 	}
 
-	/* ---------- EMPTY ---------- */
 	.empty {
 		padding: $space-12 $space-4;
 		text-align: center;
@@ -947,7 +960,6 @@
 		}
 	}
 
-	/* ---------- DRAWER ---------- */
 	.drawer-scrim {
 		position: fixed;
 		inset: 0;
@@ -1050,7 +1062,6 @@
 		to { transform: translateX(0); opacity: 1; }
 	}
 
-	/* ---------- FORM ---------- */
 	.fld {
 		display: flex;
 		flex-direction: column;

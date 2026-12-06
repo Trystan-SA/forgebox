@@ -4,8 +4,9 @@
 	import { currentUser } from '#lib/stores/auth';
 	import { signOut } from '#lib/stores/session';
 	import { accountName } from '#lib/work/account';
-	import { providersStore } from '#lib/stores/providers.svelte';
+	import { PROVIDERS_NOT_LOADED, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
 	import { socketStore } from '#lib/stores/socket.svelte';
+	import { connectionLabel } from '#lib/stores/connection';
 	import { closeTarget } from '#lib/work/settingsReturn';
 	import { version } from '../../../package.json';
 
@@ -72,8 +73,21 @@
 		</div>
 	{/if}
 	<span class="statusbar__state">
+		{#if providersStore.error}
+			<span class="statusbar__problem" role="alert">
+				<span class="statusbar__problem-text" title={providersStore.error}>{PROVIDERS_NOT_LOADED}</span>
+				<button
+					type="button"
+					class="statusbar__retry"
+					disabled={providersStore.loading}
+					onclick={() => refreshProviders()}
+				>
+					Retry
+				</button>
+			</span>
+		{/if}
 		<span class="statusbar__pulse" class:statusbar__pulse--off={!socketStore.connected}></span>
-		<span>{socketStore.connected ? 'Connected' : 'Disconnected'}</span>
+		<span class="statusbar__connection" role="status">{connectionLabel(socketStore.connected, socketStore.problem)}</span>
 		<span class="statusbar__version">v{version}</span>
 	</span>
 </footer>
@@ -83,7 +97,7 @@
 		display: flex;
 		align-items: center;
 		gap: $space-2;
-		height: 2.25rem;
+		height: $statusbar-height;
 		padding: 0 $space-4;
 		flex-shrink: 0;
 		background: $neutral-900;
@@ -176,6 +190,51 @@
 			align-items: center;
 			gap: $space-2;
 			margin-left: auto;
+			min-width: 0;
+		}
+
+		&__problem {
+			display: flex;
+			align-items: center;
+			gap: $space-2;
+			min-width: 0;
+			margin-right: $space-3;
+			color: $error-500;
+		}
+
+		&__problem-text {
+			@include truncate;
+		}
+
+		&__connection {
+			white-space: nowrap;
+		}
+
+		&__retry {
+			flex-shrink: 0;
+			padding: 2px $space-2;
+			font: inherit;
+			font-weight: $font-medium;
+			color: $neutral-100;
+			background: rgba(255, 255, 255, 0.08);
+			border: 1px solid rgba(255, 255, 255, 0.12);
+			border-radius: $radius-md;
+			cursor: pointer;
+			transition: background $transition-fast;
+
+			&:hover:not(:disabled) {
+				background: rgba(255, 255, 255, 0.14);
+			}
+
+			&:focus-visible {
+				outline: 2px solid $primary-500;
+				outline-offset: 1px;
+			}
+
+			&:disabled {
+				opacity: 0.5;
+				cursor: not-allowed;
+			}
 		}
 
 		&__version {

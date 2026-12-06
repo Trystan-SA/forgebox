@@ -244,7 +244,10 @@ async fn a_failing_account_check_is_a_500() {
         )
         .await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), "failed to check the caller");
+    assert_eq!(
+        reply.error(),
+        "failed to check the caller: database is down"
+    );
 }
 
 #[tokio::test]
@@ -289,7 +292,7 @@ async fn a_login_whose_sign_in_cannot_be_recorded_gives_no_token() {
         .await;
 
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), "failed to log in");
+    assert_eq!(reply.error(), "failed to log in: database is down");
     assert!(!reply.text().contains("token"));
 }
 

@@ -1,6 +1,3 @@
-//! OpenAI chat-completions provider (`openai`). Streaming is a single-shot
-//! wrapper over `complete`.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,7 +22,6 @@ struct State {
     client: reqwest::Client,
 }
 
-/// The `openai` provider.
 pub struct Provider {
     base_url: String,
     state: Mutex<Option<Arc<State>>>,
@@ -38,12 +34,10 @@ impl Default for Provider {
 }
 
 impl Provider {
-    /// Creates an unconfigured provider; call `init` before use.
     pub fn new() -> Self {
         Self::with_base_url(BASE_URL)
     }
 
-    /// Like [`Provider::new`] with a custom API base URL (for tests).
     pub fn with_base_url(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),

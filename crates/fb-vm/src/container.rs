@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use fb_workbench::{Error, Exec, Sandbox, SandboxSpec, Terminal, TerminalSize};
@@ -189,27 +189,71 @@ impl Drop for Cleanup {
         if !self.armed {
             return;
         }
-        let spawned = std::process::Command::new(&self.docker)
-            .args(["rm", "-f", &self.name])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Ok(mut child) = spawned {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+        let docker = self.docker.clone();
+        let name = self.name.clone();
+        let removal = std::thread::Builder::new()
+            .name("fb-wb-cleanup".into())
+            .spawn(move || remove_abandoned(&docker, &name));
+        if let Err(err) = removal {
+            tracing::warn!(container = %self.name, error = %err, "abandoned container not removed: no thread to remove it");
         }
     }
 }
 
-fn backend(err: impl std::fmt::Display) -> Error {
-    Error::Backend(err.to_string())
+fn remove_abandoned(docker: &str, name: &str) {
+    let removed = std::process::Command::new(docker)
+        .args(["rm", "-f", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    match removed {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            tracing::warn!(
+                container = %name,
+                status = %out.status,
+                stderr = %stderr.trim(),
+                "abandoned container not removed"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(container = %name, program = %docker, error = %err, "abandoned container not removed: the program did not start");
+        }
+    }
+}
+
+fn subcommand(args: &[String]) -> &str {
+    args.first().map_or("", String::as_str)
+}
+
+fn failed(docker: &str, args: &[String], out: &std::process::Output) -> Error {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr.trim();
+    let stderr = if stderr.is_empty() {
+        "(no output)"
+    } else {
+        stderr
+    };
+    Error::Backend(format!(
+        "{docker} {} failed ({}): {stderr}",
+        subcommand(args),
+        out.status
+    ))
 }
 
 async fn tunnel(docker: String, name: String, port: u16, listener: TcpListener) {
-    while let Ok((client, _)) = listener.accept().await {
-        tokio::spawn(carry(docker.clone(), name.clone(), port, client));
+    loop {
+        match listener.accept().await {
+            Ok((client, _)) => {
+                tokio::spawn(carry(docker.clone(), name.clone(), port, client));
+            }
+            Err(err) => {
+                tracing::warn!(container = %name, port, error = %err, "preview tunnel stopped accepting; the next request opens a new one");
+                return;
+            }
+        }
     }
 }
 
@@ -221,14 +265,21 @@ async fn carry(docker: String, name: String, port: u16, mut client: TcpStream) {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn();
-    let Ok(mut child) = spawned else {
-        return;
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(err) => {
+            tracing::warn!(container = %name, port, program = %docker, error = %err, "preview connection dropped: the tunnel program did not start");
+            return;
+        }
     };
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        tracing::warn!(container = %name, port, "preview connection dropped: the tunnel process has no pipes");
         return;
     };
     let mut remote = tokio::io::join(stdout, stdin);
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
+    if let Err(err) = tokio::io::copy_bidirectional(&mut client, &mut remote).await {
+        tracing::debug!(container = %name, port, error = %err, "preview connection ended by a peer");
+    }
 }
 
 impl Container {
@@ -239,7 +290,13 @@ impl Container {
             .kill_on_drop(true)
             .output()
             .await
-            .map_err(backend)
+            .map_err(|err| {
+                Error::Backend(format!(
+                    "{} {} did not start: {err}",
+                    self.docker,
+                    subcommand(args)
+                ))
+            })
     }
 
     async fn docker_ok(&self, args: &[String]) -> Result<String, Error> {
@@ -247,9 +304,7 @@ impl Container {
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
         }
-        Err(Error::Backend(
-            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        ))
+        Err(failed(&self.docker, args, &out))
     }
 
     async fn as_root(&self, id: &str, script: &str) -> Result<(), Error> {
@@ -321,16 +376,21 @@ impl Sandbox for Container {
 
     async fn address(&self, id: &str, port: u16) -> Result<SocketAddr, Error> {
         let key = (id.to_owned(), port);
-        let mut tunnels = self.tunnels.lock().map_err(backend)?;
+        let mut tunnels = self.tunnels.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(tunnel) = tunnels.get(&key)
             && !tunnel.task.is_finished()
         {
             return Ok(tunnel.address);
         }
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(backend)?;
-        listener.set_nonblocking(true).map_err(backend)?;
-        let address = listener.local_addr().map_err(backend)?;
-        let listener = TcpListener::from_std(listener).map_err(backend)?;
+        let opening = |err: std::io::Error| {
+            Error::Backend(format!(
+                "open a preview tunnel to port {port} of {id}: {err}"
+            ))
+        };
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(opening)?;
+        listener.set_nonblocking(true).map_err(opening)?;
+        let address = listener.local_addr().map_err(opening)?;
+        let listener = TcpListener::from_std(listener).map_err(opening)?;
         let task = tokio::spawn(tunnel(self.docker.clone(), id.to_owned(), port, listener));
         tunnels.insert(key, Tunnel { address, task });
         Ok(address)
@@ -349,21 +409,23 @@ impl Sandbox for Container {
     }
 
     async fn destroy(&self, id: &str) -> Result<(), Error> {
-        if let Ok(mut tunnels) = self.tunnels.lock() {
-            tunnels.retain(|(sandbox, _), tunnel| {
+        self.tunnels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(sandbox, _), tunnel| {
                 let keep = sandbox != id;
                 if !keep {
                     tunnel.task.abort();
                 }
                 keep
             });
-        }
-        let out = self.docker(&strings(&["rm", "-f", id])).await?;
+        let args = strings(&["rm", "-f", id]);
+        let out = self.docker(&args).await?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if out.status.success() || stderr.contains("No such container") {
             return Ok(());
         }
-        Err(Error::Backend(stderr.trim().to_owned()))
+        Err(failed(&self.docker, &args, &out))
     }
 }
 
@@ -716,6 +778,74 @@ mod tests {
             .await;
         assert!(created.is_err());
         assert_eq!(removals(&log, 2).await, 2);
+    }
+
+    #[rstest]
+    #[case::exits_non_zero(true, &["exec failed (exit status: 1): configuration failed"])]
+    #[case::does_not_start(
+        false,
+        &["/nonexistent/fb-docker run did not start", "No such file or directory"]
+    )]
+    #[tokio::test]
+    async fn a_failed_docker_command_names_the_command_its_status_and_its_output(
+        #[case] runs: bool,
+        #[case] expected: &[&str],
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let docker = if runs {
+            fake_docker(dir.path(), false).0
+        } else {
+            "/nonexistent/fb-docker".to_owned()
+        };
+        let container = Container {
+            docker,
+            ..Container::default()
+        };
+        let err = container
+            .create(&SandboxSpec {
+                image: "img".into(),
+                domains: Vec::new(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        for fragment in expected {
+            assert!(err.contains(fragment), "{fragment:?} in {err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn destroying_after_a_panic_still_closes_the_tunnels_of_the_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let (docker, _) = fake_docker(dir.path(), false);
+        let container = Container {
+            docker,
+            ..Container::default()
+        };
+        let task = tokio::spawn(std::future::pending::<()>());
+        container.tunnels.lock().unwrap().insert(
+            ("box".into(), 3000),
+            Tunnel {
+                address: "127.0.0.1:1".parse().unwrap(),
+                task,
+            },
+        );
+        let tunnels = Arc::clone(&container.tunnels);
+        let poisoned = std::thread::spawn(move || {
+            let _held = tunnels.lock().unwrap();
+            panic!("poison the tunnels");
+        })
+        .join();
+        assert!(poisoned.is_err());
+
+        container.destroy("box").await.unwrap();
+
+        let left = container
+            .tunnels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        assert_eq!(left, 0);
     }
 
     #[tokio::test]

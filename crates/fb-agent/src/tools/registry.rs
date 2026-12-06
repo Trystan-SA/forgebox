@@ -3,31 +3,24 @@ use std::sync::Arc;
 
 use super::Tool;
 
-/// The set of tools available inside the VM.
-///
-/// Filled once at startup, then shared read-only as `Arc<Registry>`.
 #[derive(Default)]
 pub struct Registry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
 }
 
 impl Registry {
-    /// Creates an empty registry.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Adds a tool; a later registration under the same name replaces the earlier one.
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         self.tools.insert(tool.name().to_string(), tool);
     }
 
-    /// Returns a tool by name.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
     }
 
-    /// Returns all registered tools, ordered by name.
     pub fn list(&self) -> Vec<Arc<dyn Tool>> {
         self.tools.values().cloned().collect()
     }

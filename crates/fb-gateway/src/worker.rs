@@ -1,28 +1,3 @@
-//! The in-process worker of the default single-binary deployment (specs
-//! 14.3.2): the role that actually runs tasks next to the gateway.
-//!
-//! The Go gateway ran each task in a goroutine of the process that received
-//! the request. Here the gateway only records the task (specs 14.3.3); this
-//! worker claims and runs it through the engine, which journals every step
-//! (specs 15.0.0). Two things feed it:
-//!
-//! - [`Worker`] as a [`TaskDispatcher`]: `POST /api/v1/tasks` hands over the
-//!   task it just recorded, so it starts at once, with the per-task VM
-//!   overrides of the request and a sink that forwards approval prompts to
-//!   the requester's WebSocket (specs 5.4.1);
-//! - [`Worker::run`]: polling loops that claim whatever is claimable (tasks
-//!   recorded by other replicas, tasks interrupted by a lost worker, specs
-//!   15.4.5) and a maintenance loop that interrupts tasks whose worker
-//!   stopped heartbeating (specs 14.3.3).
-//!
-//! # Ownership
-//!
-//! Every run is one tokio task that owns its event sink and its semaphore
-//! permit; a second task per run owns the receiving end of the sink and
-//! publishes. [`Worker::run`] owns the polling and maintenance tasks and
-//! stops them when its token is cancelled. A run is bounded by the shared
-//! semaphore (`concurrency`), the per-worker limit specs 14.4.0 asks for.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,24 +12,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ports::{DispatchRequest, EventPublisher, TaskDispatcher};
 
-/// Events buffered between a run and its forwarder (Go: 32).
 const SINK_BUFFER: usize = 32;
 
-/// What the worker needs from the engine; [`Engine`] implements it.
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait TaskRunner: Send + Sync {
-    /// Claims `task_id` and runs it; `None` when it is not claimable.
     async fn run_task(
         &self,
         task_id: &str,
         options: &TaskOptions,
     ) -> fb_engine::Result<Option<RunReport>>;
 
-    /// Claims the oldest claimable task and runs it.
     async fn run_next(&self, options: &TaskOptions) -> fb_engine::Result<Option<RunReport>>;
 
-    /// Interrupts running tasks whose worker stopped heartbeating.
     async fn interrupt_lost(&self) -> fb_engine::Result<Vec<String>>;
 }
 
@@ -77,17 +47,11 @@ impl TaskRunner for Engine {
     }
 }
 
-/// Tunables of the worker.
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
-    /// Most runs at once in this process.
     pub concurrency: usize,
-    /// Pause of a polling loop that found nothing to claim.
     pub poll_interval: Duration,
-    /// Period of the lost-worker sweep.
     pub maintenance_interval: Duration,
-    /// Options of the tasks claimed by polling (no per-task overrides are
-    /// stored with a task, specs 7.4.4.1).
     pub base_options: TaskOptions,
 }
 
@@ -109,14 +73,12 @@ struct Inner {
     config: WorkerConfig,
 }
 
-/// Runs tasks in this process. Cheap to clone.
 #[derive(Clone)]
 pub struct Worker {
     inner: Arc<Inner>,
 }
 
 impl Worker {
-    /// A worker over `runner`, publishing approval events to `events`.
     pub fn new(
         runner: Arc<dyn TaskRunner>,
         events: Arc<dyn EventPublisher>,
@@ -133,10 +95,6 @@ impl Worker {
         }
     }
 
-    /// Polls for claimable tasks and sweeps for lost workers until
-    /// `shutdown` is cancelled. Runs already started finish or are
-    /// abandoned with their claim (another worker resumes them after the
-    /// heartbeat goes stale).
     pub async fn run(&self, shutdown: CancellationToken) {
         let mut tasks = JoinSet::new();
         for _ in 0..self.inner.config.concurrency.max(1) {
@@ -161,8 +119,16 @@ impl TaskDispatcher for Worker {
 
 impl Inner {
     async fn run_dispatched(&self, request: DispatchRequest) {
-        let Ok(_permit) = Arc::clone(&self.slots).acquire_owned().await else {
-            return;
+        let _permit = match Arc::clone(&self.slots).acquire_owned().await {
+            Ok(permit) => permit,
+            Err(err) => {
+                tracing::warn!(
+                    task_id = %request.task_id,
+                    error = %err,
+                    "dispatched task not started, it stays pending for the polling loops"
+                );
+                return;
+            }
         };
         let (sink, events) = mpsc::channel(SINK_BUFFER);
         let forwarder = tokio::spawn(forward_events(
@@ -179,7 +145,6 @@ impl Inner {
             event_sink: Some(sink),
         };
         let result = self.runner.run_task(&request.task_id, &options).await;
-        // Closing the sink ends the forwarder once it has drained.
         drop(options);
         if let Err(err) = forwarder.await {
             tracing::error!(task_id = %request.task_id, error = %err, "event forwarder");
@@ -204,9 +169,6 @@ fn log_outcome(task_id: &str, result: fb_engine::Result<Option<RunReport>>) {
     }
 }
 
-/// Republishes the approval-related engine events on the bus for the
-/// requester (specs 5.4.1). Text and tool events are not forwarded: text
-/// reaches the dashboard through the provider's `task.token` path.
 async fn forward_events(
     bus: Arc<dyn EventPublisher>,
     mut events: mpsc::Receiver<fb_engine::Event>,
@@ -240,8 +202,12 @@ async fn forward_events(
 
 async fn poll_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     loop {
-        let Ok(permit) = Arc::clone(&inner.slots).acquire_owned().await else {
-            return;
+        let permit = match Arc::clone(&inner.slots).acquire_owned().await {
+            Ok(permit) => permit,
+            Err(err) => {
+                tracing::warn!(error = %err, "polling loop stopped");
+                return;
+            }
         };
         let claimed = inner.runner.run_next(&inner.config.base_options).await;
         drop(permit);
@@ -386,7 +352,6 @@ mod tests {
             second.payload.unwrap(),
             json!({"task_id": "t1", "approval_id": "a1", "approved": true})
         );
-        // The plain text event is not forwarded.
         assert!(
             tokio::time::timeout(Duration::from_millis(100), seen_rx.recv())
                 .await
@@ -402,7 +367,6 @@ mod tests {
             .await
             .unwrap();
         drop(tx);
-        // A publish call would panic: the mock has no expectation.
         forward_events(bus, rx, "t1".into(), String::new()).await;
     }
 

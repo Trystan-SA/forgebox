@@ -205,15 +205,27 @@ impl Workbench {
     }
 
     async fn pipeline(&self, session: &Session) -> Result<(), Halt> {
-        let token = self
+        let token = match self
             .connections
             .token(session.agent, &session.created_by)
             .await
-            .ok()
-            .flatten()
-            .ok_or_else(|| {
-                Halt::failed(Step::Boot, format!("no {} connection", session.agent), &[])
-            })?;
+        {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                return Err(Halt::failed(
+                    Step::Boot,
+                    format!("no {} connection", session.agent),
+                    &[],
+                ));
+            }
+            Err(err) => {
+                return Err(Halt::failed(
+                    Step::Boot,
+                    format!("reading the {} connection failed: {err}", session.agent),
+                    &[],
+                ));
+            }
+        };
         let secrets = [token.expose()];
         let repository = self.repository_of(session, &secrets).await?;
 
@@ -744,6 +756,42 @@ mod tests {
         assert_eq!(got.state, State::Failed);
         assert_eq!(got.step, Some(Step::Boot));
         assert_eq!(got.reason, "no copilot connection");
+    }
+
+    #[rstest::rstest]
+    #[case::no_connection(None, "no copilot connection")]
+    #[case::unreadable_connection(
+        Some("keychain locked"),
+        "reading the copilot connection failed: keychain locked"
+    )]
+    #[tokio::test]
+    async fn a_connection_that_cannot_be_used_fails_at_boot_with_its_cause(
+        #[case] failure: Option<&'static str>,
+        #[case] reason: &str,
+    ) {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut connections = MockConnections::new();
+        connections
+            .expect_token()
+            .returning(move |_, _| match failure {
+                None => Ok(None),
+                Some(text) => Err(WbError::Backend(text.to_owned())),
+            });
+        let bench = bench(
+            store.clone(),
+            MockSandbox::new(),
+            MockCheckout::new(),
+            connections,
+        );
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Boot));
+        assert_eq!(got.reason, reason);
+        assert_eq!(got.sandbox_id, "");
     }
 
     #[tokio::test]

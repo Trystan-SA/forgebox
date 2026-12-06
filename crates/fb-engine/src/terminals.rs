@@ -34,11 +34,15 @@ impl Control {
     }
 
     pub async fn input(&self, bytes: Vec<u8>) {
-        let _ = self.commands.send(Command::Input(bytes)).await;
+        if self.commands.send(Command::Input(bytes)).await.is_err() {
+            tracing::debug!("terminal: input after the terminal ended, dropped");
+        }
     }
 
     pub async fn resize(&self, size: TerminalSize) {
-        let _ = self.commands.send(Command::Resize(size)).await;
+        if self.commands.send(Command::Resize(size)).await.is_err() {
+            tracing::debug!("terminal: resize after the terminal ended, dropped");
+        }
     }
 }
 
@@ -145,17 +149,26 @@ async fn run(
             read = terminal.read() => match read {
                 Ok(Some(bytes)) => {
                     remember(&mut replay, &bytes);
-                    let _ = output.send(Output::Data(bytes));
+                    if output.send(Output::Data(bytes)).is_err() {
+                        tracing::trace!(session = %session_id, "terminal: no client attached, output kept for the replay");
+                    }
                 }
-                Ok(None) | Err(_) => break,
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::warn!(session = %session_id, error = %err, "terminal: read failed, closing the terminal");
+                    break;
+                }
             },
             command = inbox.recv() => match command {
                 Some(Command::Attach(reply)) => {
-                    let _ = reply.send(Attachment {
+                    let attachment = Attachment {
                         replay: replay.clone(),
                         output: output.subscribe(),
                         control: Control { commands: commands.clone() },
-                    });
+                    };
+                    if reply.send(attachment).is_err() {
+                        tracing::debug!(session = %session_id, "terminal: the client gave up attaching");
+                    }
                 }
                 Some(Command::Input(bytes)) => {
                     if let Err(err) = terminal.write(&bytes).await {
@@ -172,7 +185,13 @@ async fn run(
         }
     }
     drop(inbox);
-    let code = terminal.wait().await.unwrap_or(-1);
+    let code = match terminal.wait().await {
+        Ok(code) => code,
+        Err(err) => {
+            tracing::warn!(session = %session_id, error = %err, "terminal: exit status unknown, reporting -1");
+            -1
+        }
+    };
     {
         let mut held = live.lock().await;
         if held
@@ -182,7 +201,9 @@ async fn run(
             held.remove(&session_id);
         }
     }
-    let _ = output.send(Output::Exit(code));
+    if output.send(Output::Exit(code)).is_err() {
+        tracing::debug!(session = %session_id, code, "terminal: ended with no client attached");
+    }
 }
 
 #[cfg(test)]

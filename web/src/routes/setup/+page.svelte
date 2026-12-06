@@ -2,6 +2,7 @@
 	import { setupAccount } from '#lib/api/client';
 	import { auth, isAuthenticated } from '#lib/stores/auth';
 	import { goto } from '$app/navigation';
+	import { failureMessage } from '#lib/work/errors';
 
 	let name = $state('');
 	let email = $state('');
@@ -39,7 +40,7 @@
 			});
 			await auth.login(email.trim(), password.trim());
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Setup failed';
+			error = failureMessage('Setup not finished', err);
 		} finally {
 			loading = false;
 		}

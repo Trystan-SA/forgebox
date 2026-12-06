@@ -1,5 +1,3 @@
-//! Helpers shared by the provider modules.
-
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -11,7 +9,6 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Prefixes the context of an SDK error, keeping its category.
 pub(crate) fn with_context(prefix: &str, err: Error) -> Error {
     match err {
         Error::Auth(s) => Error::Auth(format!("{prefix}: {s}")),
@@ -42,7 +39,6 @@ pub(crate) fn str_field<'a>(config: &'a Map<String, Value>, key: &str) -> Option
     config.get(key).and_then(Value::as_str)
 }
 
-/// Mirrors Go's `raw["timeout_ms"].(int)`: only integer values count.
 pub(crate) fn timeout_ms(config: &Map<String, Value>) -> i64 {
     config
         .get("timeout_ms")
@@ -58,7 +54,6 @@ pub(crate) fn not_initialised(name: &str) -> Error {
     Error::Config(format!("{name}: provider is not initialised"))
 }
 
-/// Deserializes JSON `null` as the type's default, like Go's `encoding/json`.
 pub(crate) fn null_default<'de, D, T>(de: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,

@@ -1,28 +1,3 @@
-//! The task-execution engine: claims a task, runs the LLM tool-call loop and
-//! writes every step to the journal as it happens (specs 7.2.5, 14.3.3,
-//! 15.0.0).
-//!
-//! # What differs from the Go engine
-//!
-//! The Go `Run` held the conversation in a local slice and returned when the
-//! task ended. Here nothing the run needs lives in the process: the task comes
-//! from the PostgreSQL queue (claimed with a heartbeat), the conversation is
-//! rebuilt from the journal ([`RunState::replay`]), and each LLM response,
-//! tool call, permission decision and human decision is committed before the
-//! run moves on (specs 15.2.2). A run that lost its worker is marked
-//! interrupted by another worker ([`Engine::interrupt_lost`]) and continues
-//! from its last committed step on whichever worker claims it next.
-//!
-//! # Ownership
-//!
-//! One run is one future, [`Engine::run_claimed`], owned by the caller. It
-//! owns its [`RunState`] and spawns exactly one task, the heartbeat, which
-//! owns a queue handle and a sender; the run owns the receiver and a
-//! [`Heartbeat`] guard that aborts the task when the run ends, however it
-//! ends. Claim loss travels over that channel (tokio mpsc, no shared state):
-//! the run drops whatever it was waiting for and returns
-//! [`Error::ClaimLost`], writing nothing more.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,10 +26,6 @@ use crate::journal::{
 };
 use crate::ports::{Sandbox, TaskTokens};
 
-/// In-VM tools that need an authenticated callback to the gateway. The engine
-/// consults this on every task to decide whether to grant control-plane access
-/// and inject the API token. Keep in sync with `fb-plugins` and
-/// `specs/5.0.0-management-tools.md` 5.1.0.
 const MANAGEMENT_TOOL_NAMES: &[&str] = &[
     "list_agents",
     "get_agent",
@@ -65,7 +36,6 @@ const MANAGEMENT_TOOL_NAMES: &[&str] = &[
     "list_models_for_provider",
 ];
 
-/// Output token cap of each LLM call, as in Go.
 const MAX_TOKENS: i64 = 4096;
 
 const SYSTEM_PROMPT: &str =
@@ -73,40 +43,36 @@ const SYSTEM_PROMPT: &str =
 You run inside an isolated environment. Use the available tools to complete the user's request.
 Be direct and efficient. Execute the task, don't just describe what you would do.";
 
-/// Result text fed back to the LLM when a person declines (Go text).
 const DECLINED: &str = "User declined to approve this action.";
 
-/// Result text for a destructive call that may already have run and cannot be
-/// asked about (specs 15.4.4).
 const NOT_RERUN: &str = "This action was interrupted before its result was recorded and may \
     already have happened. It was not run again because it is destructive and no person could \
     be asked.";
 
-/// User-facing text of a failed provider call, ported from the Go gateway's
-/// `friendlyTaskError`: the four provider sentinels get a short sentence, any
-/// other error keeps its full text (prefixed `provider call:`).
 fn friendly_provider_error(err: &fb_sdk::Error) -> String {
-    match err.kind() {
-        Some(ErrorKind::RateLimit) => "Rate limit exceeded. The provider is throttling requests \u{2014} wait a moment and try again, or switch to a different model.".to_owned(),
-        Some(ErrorKind::Auth) => "Provider authentication failed. The configured credentials are missing, expired, or unauthorized \u{2014} reconfigure the provider in Settings.".to_owned(),
-        Some(ErrorKind::InputTooLarge) => "The prompt is too large for this model's context window. Shorten it or pick a model with a larger context.".to_owned(),
-        Some(ErrorKind::Transient) => "The provider is temporarily unavailable. Try again in a moment.".to_owned(),
-        Some(ErrorKind::CliBackend) | None => format!("provider call: {err}"),
-    }
+    let sentence = match err.kind() {
+        Some(ErrorKind::RateLimit) => {
+            "Rate limit exceeded. The provider is throttling requests \u{2014} wait a moment and try again, or switch to a different model."
+        }
+        Some(ErrorKind::Auth) => {
+            "Provider authentication failed. The configured credentials are missing, expired, or unauthorized \u{2014} reconfigure the provider in Settings."
+        }
+        Some(ErrorKind::InputTooLarge) => {
+            "The prompt is too large for this model's context window. Shorten it or pick a model with a larger context."
+        }
+        Some(ErrorKind::Transient) => {
+            "The provider is temporarily unavailable. Try again in a moment."
+        }
+        Some(ErrorKind::CliBackend) | None => return format!("provider call: {err}"),
+    };
+    format!("{sentence} Provider error: {err}")
 }
 
-/// Tunables of the engine. The values are operational defaults, not specified
-/// anywhere (14.3.3 requires a heartbeat but gives no period).
 #[derive(Debug, Clone)]
 pub struct Settings {
-    /// How often a running task's heartbeat is recorded.
     pub heartbeat_interval: Duration,
-    /// A running task whose last heartbeat is older than this is lost
-    /// ([`Engine::interrupt_lost`]). Must exceed several heartbeat intervals.
     pub stale_after: Duration,
-    /// How long a person has to answer a destructive-action prompt.
     pub approval_timeout: Duration,
-    /// LLM responses allowed per start or resume of a run.
     pub max_iterations: usize,
 }
 
@@ -121,85 +87,49 @@ impl Default for Settings {
     }
 }
 
-/// The dependencies of the engine.
 pub struct Config {
-    /// Identity of this worker in claims and in the journal.
     pub worker_id: String,
-    /// The task queue and claims.
     pub queue: Arc<dyn TaskQueue>,
-    /// The step journal.
     pub journal: Arc<dyn JournalStore>,
-    /// Providers and tools.
     pub registry: Arc<Registry>,
-    /// Where tools run.
     pub sandbox: Arc<dyn Sandbox>,
-    /// Permission checks.
     pub permissions: Arc<Checker>,
-    /// Optional; `None` disables token issuance (one-shot CLI mode).
     pub task_tokens: Option<Arc<dyn TaskTokens>>,
-    /// Gateway base URL injected as `FORGEBOX_API_URL`.
     pub api_base_url: String,
-    /// Optional; `None` disables the destructive-action gate (one-shot CLI
-    /// mode).
     pub approvals: Option<Approvals>,
-    /// Tunables.
     pub settings: Settings,
 }
 
-/// Per-run overrides. The queue stores none of them (the tasks table has no
-/// such columns), so [`Engine::run_next`] callers pass the same ones to every
-/// task of a worker.
 #[derive(Debug, Clone, Default)]
 pub struct TaskOptions {
-    /// Guest memory in MB; 0 means the sandbox default.
     pub memory_mb: i64,
-    /// Guest vCPUs; 0 means the sandbox default.
     pub vcpus: i64,
-    /// Per-task timeout; `None` adopts the sandbox default up-front so the VM
-    /// and the API token lifetime agree (specs 5.3.0).
     pub timeout: Option<Duration>,
-    /// Whether the guest gets network access.
     pub network_access: bool,
-    /// Receives streaming events. Delivery never blocks: a full sink drops
-    /// the event.
     pub event_sink: Option<mpsc::Sender<Event>>,
 }
 
-/// How a run ended on this worker.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunReport {
-    /// The task.
     pub task_id: String,
-    /// `Completed`, `Failed`, or `Interrupted` (cut by the engine; it does
-    /// not resume by itself, specs 15.4.5).
     pub status: TaskStatus,
-    /// Final text of the last LLM response, when completed.
     pub output: String,
-    /// Why the run failed or was interrupted.
     pub error: String,
-    /// Tool calls the sandbox ran, over the whole journal.
     pub tool_uses: usize,
-    /// Tokens and cost over the whole journal, all workers included.
     pub cost: Cost,
-    /// Time spent on this worker.
     pub duration: Duration,
 }
 
-/// Executes tasks.
 pub struct Engine {
     cfg: Config,
 }
 
 impl Engine {
-    /// Creates an engine.
     #[must_use]
     pub fn new(cfg: Config) -> Self {
         Self { cfg }
     }
 
-    /// Claims the oldest claimable task, runs it to the end on this worker
-    /// and reports. `None` when nothing is claimable. A claimable task is
-    /// pending, or interrupted by a lost worker (specs 15.4.5).
     pub async fn run_next(&self, opts: &TaskOptions) -> Result<Option<RunReport>> {
         let claimed = self
             .cfg
@@ -213,9 +143,6 @@ impl Engine {
         }
     }
 
-    /// Like [`Engine::run_next`] for one task. `None` when it is not
-    /// claimable (unknown, running elsewhere, finished, or interrupted on
-    /// purpose).
     pub async fn run_task(&self, task_id: &str, opts: &TaskOptions) -> Result<Option<RunReport>> {
         let claimed = self
             .cfg
@@ -229,10 +156,6 @@ impl Engine {
         }
     }
 
-    /// Marks running tasks whose worker stopped heartbeating as interrupted
-    /// (specs 14.3.3, 15.3.2) and returns their ids. Every worker should call
-    /// it periodically; running it on all replicas at once is safe (specs
-    /// 14.2.6). The interrupted tasks are then claimable again.
     pub async fn interrupt_lost(&self) -> Result<Vec<String>> {
         let control = encode(
             "encode control output",
@@ -257,17 +180,6 @@ impl Engine {
         Ok(lost)
     }
 
-    /// Runs a task this worker has just claimed (`status` `Running`), from
-    /// its first step or from its last committed one. Returns once the run is
-    /// completed, failed or interrupted. A provider or sandbox failure is a
-    /// failed report, not an error.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::ClaimLost`] when another worker took the task over; the run
-    /// stops without writing. Other errors mean the journal or the queue could
-    /// not be used: the run stops (specs 15.2.4) and, its heartbeat gone,
-    /// is picked up by [`Engine::interrupt_lost`].
     pub async fn run_claimed(&self, task: TaskRecord, opts: &TaskOptions) -> Result<RunReport> {
         let started = Instant::now();
         let steps = self
@@ -336,22 +248,18 @@ impl Engine {
     }
 }
 
-/// How the loop ended.
 enum Outcome {
     Completed(String),
     Failed(String),
     Interrupted(String),
 }
 
-/// Heartbeats of one claim. Dropping it stops the heartbeat task.
 struct Heartbeat {
     task: JoinHandle<()>,
     lost: mpsc::Receiver<()>,
 }
 
 impl Heartbeat {
-    /// Spawns the task that records a heartbeat every `interval` and sends on
-    /// the channel, once, when the claim is no longer this worker's.
     fn spawn(
         queue: Arc<dyn TaskQueue>,
         task_id: String,
@@ -362,7 +270,6 @@ impl Heartbeat {
         let task = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // The claim itself just set the first heartbeat.
             ticker.tick().await;
             loop {
                 ticker.tick().await;
@@ -370,8 +277,9 @@ impl Heartbeat {
                     Ok(true) => {}
                     Ok(false) => {
                         tracing::warn!(task_id, worker = %worker_id, "claim lost");
-                        // The receiver may already be gone: the run ended.
-                        let _ = tx.send(()).await;
+                        if tx.send(()).await.is_err() {
+                            tracing::debug!(task_id, worker = %worker_id, "claim lost after the run had already ended");
+                        }
                         return;
                     }
                     Err(err) => {
@@ -383,10 +291,8 @@ impl Heartbeat {
         Self { task, lost }
     }
 
-    /// Resolves when the claim was lost; never resolves otherwise.
     async fn lost(&mut self) {
         if self.lost.recv().await.is_none() {
-            // The heartbeat task ended without reporting a loss.
             std::future::pending::<()>().await;
         }
     }
@@ -398,7 +304,6 @@ impl Drop for Heartbeat {
     }
 }
 
-/// One run on this worker.
 struct Run<'a> {
     engine: &'a Engine,
     task: TaskRecord,
@@ -409,7 +314,6 @@ struct Run<'a> {
     token: Option<String>,
 }
 
-/// What the loop needs from the registry, resolved once per run.
 struct Toolbox {
     provider: Arc<dyn ProviderPlugin>,
     defs: Vec<ToolDef>,
@@ -442,8 +346,6 @@ impl Run<'_> {
         .await?;
 
         if let Some(output) = self.state.final_output.clone() {
-            // The last response was journaled but the task row was not
-            // finished: nothing is left to run.
             return Ok(Outcome::Completed(output));
         }
 
@@ -486,8 +388,6 @@ impl Run<'_> {
         })
     }
 
-    /// Issues the API token and boots the VM. The outer error is a journal or
-    /// queue failure; the inner one a failure of the run.
     async fn prepare_sandbox(
         &mut self,
         toolbox: &Toolbox,
@@ -539,8 +439,6 @@ impl Run<'_> {
         }
     }
 
-    /// Releases the VM and revokes the token, whatever the outcome (the Go
-    /// `defer`s).
     async fn cleanup(&mut self) {
         if let Some(vm_id) = self.vm_id.take() {
             self.cfg().sandbox.release(&vm_id).await;
@@ -581,7 +479,6 @@ impl Run<'_> {
         }
     }
 
-    /// One LLM call and its step. `Some(message)` when the provider failed.
     async fn llm_turn(&mut self, toolbox: &Toolbox) -> Result<Option<String>> {
         let request = CompletionRequest {
             model: self.task.model.clone(),
@@ -632,8 +529,6 @@ impl Run<'_> {
         step.output = Some(output);
         step.tokens_in = usage.input_tokens;
         step.tokens_out = usage.output_tokens;
-        // The response is in the journal before any tool it asks for runs
-        // (specs 15.2.2).
         self.record(step).await?;
 
         if !content.is_empty() {
@@ -644,7 +539,6 @@ impl Run<'_> {
         Ok(None)
     }
 
-    /// Runs the calls of the open turn that have no result yet.
     async fn run_open_calls(&mut self, toolbox: &Toolbox) -> Result<()> {
         let pending: Vec<(ToolCall, bool)> = self
             .state
@@ -669,8 +563,6 @@ impl Run<'_> {
         event.tool_call = Some(call.clone());
         self.emit(event);
 
-        // A call in doubt was allowed before the interruption: the journal
-        // has its permission decision.
         if !in_doubt {
             let started_at = Utc::now();
             let decision = self
@@ -718,8 +610,6 @@ impl Run<'_> {
             }
         }
 
-        // Destructive-action confirmation gate (specs 5.4.0). Timeout, drop
-        // and denial all become a synthesized "declined" result.
         let destructive = toolbox
             .by_name
             .get(&call.name)
@@ -757,7 +647,6 @@ impl Run<'_> {
         self.execute_call(&call).await
     }
 
-    /// Puts the destructive call to a person and journals the decision.
     async fn ask_person(&mut self, approvals: &Approvals, call: &ToolCall) -> Result<bool> {
         let started_at = Utc::now();
         let approval_id = approvals
@@ -808,8 +697,6 @@ impl Run<'_> {
         Ok(decision.is_approved())
     }
 
-    /// Writes the call as started, runs it in the VM, writes it as finished
-    /// (specs 15.2.3).
     async fn execute_call(&mut self, call: &ToolCall) -> Result<()> {
         let started_at = Utc::now();
         let input = encode(
@@ -877,8 +764,6 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Journals a call that never reached the VM (denied, declined, not
-    /// re-run) with its result, in one finished row.
     async fn finish_call(
         &mut self,
         call: &ToolCall,
@@ -937,8 +822,6 @@ impl Run<'_> {
         step.started_position = started_position;
         step.ended_at = Some(Utc::now());
         step.output = Some(output);
-        // The result is in the journal before it goes back to the LLM
-        // (specs 15.2.2).
         self.record(step).await?;
         Ok(())
     }
@@ -998,8 +881,6 @@ impl Run<'_> {
         }
     }
 
-    /// Commits a step, then applies it to the state. If the step cannot be
-    /// written, the run stops (specs 15.2.4).
     async fn record(&mut self, step: NewStep) -> Result<i64> {
         let position = self
             .cfg()
@@ -1011,8 +892,6 @@ impl Run<'_> {
         Ok(position)
     }
 
-    /// Awaits `future` unless the claim is lost first, in which case the
-    /// future is dropped (cancelling it) and the run stops.
     async fn guarded<F: std::future::Future>(&mut self, future: F) -> Result<F::Output> {
         tokio::select! {
             biased;
@@ -1021,7 +900,6 @@ impl Run<'_> {
         }
     }
 
-    /// Sends an event to the sink without ever blocking the run.
     fn emit(&self, event: Event) {
         let Some(sink) = &self.opts.event_sink else {
             return;
@@ -1063,5 +941,23 @@ mod friendly_error_tests {
             let got = friendly_provider_error(&err);
             assert!(got.starts_with(want), "{err}: {got}");
         }
+    }
+
+    #[rstest::rstest]
+    #[case(Error::RateLimit("429 retry after 30s".into()), "429 retry after 30s")]
+    #[case(Error::Auth("401 invalid x-api-key".into()), "401 invalid x-api-key")]
+    #[case(
+        Error::InputTooLarge("prompt is 250000 tokens, limit 200000".into()),
+        "prompt is 250000 tokens, limit 200000"
+    )]
+    #[case(Error::Transient("503 overloaded".into()), "503 overloaded")]
+    #[case(Error::CliBackend("claude exited with 2".into()), "claude exited with 2")]
+    #[case(Error::other("connection reset by peer"), "connection reset by peer")]
+    fn every_friendly_sentence_keeps_the_cause_of_the_provider(
+        #[case] err: Error,
+        #[case] cause: &str,
+    ) {
+        let got = friendly_provider_error(&err);
+        assert!(got.contains(cause), "{err}: {got}");
     }
 }

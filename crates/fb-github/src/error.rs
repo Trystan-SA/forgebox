@@ -23,8 +23,8 @@ pub enum Error {
     },
     #[error("GitHub gave more than {pages} pages to {call}")]
     Endless { call: &'static str, pages: usize },
-    #[error("the app's private key is not an RSA key in PEM")]
-    Key,
-    #[error("sign the app token")]
-    Sign,
+    #[error("the app's private key is not an RSA key in PEM: {reason}")]
+    Key { reason: String },
+    #[error("sign the app token: {reason}")]
+    Sign { reason: String },
 }

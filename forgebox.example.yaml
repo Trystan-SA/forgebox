@@ -63,7 +63,7 @@ vm:
 
 # -- AI Providers --------------------------------------------------------------
 providers:
-  anthropic:
+  anthropic-api:
     # API key. Prefer env var: ${ANTHROPIC_API_KEY}
     api_key: ""
     # Model to use for tasks.

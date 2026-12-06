@@ -13,11 +13,6 @@ use crate::state::{AppState, Caller};
 
 const NOT_FOUND: &str = "factory not found";
 
-fn failed(err: &fb_storage::Error, message: &'static str) -> ApiError {
-    tracing::error!(error = %err, "{message}");
-    ApiError::internal(message)
-}
-
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ListQuery {
     #[serde(default)]
@@ -31,7 +26,7 @@ pub(super) async fn list(
     let project_id = Some(query.project_id.as_str()).filter(|id| !id.is_empty());
     match state.deps.work.list_factories(project_id).await {
         Ok(factories) => Ok(json_response(StatusCode::OK, &factories)),
-        Err(err) => Err(failed(&err, "failed to list factories")),
+        Err(err) => Err(ApiError::internal("failed to list factories", &err)),
     }
 }
 
@@ -63,8 +58,10 @@ async fn lines(state: &AppState, automation_ids: &[String]) -> Result<Vec<Line>,
                 return Err(ApiError::bad_request(format!("unknown automation: {id}")));
             }
             Err(err) => {
-                tracing::error!(error = %err, "failed to get automation");
-                return Err(ApiError::internal("failed to get automation"));
+                return Err(ApiError::internal(
+                    format!("failed to get automation {id}"),
+                    &err,
+                ));
             }
         }
     }
@@ -92,7 +89,7 @@ pub(super) async fn create(
         updated_at: now,
     };
     if let Err(err) = state.deps.work.create_factory(&factory).await {
-        return Err(failed(&err, "failed to create factory"));
+        return Err(ApiError::internal("failed to create factory", &err));
     }
     Ok(json_response(StatusCode::CREATED, &factory))
 }
@@ -101,7 +98,7 @@ pub(super) async fn get_one(State(state): State<AppState>, Path(id): Path<String
     match state.deps.work.get_factory(&id).await {
         Ok(Some(factory)) => Ok(json_response(StatusCode::OK, &factory)),
         Ok(None) => Err(ApiError::not_found(NOT_FOUND)),
-        Err(err) => Err(failed(&err, "failed to get factory")),
+        Err(err) => Err(ApiError::internal("failed to get factory", &err)),
     }
 }
 
@@ -113,6 +110,6 @@ pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>
         )),
         Ok(Removal::Missing) => Err(ApiError::not_found(NOT_FOUND)),
         Ok(Removal::InUse) => Err(ApiError::conflict("factory holds units of work")),
-        Err(err) => Err(failed(&err, "failed to delete factory")),
+        Err(err) => Err(ApiError::internal("failed to delete factory", &err)),
     }
 }

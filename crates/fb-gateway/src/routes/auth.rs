@@ -1,5 +1,3 @@
-//! First-install bootstrap and login.
-
 use std::time::Instant;
 
 use axum::body::Bytes;
@@ -35,10 +33,7 @@ pub(super) async fn login(State(state): State<AppState>, body: Bytes) -> ApiResu
             fb_sdk::Error::NotFound(_) => {
                 ApiError::new(StatusCode::UNAUTHORIZED, "invalid email or password")
             }
-            other => {
-                tracing::error!(error = %other, "look up user for login");
-                ApiError::internal("failed to log in")
-            }
+            other => ApiError::internal("failed to log in", &other),
         })?;
     if user.disabled {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "account is disabled"));
@@ -46,7 +41,8 @@ pub(super) async fn login(State(state): State<AppState>, body: Bytes) -> ApiResu
     let (hash, password) = (user.password_hash.clone(), req.password);
     let matches = tokio::task::spawn_blocking(move || fb_auth::check_password(&hash, &password))
         .await
-        .unwrap_or(false);
+        .map_err(|err| ApiError::internal("failed to log in", &err))?
+        .map_err(|err| ApiError::internal("failed to log in", &err))?;
     if !matches {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
@@ -54,19 +50,13 @@ pub(super) async fn login(State(state): State<AppState>, body: Bytes) -> ApiResu
         ));
     }
 
-    let token = generate_token().map_err(|err| {
-        tracing::error!(error = %err, "generate login token");
-        ApiError::internal("failed to log in")
-    })?;
+    let token = generate_token().map_err(|err| ApiError::internal("failed to log in", &err))?;
     state
         .deps
         .accounts
         .sign_in(&user.id, &token)
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "record the sign-in");
-            ApiError::internal("failed to log in")
-        })?;
+        .map_err(|err| ApiError::internal("failed to log in", &*err))?;
     tracing::info!(user_id = %user.id, email = %user.email, "user logged in");
     Ok(json_response(
         StatusCode::OK,
@@ -82,24 +72,19 @@ pub(super) async fn login(State(state): State<AppState>, body: Bytes) -> ApiResu
     ))
 }
 
-/// 32 random bytes, hex encoded.
 fn generate_token() -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// `GET /api/v1/setup/status`.
 pub(super) async fn setup_status(State(state): State<AppState>) -> ApiResult {
     match state.deps.store.count_users().await {
         Ok(count) => Ok(json_response(
             StatusCode::OK,
             &json!({ "setup_required": count == 0 }),
         )),
-        Err(err) => {
-            tracing::error!(error = %err, "failed to count users");
-            Err(ApiError::internal("failed to check setup status"))
-        }
+        Err(err) => Err(ApiError::internal("failed to check setup status", &err)),
     }
 }
 
@@ -115,8 +100,6 @@ struct Setup {
     setup_password: String,
 }
 
-/// Constant-time equality, so the setup password cannot be guessed byte by
-/// byte from response timing.
 fn secrets_equal(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let mut diff = a.len() ^ b.len();
@@ -126,14 +109,13 @@ fn secrets_equal(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// `POST /api/v1/setup`: creates the first administrator, once, guarded by
-/// the `FORGEBOX_FIRST_PASSWORD` secret (specs 14.1.6).
 pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResult {
     let deps = &state.deps;
-    let count = deps.store.count_users().await.map_err(|err| {
-        tracing::error!(error = %err, "failed to count users");
-        ApiError::internal("failed to check user count")
-    })?;
+    let count = deps
+        .store
+        .count_users()
+        .await
+        .map_err(|err| ApiError::internal("failed to check user count", &err))?;
     if count > 0 {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -181,14 +163,8 @@ pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResu
     let password = req.password;
     let hash = tokio::task::spawn_blocking(move || fb_auth::hash_password(&password))
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "hash password task");
-            ApiError::internal("failed to create account")
-        })?
-        .map_err(|err| {
-            tracing::error!(error = %err, "failed to hash password");
-            ApiError::internal("failed to create account")
-        })?;
+        .map_err(|err| ApiError::internal("failed to create account", &err))?
+        .map_err(|err| ApiError::internal("failed to create account", &err))?;
 
     let user = UserRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -199,8 +175,7 @@ pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResu
         ..UserRecord::default()
     };
     if let Err(err) = deps.store.create_user(&user).await {
-        tracing::error!(error = %err, "failed to create admin user");
-        return Err(ApiError::internal("failed to create account"));
+        return Err(ApiError::internal("failed to create account", &err));
     }
     tracing::info!(user_id = %user.id, email = %user.email, "first admin account created via /api/v1/setup");
     Ok(json_response(

@@ -36,6 +36,7 @@ fb-config.workspace = true
 fb-workbench = { workspace = true, features = ["mocks"] }
 fb-storage = { workspace = true, features = ["mocks"] }
 mockall = "0.14"
+rstest = "0.26"
 tempfile = "3"
 sqlx = { version = "0.9", default-features = false, features = ["postgres"] }
 tokio = { workspace = true, features = ["test-util"] }

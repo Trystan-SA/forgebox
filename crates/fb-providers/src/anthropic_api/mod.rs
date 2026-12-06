@@ -1,5 +1,3 @@
-//! The pay-per-use Anthropic API-key provider (`anthropic-api`).
-
 mod config;
 
 use std::sync::{Arc, Mutex};
@@ -17,14 +15,12 @@ use crate::anthropic::base::{self, API_KEY_BETAS};
 use crate::anthropic::models;
 use crate::util::{lock, millis, not_initialised};
 
-/// The `anthropic-api` provider.
 #[derive(Default)]
 pub struct Provider {
     inner: Mutex<Option<Arc<base::Provider>>>,
 }
 
 impl Provider {
-    /// Creates an unconfigured provider; call `init` before use.
     pub fn new() -> Self {
         Self::default()
     }
@@ -95,9 +91,9 @@ mod tests {
             ("missing key", json!({}), "api_key"),
             ("empty key", json!({"api_key": ""}), "api_key"),
             (
-                "oauth token rejected",
+                "subscription token rejected",
                 json!({"api_key": "sk-ant-oat01-abc"}),
-                "anthropic-subscription",
+                "must start with sk-ant-api-",
             ),
             (
                 "wrong prefix",

@@ -1,5 +1,3 @@
-//! Streaming `/v1/messages` call and SSE event mapping.
-
 use std::collections::HashMap;
 use std::io;
 
@@ -53,9 +51,6 @@ struct ContentBlockStart {
 pub(super) async fn stream(p: &Provider, req: &CompletionRequest) -> Result<StreamResponse> {
     let mut api_req = p.build_request(req);
     api_req.stream = true;
-    if let Some(gate) = p.gate() {
-        gate(&mut api_req);
-    }
     let body =
         serde_json::to_vec(&api_req).map_err(|e| Error::wrap("marshal stream request", e))?;
 
@@ -85,9 +80,6 @@ struct PendingTool {
     input: Vec<u8>,
 }
 
-/// Maps Anthropic SSE events to stream events. `tool_use` input deltas are
-/// accumulated per content-block index and emitted as one `ToolCall` on
-/// `content_block_stop`.
 pub(super) fn event_mapper() -> EventMapper {
     let mut tools: HashMap<i64, PendingTool> = HashMap::new();
     Box::new(move |ev: SseEvent| {

@@ -1,5 +1,3 @@
-//! `file_edit` tool: exact, unique string replacement in a file.
-
 use async_trait::async_trait;
 use memchr::memmem;
 use serde::Deserialize;
@@ -8,7 +6,6 @@ use super::file_write::write_file;
 use super::gofs::path_error;
 use super::{CancellationToken, Tool, ToolError, ToolResult, parse_input};
 
-/// Performs exact string replacement in files.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FileEditTool;
 

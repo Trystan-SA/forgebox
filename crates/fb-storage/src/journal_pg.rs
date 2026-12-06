@@ -1,9 +1,3 @@
-//! PostgreSQL implementation of the queue, the journal and the approvals.
-//!
-//! Every statement is a single round trip except [`TaskQueue::interrupt_lost`],
-//! which runs in one transaction. Time is the database's (`NOW()`), so
-//! replicas with skewed clocks agree (specs 14.2.6).
-
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,9 +13,6 @@ use crate::journal::{
 use crate::rows::{get, text, trusted};
 use crate::store::PgStore;
 
-/// `WHERE` fragment (alias `t`) selecting claimable tasks: pending, or
-/// interrupted with a worker-lost control step as the latest control step
-/// (specs 15.4.5).
 fn claimable() -> String {
     format!(
         "(t.status = 'pending' OR (t.status = 'interrupted' AND EXISTS (
@@ -204,9 +195,6 @@ impl JournalStore for PgStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(Error::json("encode step output"))?;
-        // The position and the claim check are evaluated by the same
-        // statement: a worker that lost its claim inserts nothing, and two
-        // writers racing for a position collide on the primary key.
         let position: Option<i64> = sqlx::query_scalar(
             "INSERT INTO task_steps
                  (task_id, position, step_type, status, parent_position, started_position,
@@ -339,8 +327,6 @@ mod tests {
 
     #[test]
     fn claim_statements_use_the_alias_the_predicate_expects() {
-        // Both claim statements select from `tasks t`; the predicate refers
-        // to `t`, so the alias must be present next to it.
         assert!(claimable().contains("t.id"));
     }
 }

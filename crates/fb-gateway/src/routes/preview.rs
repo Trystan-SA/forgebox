@@ -12,9 +12,9 @@ use chrono::Utc;
 use fb_storage::workbench::Session;
 use fb_workbench::State as SessionState;
 
-use crate::http::ApiError;
+use crate::http::{ApiError, cause};
 use crate::preview;
-use crate::state::{ANONYMOUS, AppState, Caller};
+use crate::state::{ANONYMOUS, AppState, Caller, authorization};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -66,8 +66,8 @@ pub(super) async fn nested(
     forward(state, id, method, uri, headers, body).await
 }
 
-fn unauthorized() -> ApiError {
-    ApiError::new(StatusCode::UNAUTHORIZED, "invalid token")
+fn unauthorized(reason: &str) -> ApiError {
+    ApiError::new(StatusCode::UNAUTHORIZED, format!("invalid token: {reason}"))
 }
 
 fn not_found() -> ApiError {
@@ -80,15 +80,21 @@ async fn who(
     headers: &HeaderMap,
     token: Option<&str>,
 ) -> Result<String, ApiError> {
-    let authorization = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let caller = Caller::resolve(authorization, state.deps.task_tokens.as_ref()).await?;
+    let caller = Caller::resolve(authorization(headers)?, state.deps.task_tokens.as_ref()).await?;
     if caller.user_id != ANONYMOUS {
         return Ok(caller.user_id);
     }
-    let secret = state.deps.secret_box.as_ref().ok_or_else(unauthorized)?;
-    token
-        .and_then(|token| preview::open(secret, token, id, Utc::now()))
-        .ok_or_else(unauthorized)
+    let Some(token) = token else {
+        return Err(unauthorized(
+            "the preview needs a bearer token or a preview token in its path",
+        ));
+    };
+    let Some(secret) = state.deps.secret_box.as_ref() else {
+        return Err(unauthorized(
+            "preview tokens cannot be opened: encryption key not configured",
+        ));
+    };
+    preview::open(secret, token, id, Utc::now()).map_err(|refused| unauthorized(&cause(&refused)))
 }
 
 async fn reachable(state: &AppState, id: &str, user: &str) -> Result<(Session, u16), ApiError> {
@@ -96,10 +102,7 @@ async fn reachable(state: &AppState, id: &str, user: &str) -> Result<(Session, u
     let session = api
         .session(id)
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "failed to get the session");
-            ApiError::internal("failed to get the session")
-        })?
+        .map_err(|err| ApiError::internal("failed to get the session", &err))?
         .filter(|s| s.state == SessionState::Ready)
         .ok_or_else(not_found)?;
     let port = session.preview_port.ok_or_else(not_found)?;
@@ -108,10 +111,7 @@ async fn reachable(state: &AppState, id: &str, user: &str) -> Result<(Session, u
         .work
         .get_unit(&session.unit_id)
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "failed to get the unit of work");
-            ApiError::internal("failed to get the unit of work")
-        })?;
+        .map_err(|err| ApiError::internal("failed to get the unit of work", &err))?;
     if !unit.is_some_and(|unit| unit.on_workbench_of(user)) {
         return Err(not_found());
     }
@@ -143,39 +143,39 @@ async fn forward(
     let user = who(&state, &id, &headers, token).await?;
     let (session, port) = reachable(&state, &id, &user).await?;
     let api = state.deps.workbench.as_ref().ok_or_else(not_found)?;
-    let address = api.address(&session, port).await.map_err(|err| {
-        tracing::warn!(error = %err, "preview: no address");
-        ApiError::new(StatusCode::BAD_GATEWAY, "the project is not reachable")
-    })?;
+    let address = api
+        .address(&session, port)
+        .await
+        .map_err(|err| ApiError::bad_gateway("the project is not reachable", &err))?;
 
     let mut url = format!("http://{address}/{rest}");
     if let Some(query) = uri.query() {
         url.push('?');
         url.push_str(query);
     }
-    let client = CLIENT.as_ref().map_err(|err| {
-        tracing::error!(error = %err, "preview: the HTTP client cannot be built");
-        ApiError::internal("the preview is unavailable")
-    })?;
+    let client = CLIENT
+        .as_ref()
+        .map_err(|err| ApiError::internal("the preview is unavailable", err))?;
     let mut request = client.request(method, url).body(body);
     for (name, value) in &headers {
         if forwarded(name) {
             request = request.header(name, value);
         }
     }
-    let upstream = request.send().await.map_err(|err| {
-        tracing::warn!(error = %err, "preview: upstream failed");
-        ApiError::new(StatusCode::BAD_GATEWAY, "the project did not answer")
-    })?;
+    let upstream = request
+        .send()
+        .await
+        .map_err(|err| ApiError::bad_gateway("the project did not answer", &err.without_url()))?;
 
     let status = upstream.status();
     let upstream_headers = upstream.headers().clone();
     let mut upstream = upstream;
     let mut bytes = Vec::new();
-    while let Some(chunk) = upstream.chunk().await.map_err(|err| {
-        tracing::warn!(error = %err, "preview: upstream body failed");
-        ApiError::new(StatusCode::BAD_GATEWAY, "the project did not answer")
-    })? {
+    while let Some(chunk) = upstream
+        .chunk()
+        .await
+        .map_err(|err| ApiError::bad_gateway("the project did not answer", &err.without_url()))?
+    {
         if bytes.len() + chunk.len() > MAX_BODY {
             tracing::warn!("preview: upstream body over the cap");
             return Err(ApiError::new(

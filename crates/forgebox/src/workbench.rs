@@ -31,17 +31,25 @@ impl Connections for GitHubConnections {
             .store
             .list_github_connections()
             .await
-            .map_err(|err| Error::Backend(err.to_string()))?;
+            .map_err(|err| Error::Backend(format!("list the GitHub connections: {err}")))?;
         let Some(latest) = connections.into_iter().max_by_key(|c| c.created_at) else {
             return Ok(None);
         };
-        let plain = self
-            .secret
-            .decrypt(&latest.token_sealed)
-            .map_err(|_| Error::Backend("the GitHub token cannot be opened".into()))?;
+        let plain = self.secret.decrypt(&latest.token_sealed).map_err(|err| {
+            Error::Backend(format!(
+                "the GitHub token of connection {} cannot be opened: {err}",
+                latest.login
+            ))
+        })?;
         String::from_utf8(plain)
             .map(|token| Some(Token::new(token)))
-            .map_err(|_| Error::Backend("the GitHub token is not text".into()))
+            .map_err(|err| {
+                Error::Backend(format!(
+                    "the GitHub token of connection {} is not text: {}",
+                    latest.login,
+                    err.utf8_error()
+                ))
+            })
     }
 }
 
@@ -179,15 +187,38 @@ mod tests {
         let err = connections.token(Agent::Copilot, "ana").await.unwrap_err();
 
         assert!(!err.to_string().contains("gho_secret"));
+        assert_eq!(
+            err.to_string(),
+            "the GitHub token of connection login-x cannot be opened: decrypt: message authentication failed"
+        );
     }
 
     #[tokio::test]
-    async fn a_failing_store_is_an_error() {
+    async fn a_token_that_is_not_text_names_its_connection_and_never_shows_the_bytes() {
+        let secret = secret();
+        let mut sealed = connection(&secret, "x", "", 1);
+        sealed.token_sealed = secret.encrypt(b"gho_\xff\xfe").unwrap();
+        let connections = GitHubConnections::new(store(vec![sealed]), secret);
+
+        let err = connections.token(Agent::Copilot, "ana").await.unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "the GitHub token of connection login-x is not text: invalid utf-8 sequence of 1 bytes from index 4"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_store_is_an_error_that_says_what_was_attempted() {
         let mut store = MockGitHubConnectionStore::new();
         store
             .expect_list_github_connections()
             .returning(|| Err(fb_storage::Error::NotFound("github connection")));
         let connections = GitHubConnections::new(Arc::new(store), secret());
-        assert!(connections.token(Agent::Copilot, "ana").await.is_err());
+        let err = connections.token(Agent::Copilot, "ana").await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("list the GitHub connections: "),
+            "{err}"
+        );
     }
 }

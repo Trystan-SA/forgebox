@@ -1,6 +1,8 @@
 import { FIRST_DELAY_MS, nextDelay } from './backoff';
+import { closeProblem } from './connection';
+import { pushToast } from './toasts.svelte';
+import { describeError, extendStreak, NO_STREAK } from '#lib/work/errors';
 
-// Wire envelope shared by every server message.
 type SocketMessage = {
 	type: string;
 	payload?: unknown;
@@ -10,14 +12,16 @@ type Handler = (payload: unknown) => void;
 
 type State = {
 	connected: boolean;
+	problem: string | null;
 };
 
-export const socketStore = $state<State>({ connected: false });
+export const socketStore = $state<State>({ connected: false, problem: null });
 
 const handlers = new Map<string, Set<Handler>>();
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectDelayMs = FIRST_DELAY_MS;
+let trouble = NO_STREAK;
 
 function getWSUrl(): string {
 	const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -40,28 +44,38 @@ export function subscribe(type: string, handler: Handler): () => void {
 	};
 }
 
-function dispatch(msg: SocketMessage) {
+function liveUpdateFailed(what: string, data: unknown, err: unknown) {
+	console.error(what, data, err);
+	const next = extendStreak(trouble);
+	trouble = next.streak;
+	if (next.toast) {
+		pushToast(`${what}: ${describeError(err)}. Reload the page to catch up.`, 'error', 8000);
+	}
+}
+
+function dispatch(msg: SocketMessage): boolean {
 	const set = handlers.get(msg.type);
-	if (!set) return;
+	if (!set) return true;
+	let shown = true;
 	for (const h of set) {
 		try {
 			h(msg.payload);
 		} catch (err) {
-			console.error('socket handler threw', err);
+			liveUpdateFailed('Live update not shown', msg, err);
+			shown = false;
 		}
 	}
+	return shown;
 }
 
-function send(msg: SocketMessage) {
-	if (!socket || socket.readyState !== WebSocket.OPEN) return;
+function send(msg: SocketMessage): boolean {
+	if (!socket || socket.readyState !== WebSocket.OPEN) return false;
 	socket.send(JSON.stringify(msg));
+	return true;
 }
 
-// sendMessage is the public outbound dispatcher used by chat consumers (e.g.
-// approval decisions). Falls through silently when the socket is not yet
-// connected — the underlying send() guards on readyState.
-export function sendMessage(type: string, payload?: unknown) {
-	send({ type, payload });
+export function sendMessage(type: string, payload?: unknown): boolean {
+	return send({ type, payload });
 }
 
 function scheduleReconnect() {
@@ -100,55 +114,52 @@ function connect() {
 		let msg: SocketMessage;
 		try {
 			msg = JSON.parse(e.data);
-		} catch {
+		} catch (err) {
+			liveUpdateFailed('Live update not read', e.data, err);
+			return;
+		}
+		if (typeof msg !== 'object' || msg === null || typeof msg.type !== 'string') {
+			liveUpdateFailed('Live update not read', e.data, 'not a message');
 			return;
 		}
 
 		switch (msg.type) {
 			case 'auth_ok':
 				socketStore.connected = true;
+				socketStore.problem = null;
 				reconnectDelayMs = FIRST_DELAY_MS;
 				return;
 			case 'auth_error':
-				// Bad token — close and let the auth flow re-trigger a connect.
 				ws.close();
 				return;
 			case 'ping':
 				send({ type: 'pong' });
 				return;
 			default:
-				dispatch(msg);
+				if (dispatch(msg)) trouble = NO_STREAK;
 		}
 	};
 
-	ws.onclose = () => {
+	ws.onclose = (e) => {
 		if (socket !== ws) return;
 		socketStore.connected = false;
+		socketStore.problem = closeProblem(e.code, e.reason);
 		socket = null;
 		scheduleReconnect();
 	};
-
-	ws.onerror = () => {
-		// onclose will fire next; reconnect logic lives there.
-	};
 }
 
-// Call after login so a freshly stored token gets picked up immediately
-// instead of waiting for the next reconnect tick.
 export function reconnect() {
 	if (reconnectTimer) {
 		clearTimeout(reconnectTimer);
 		reconnectTimer = null;
 	}
 	if (socket) {
-		try {
-			socket.close();
-		} catch {
-			// ignore
-		}
+		socket.close();
 		socket = null;
 	}
 	socketStore.connected = false;
+	socketStore.problem = null;
 	reconnectDelayMs = FIRST_DELAY_MS;
 	connect();
 }

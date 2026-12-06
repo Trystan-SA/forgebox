@@ -1,22 +1,20 @@
-//! REST behaviour, through the router with in-memory stores. The expected
-//! statuses, bodies and error texts are those of the Go handlers.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::http::{Method, StatusCode, header};
+use axum::body::Body;
+use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use chrono::Utc;
 use fb_sdk::{
     AgentRecord, AppRecord, AutomationRecord, CompletionRequest, CompletionResponse, Model, Plugin,
     ProviderPlugin, StreamResponse, UserRecord,
 };
 use mockall::predicate::eq;
+use rstest::rstest;
 use serde_json::{Map, Value, json};
 
 use super::fakes::{Options, TestApp};
-use crate::ports::{
-    DispatchRequest, MockBrainApi, MockTaskDispatcher, MockTaskTokenResolver, RunOptions,
-};
+use super::github::Logs;
+use crate::ports::{DispatchRequest, MockTaskDispatcher, MockTaskTokenResolver, RunOptions};
 
 fn secret_box() -> Arc<fb_crypto::SecretBox> {
     Arc::new(fb_crypto::SecretBox::new(&[7u8; 32]).unwrap())
@@ -31,7 +29,6 @@ async fn registry_with_tools() -> Arc<fb_plugins::Registry> {
     registry
 }
 
-/// A provider with fixed models, registered under its own name.
 struct FakeProvider;
 
 #[async_trait]
@@ -66,8 +63,6 @@ impl ProviderPlugin for FakeProvider {
         Err(fb_sdk::Error::other("unused"))
     }
 }
-
-// --- Plumbing: health, CORS, fallbacks --------------------------------------
 
 #[tokio::test]
 async fn health_endpoints() {
@@ -104,6 +99,59 @@ async fn cors_headers_on_every_response() {
 }
 
 #[tokio::test]
+async fn every_answer_carries_a_request_id_that_the_server_log_repeats() {
+    let logs = Logs::default();
+    let _guard = logs.capture();
+    let app = TestApp::new();
+    app.store
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let first = app.get("/api/v1/apps").await;
+    let second = app.get("/api/v1/apps").await;
+
+    let id = first.headers["x-request-id"].to_str().unwrap().to_owned();
+    assert_eq!(id.len(), 32, "{id}");
+    assert_ne!(id, second.headers["x-request-id"]);
+    assert_eq!(
+        first.headers["access-control-expose-headers"],
+        "x-request-id"
+    );
+    assert_eq!(first.error(), "failed to list apps: database is down");
+    let text = logs.text();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&id) && line.contains("ERROR"))
+        .unwrap_or_else(|| panic!("no error line for {id} in {text}"));
+    assert!(line.contains("failed to list apps"), "{line}");
+    assert!(line.contains("database is down"), "{line}");
+    assert!(line.contains("/api/v1/apps"), "{line}");
+}
+
+#[rstest]
+#[case::caller("/api/v1/tasks")]
+#[case::manager("/api/v1/github/apps")]
+#[tokio::test]
+async fn an_authorization_header_that_is_not_ascii_is_a_400_that_says_why(#[case] path: &str) {
+    let app = TestApp::new();
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(
+            header::AUTHORIZATION,
+            HeaderValue::from_bytes("Bearer t\u{f6}ken".as_bytes()).unwrap(),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let reply = app.send(request).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
+    assert_eq!(
+        reply.error(),
+        "the Authorization header must be visible ASCII (failed to convert header to a str)"
+    );
+}
+
+#[tokio::test]
 async fn options_is_answered_200_without_routing() {
     let app = TestApp::new();
     for path in ["/api/v1/tasks", "/healthz", "/anything/at/all"] {
@@ -130,7 +178,6 @@ async fn unknown_paths_and_methods_answer_like_servemux() {
     assert_eq!(reply.text(), "Method Not Allowed\n");
     assert!(reply.headers.contains_key(header::ALLOW));
 
-    // The API never falls through to the dashboard.
     let reply = app.get("/api/v1/nothing").await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }
@@ -151,8 +198,6 @@ async fn json_bodies_are_html_escaped_and_newline_terminated() {
 
 #[tokio::test]
 async fn small_maps_have_sorted_keys() {
-    // Guards against `serde_json/preserve_order` being enabled somewhere in
-    // the workspace: Go sorts map keys, and the wire order is part of the API.
     let app = TestApp::new();
     let reply = app.post("/api/v1/tasks", r#"{"prompt":"hi"}"#).await;
     let text = reply.text();
@@ -160,8 +205,6 @@ async fn small_maps_have_sorted_keys() {
     let task_id = text.find("\"task_id\"").unwrap();
     assert!(status < task_id, "{text}");
 }
-
-// --- Identity -----------------------------------------------------------------
 
 #[tokio::test]
 async fn caller_identity_follows_the_authorization_header() {
@@ -205,8 +248,6 @@ async fn caller_identity_follows_the_authorization_header() {
         assert_eq!(stored.user_id, want_user, "{auth:?}");
     }
 
-    // A task-token-shaped token that does not resolve is rejected on every
-    // route that identifies the caller.
     for (method, path) in [
         (Method::GET, "/api/v1/tasks"),
         (Method::POST, "/api/v1/tasks"),
@@ -233,7 +274,7 @@ async fn task_token_without_a_resolver_is_invalid() {
 }
 
 #[tokio::test]
-async fn task_token_resolver_failure_is_unauthorized() {
+async fn task_token_resolver_failure_is_a_500_that_says_why() {
     let mut tokens = MockTaskTokenResolver::new();
     tokens
         .expect_resolve()
@@ -245,18 +286,29 @@ async fn task_token_resolver_failure_is_unauthorized() {
     let reply = app
         .request(Method::GET, "/api/v1/tasks", Some("Bearer fbtask_x"), None)
         .await;
-    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.error(),
+        "failed to check the task token: database is down"
+    );
 }
-
-// --- Tasks --------------------------------------------------------------------
 
 #[tokio::test]
 async fn create_task_validates_the_body() {
     let app = TestApp::new();
     let cases = [
-        ("{bad", "invalid request body"),
-        ("", "invalid request body"),
-        (r#"{"prompt": 5}"#, "invalid request body"),
+        (
+            "{bad",
+            "invalid request body: key must be a string at line 1 column 2",
+        ),
+        (
+            "",
+            "invalid request body: EOF while parsing a value at line 1 column 0",
+        ),
+        (
+            r#"{"prompt": 5}"#,
+            "invalid request body: invalid type: integer `5`, expected a string at line 1 column 12",
+        ),
         (r#"{"prompt":""}"#, "prompt is required"),
         (r#"{"model":"x"}"#, "prompt is required"),
         ("null", "prompt is required"),
@@ -316,8 +368,12 @@ async fn create_task_records_it_and_hands_it_to_the_dispatcher() {
     assert_eq!(stored.status, fb_sdk::TaskStatus::Pending);
 }
 
+#[rstest]
+#[case::empty("")]
+#[case::zero("0")]
+#[case::zero_with_a_unit("0s")]
 #[tokio::test]
-async fn create_task_ignores_an_unparsable_timeout() {
+async fn create_task_without_a_timeout_uses_the_default(#[case] timeout: &str) {
     let mut dispatcher = MockTaskDispatcher::new();
     dispatcher
         .expect_dispatch()
@@ -328,10 +384,34 @@ async fn create_task_ignores_an_unparsable_timeout() {
         dispatcher: Some(Arc::new(dispatcher)),
         ..Options::default()
     });
-    let reply = app
-        .post("/api/v1/tasks", r#"{"prompt":"p","timeout":"soon"}"#)
-        .await;
-    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    let body = json!({"prompt": "p", "timeout": timeout}).to_string();
+    let reply = app.post("/api/v1/tasks", &body).await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{timeout:?}");
+}
+
+#[rstest]
+#[case::no_unit("90", "time: missing unit in duration \"90\"")]
+#[case::words("soon", "time: invalid duration \"soon\"")]
+#[case::negative("-5m", "negative duration \"-5m\" is not supported")]
+#[tokio::test]
+async fn create_task_refuses_a_timeout_that_is_not_a_duration(
+    #[case] timeout: &str,
+    #[case] reason: &str,
+) {
+    let mut dispatcher = MockTaskDispatcher::new();
+    dispatcher.expect_dispatch().never();
+    let app = TestApp::with(Options {
+        dispatcher: Some(Arc::new(dispatcher)),
+        ..Options::default()
+    });
+    let body = json!({"prompt": "p", "timeout": timeout}).to_string();
+    let reply = app.post("/api/v1/tasks", &body).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{timeout:?}");
+    assert_eq!(
+        reply.error(),
+        format!("timeout must be a duration such as \"90s\" or \"5m\": {reason}")
+    );
+    assert!(app.store.lock().tasks.is_empty());
 }
 
 #[tokio::test]
@@ -355,7 +435,7 @@ async fn create_task_store_failure_is_500_and_nothing_runs() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let reply = app.post("/api/v1/tasks", r#"{"prompt":"p"}"#).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), "failed to create task");
+    assert_eq!(reply.error(), "failed to create task: database is down");
 }
 
 #[tokio::test]
@@ -426,8 +506,6 @@ async fn list_tasks_filters_by_caller_and_limits_to_50() {
     assert_eq!(empty.json(), json!([]));
 }
 
-// --- Sessions -----------------------------------------------------------------
-
 #[tokio::test]
 async fn sessions_list_get_and_message() {
     let app = TestApp::new();
@@ -455,10 +533,11 @@ async fn sessions_list_get_and_message() {
     assert_eq!(sent.json(), json!({"status": "sent"}));
     let bad = app.post("/api/v1/sessions/s1/message", "nope").await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
-    assert_eq!(bad.error(), "invalid request body");
+    assert_eq!(
+        bad.error(),
+        "invalid request body: expected ident at line 1 column 2"
+    );
 }
-
-// --- Providers and tools -------------------------------------------------------
 
 #[tokio::test]
 async fn lists_providers_and_tools_from_the_registry() {
@@ -499,7 +578,10 @@ async fn create_provider_validations() {
         ..Options::default()
     });
     let cases = [
-        ("{bad", "invalid request body"),
+        (
+            "{bad",
+            "invalid request body: key must be a string at line 1 column 2",
+        ),
         (r#"{"type":"  "}"#, "type is required"),
         (r#"{}"#, "type is required"),
         (r#"{"type":"nope"}"#, "unknown provider type \"nope\""),
@@ -534,7 +616,6 @@ async fn provider_lifecycle_create_conflict_delete() {
     assert_eq!(body["provider_type"], "ollama");
     let id = body["id"].as_str().unwrap().to_owned();
 
-    // Stored sealed, and live in the registry.
     let stored = app.store.lock().providers[0].clone();
     assert_eq!(stored.id, id);
     assert_eq!(secrets.decrypt(&stored.config_encrypted).unwrap(), b"{}");
@@ -565,7 +646,6 @@ async fn create_provider_conflicts_with_a_builtin_of_the_same_label() {
     let registry = Arc::new(fb_plugins::Registry::new());
     let builtin = fb_plugins::new_provider("ollama").unwrap();
     builtin.init(Map::new()).await.unwrap();
-    // Registered under the label a stored provider would get.
     struct Renamed(Arc<dyn ProviderPlugin>);
     #[async_trait]
     impl Plugin for Renamed {
@@ -616,17 +696,18 @@ async fn create_provider_store_failure_is_500() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let reply = app.post("/api/v1/providers", r#"{"type":"ollama"}"#).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), "save provider");
+    assert_eq!(reply.error(), "save provider: insert failed");
     assert!(app.registry.get_provider("Ollama").is_err());
 }
-
-// --- Apps ---------------------------------------------------------------------
 
 #[tokio::test]
 async fn apps_crud() {
     let app = TestApp::new();
     let reply = app.post("/api/v1/apps", "{bad").await;
-    assert_eq!(reply.error(), "invalid request body");
+    assert_eq!(
+        reply.error(),
+        "invalid request body: key must be a string at line 1 column 2"
+    );
     let reply = app.post("/api/v1/apps", r#"{"description":"d"}"#).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error(), "name is required");
@@ -697,19 +778,23 @@ async fn app_store_failures_are_500() {
         .fail
         .store(true, std::sync::atomic::Ordering::SeqCst);
     for (reply, want) in [
-        (app.get("/api/v1/apps").await, "failed to list apps"),
+        (
+            app.get("/api/v1/apps").await,
+            "failed to list apps: database is down",
+        ),
         (
             app.post("/api/v1/apps", r#"{"name":"x"}"#).await,
-            "failed to create app",
+            "failed to create app: database is down",
         ),
-        (app.delete("/api/v1/apps/a1").await, "failed to delete app"),
+        (
+            app.delete("/api/v1/apps/a1").await,
+            "failed to delete app: database is down",
+        ),
     ] {
         assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(reply.error(), want);
     }
 }
-
-// --- Agents -------------------------------------------------------------------
 
 async fn agents_app() -> TestApp {
     let registry = registry_with_tools().await;
@@ -724,7 +809,10 @@ async fn agents_app() -> TestApp {
 async fn create_agent_validation_matrix() {
     let app = agents_app().await;
     let cases = [
-        ("{bad", "invalid request body"),
+        (
+            "{bad",
+            "invalid request body: key must be a string at line 1 column 2",
+        ),
         (r#"{"name":"  "}"#, "name is required"),
         (
             r#"{"name":"a","sharing":"world"}"#,
@@ -744,11 +832,11 @@ async fn create_agent_validation_matrix() {
         ),
         (
             r#"{"name":"a","tools":"not json"}"#,
-            "tools must be a JSON array of strings",
+            "tools must be a JSON array of strings: expected ident at line 1 column 2",
         ),
         (
             r#"{"name":"a","tools":"[1]"}"#,
-            "tools must be a JSON array of strings",
+            "tools must be a JSON array of strings: invalid type: integer `1`, expected a string at line 1 column 2",
         ),
         (
             r#"{"name":"a","tools":"[\"ghost\"]"}"#,
@@ -781,7 +869,6 @@ async fn agent_crud_and_revalidation_on_update() {
     assert_eq!(body["created_by"], "authenticated-user");
     let id = body["id"].as_str().unwrap().to_owned();
 
-    // Defaults for tools.
     let bare = app.post("/api/v1/agents", r#"{"name":"bare"}"#).await;
     assert_eq!(bare.json()["tools"], "[]");
 
@@ -854,19 +941,17 @@ async fn agent_store_failures_are_500() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         app.get("/api/v1/agents").await.error(),
-        "failed to list agents"
+        "failed to list agents: database is down"
     );
     assert_eq!(
         app.post("/api/v1/agents", r#"{"name":"x"}"#).await.error(),
-        "failed to create agent"
+        "failed to create agent: database is down"
     );
     assert_eq!(
         app.delete("/api/v1/agents/a").await.error(),
-        "failed to delete agent"
+        "failed to delete agent: database is down"
     );
 }
-
-// --- Automations --------------------------------------------------------------
 
 #[tokio::test]
 async fn automations_crud_and_yaml() {
@@ -877,7 +962,7 @@ async fn automations_crud_and_yaml() {
     );
     assert_eq!(
         app.post("/api/v1/automations", "[").await.error(),
-        "invalid request body"
+        "invalid request body: EOF while parsing a list at line 1 column 1"
     );
 
     let created = app
@@ -920,14 +1005,16 @@ async fn automations_crud_and_yaml() {
     assert_eq!(updated.json()["enabled"], false);
     assert_eq!(updated.json()["name"], "N2");
 
-    // Invalid stored JSON cannot be rendered.
     let put = app
         .put(&format!("/api/v1/automations/{id}"), r#"{"nodes":"{oops"}"#)
         .await;
     assert_eq!(put.status, StatusCode::OK);
     let broken = app.get(&format!("/api/v1/automations/{id}/yaml")).await;
     assert_eq!(broken.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(broken.error(), "failed to serialize automation");
+    assert_eq!(
+        broken.error(),
+        "failed to serialize automation: parse nodes: invalid type: map, expected a sequence at line 1 column 0"
+    );
 
     assert_eq!(
         app.get("/api/v1/automations/zz").await.error(),
@@ -941,7 +1028,6 @@ async fn automations_crud_and_yaml() {
         app.put("/api/v1/automations/zz", "{}").await.status,
         StatusCode::NOT_FOUND
     );
-    // Created anonymously: visible to the anonymous caller only.
     assert_eq!(
         app.get("/api/v1/automations")
             .await
@@ -976,21 +1062,19 @@ async fn automation_store_failures_are_500() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         app.get("/api/v1/automations").await.error(),
-        "failed to list automations"
+        "failed to list automations: database is down"
     );
     assert_eq!(
         app.post("/api/v1/automations", r#"{"name":"n"}"#)
             .await
             .error(),
-        "failed to create automation"
+        "failed to create automation: database is down"
     );
     assert_eq!(
         app.delete("/api/v1/automations/x").await.error(),
-        "failed to delete automation"
+        "failed to delete automation: database is down"
     );
 }
-
-// --- Setup and login ----------------------------------------------------------
 
 fn user(email: &str, password: &str, disabled: bool) -> UserRecord {
     UserRecord {
@@ -1021,7 +1105,10 @@ async fn setup_status_reflects_user_count() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let reply = app.get("/api/v1/setup/status").await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), "failed to check setup status");
+    assert_eq!(
+        reply.error(),
+        "failed to check setup status: database is down"
+    );
 }
 
 #[tokio::test]
@@ -1036,7 +1123,7 @@ async fn setup_creates_the_first_admin_once() {
     };
     assert_eq!(
         app.post("/api/v1/setup", "{bad").await.error(),
-        "invalid request body"
+        "invalid request body: key must be a string at line 1 column 2"
     );
     let missing = app.post("/api/v1/setup", r#"{"name":"Ada"}"#).await;
     assert_eq!(missing.status, StatusCode::BAD_REQUEST);
@@ -1056,7 +1143,7 @@ async fn setup_creates_the_first_admin_once() {
     assert_eq!(body["email"], "ada@x.io");
     assert!(body.get("password_hash").is_none());
     let stored = app.store.lock().users[0].clone();
-    assert!(fb_auth::check_password(&stored.password_hash, "pw123456"));
+    assert!(fb_auth::check_password(&stored.password_hash, "pw123456").unwrap());
 
     let again = app.post("/api/v1/setup", &full("s3cret")).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
@@ -1119,7 +1206,11 @@ async fn login_matrix() {
     });
 
     let cases = [
-        ("{bad", StatusCode::BAD_REQUEST, "invalid request body"),
+        (
+            "{bad",
+            StatusCode::BAD_REQUEST,
+            "invalid request body: key must be a string at line 1 column 2",
+        ),
         (
             r#"{"email":"a"}"#,
             StatusCode::BAD_REQUEST,
@@ -1160,7 +1251,6 @@ async fn login_matrix() {
         body["user"],
         json!({"id":"u1","name":"Ada","email":"ada@x.io","role":"admin"})
     );
-    // Go encodes maps with sorted keys.
     let text = ok.text();
     assert!(text.starts_with("{\"token\":"), "{text}");
     assert!(
@@ -1168,497 +1258,6 @@ async fn login_matrix() {
         "{text}"
     );
 }
-
-// --- Brain --------------------------------------------------------------------
-
-fn brain_app(brain: MockBrainApi) -> TestApp {
-    TestApp::with(Options {
-        brain: Some(Arc::new(brain)),
-        ..Options::default()
-    })
-}
-
-fn brain_record(id: &str) -> fb_sdk::BrainRecord {
-    fb_sdk::BrainRecord {
-        id: id.into(),
-        automation_id: "ag".into(),
-        ..Default::default()
-    }
-}
-
-fn file(id: &str, title: &str, content: &str) -> fb_sdk::BrainFile {
-    fb_sdk::BrainFile {
-        id: id.into(),
-        brain_id: "b1".into(),
-        title: title.into(),
-        content: content.into(),
-        ..Default::default()
-    }
-}
-
-#[tokio::test]
-async fn brain_routes_are_503_when_the_feature_is_off() {
-    let app = TestApp::new();
-    for (method, path) in [
-        (Method::GET, "/api/v1/agents/a/brain"),
-        (Method::GET, "/api/v1/agents/a/brain/files"),
-        (Method::POST, "/api/v1/agents/a/brain/files"),
-        (Method::GET, "/api/v1/agents/a/brain/files/f"),
-        (Method::PUT, "/api/v1/agents/a/brain/files/f"),
-        (Method::DELETE, "/api/v1/agents/a/brain/files/f"),
-        (Method::GET, "/api/v1/agents/a/brain/graph"),
-        (Method::POST, "/api/v1/agents/a/brain/search"),
-        (Method::GET, "/api/v1/agents/a/brain/dreams"),
-        (Method::GET, "/api/v1/agents/a/brain/dreams/d"),
-        (Method::POST, "/api/v1/agents/a/brain/dreams/d/approve"),
-        (Method::POST, "/api/v1/agents/a/brain/dreams/d/reject"),
-    ] {
-        let reply = app.request(method.clone(), path, None, Some("{}")).await;
-        assert_eq!(
-            reply.status,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{method} {path}"
-        );
-        assert_eq!(reply.error(), "brain feature not configured");
-    }
-}
-
-#[tokio::test]
-async fn brain_and_files() {
-    let mut brain = MockBrainApi::new();
-    brain
-        .expect_get_or_create_brain()
-        .with(eq("ag"))
-        .returning(|_| Ok(brain_record("b1")));
-    brain
-        .expect_list_files()
-        .with(eq("b1"))
-        .returning(|_| Ok(Vec::new()));
-    brain
-        .expect_create_file()
-        .with(eq("b1"), eq("T"), eq("body"), eq("authenticated-user"))
-        .returning(|_, t, c, _| Ok(file("f1", t, c)));
-    brain
-        .expect_get_file()
-        .with(eq("f1"))
-        .returning(|_| Ok(file("f1", "Old", "old body")));
-    brain
-        .expect_get_file()
-        .with(eq("zz"))
-        .returning(|_| Err(fb_sdk::Error::NotFound("file".into())));
-    brain
-        .expect_update_file()
-        .with(eq("f1"), eq("New"), eq("old body"))
-        .returning(|id, t, c| Ok(file(id, t, c)));
-    brain
-        .expect_delete_file()
-        .with(eq("f1"))
-        .returning(|_| Ok(()));
-    let app = brain_app(brain);
-
-    assert_eq!(app.get("/api/v1/agents/ag/brain").await.json()["id"], "b1");
-    assert_eq!(
-        app.get("/api/v1/agents/ag/brain/files").await.json(),
-        json!([])
-    );
-
-    let bad = app.post("/api/v1/agents/ag/brain/files", "{bad").await;
-    assert_eq!(bad.error(), "invalid request body");
-    let untitled = app
-        .post("/api/v1/agents/ag/brain/files", r#"{"content":"x"}"#)
-        .await;
-    assert_eq!(untitled.status, StatusCode::BAD_REQUEST);
-    assert_eq!(untitled.error(), "title is required");
-    let created = app
-        .request(
-            Method::POST,
-            "/api/v1/agents/ag/brain/files",
-            Some("Bearer t"),
-            Some(r#"{"title":"T","content":"body"}"#),
-        )
-        .await;
-    assert_eq!(created.status, StatusCode::CREATED);
-    assert_eq!(created.json()["title"], "T");
-
-    assert_eq!(
-        app.get("/api/v1/agents/ag/brain/files/f1").await.json()["title"],
-        "Old"
-    );
-    let missing = app.get("/api/v1/agents/ag/brain/files/zz").await;
-    assert_eq!(missing.status, StatusCode::NOT_FOUND);
-    assert_eq!(missing.error(), "file not found");
-
-    let updated = app
-        .put("/api/v1/agents/ag/brain/files/f1", r#"{"title":"New"}"#)
-        .await;
-    assert_eq!(updated.status, StatusCode::OK);
-    assert_eq!(updated.json()["title"], "New");
-    assert_eq!(
-        app.put("/api/v1/agents/ag/brain/files/zz", "{}")
-            .await
-            .status,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        app.put("/api/v1/agents/ag/brain/files/f1", "{bad")
-            .await
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-
-    assert_eq!(
-        app.delete("/api/v1/agents/ag/brain/files/f1").await.json(),
-        json!({"status": "deleted"})
-    );
-}
-
-#[tokio::test]
-async fn brain_errors_are_500_with_go_texts() {
-    let mut brain = MockBrainApi::new();
-    brain
-        .expect_get_or_create_brain()
-        .with(eq("down"))
-        .returning(|_| Err("boom".into()));
-    brain
-        .expect_get_or_create_brain()
-        .with(eq("ag"))
-        .returning(|_| Ok(brain_record("b1")));
-    brain.expect_list_files().returning(|_| Err("boom".into()));
-    brain
-        .expect_create_file()
-        .returning(|_, _, _, _| Err("boom".into()));
-    brain
-        .expect_get_file()
-        .returning(|_| Ok(file("f", "t", "c")));
-    brain
-        .expect_update_file()
-        .returning(|_, _, _| Err("boom".into()));
-    brain.expect_delete_file().returning(|_| Err("boom".into()));
-    brain
-        .expect_search()
-        .returning(|_, _, _| Err("boom".into()));
-    brain
-        .expect_list_dream_proposals()
-        .returning(|_| Err("boom".into()));
-    let app = brain_app(brain);
-
-    for (reply, want) in [
-        (
-            app.get("/api/v1/agents/down/brain").await,
-            "failed to get brain",
-        ),
-        (
-            app.get("/api/v1/agents/down/brain/files").await,
-            "failed to get brain",
-        ),
-        (
-            app.get("/api/v1/agents/ag/brain/files").await,
-            "failed to list files",
-        ),
-        (
-            app.post("/api/v1/agents/ag/brain/files", r#"{"title":"t"}"#)
-                .await,
-            "failed to create file",
-        ),
-        (
-            app.post("/api/v1/agents/down/brain/files", r#"{"title":"t"}"#)
-                .await,
-            "failed to get brain",
-        ),
-        (
-            app.put("/api/v1/agents/ag/brain/files/f", r#"{"title":"t"}"#)
-                .await,
-            "failed to update file",
-        ),
-        (
-            app.delete("/api/v1/agents/ag/brain/files/f").await,
-            "failed to delete file",
-        ),
-        (
-            app.post("/api/v1/agents/ag/brain/search", r#"{"query":"q"}"#)
-                .await,
-            "search failed",
-        ),
-        (
-            app.get("/api/v1/agents/ag/brain/dreams").await,
-            "failed to list dreams",
-        ),
-    ] {
-        assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{want}");
-        assert_eq!(reply.error(), want);
-    }
-}
-
-#[tokio::test]
-async fn brain_graph_falls_back_to_computing_then_to_empty() {
-    let mut brain = MockBrainApi::new();
-    brain
-        .expect_get_or_create_brain()
-        .returning(|id| Ok(brain_record(&format!("b-{id}"))));
-    brain
-        .expect_get_graph()
-        .with(eq("b-stored"))
-        .returning(|id| {
-            Ok(fb_sdk::BrainGraph {
-                brain_id: id.into(),
-                ..Default::default()
-            })
-        });
-    brain
-        .expect_get_graph()
-        .with(eq("b-compute"))
-        .returning(|_| Err("none".into()));
-    brain
-        .expect_get_graph()
-        .with(eq("b-broken"))
-        .returning(|_| Err("none".into()));
-    brain
-        .expect_compute_graph()
-        .with(eq("b-compute"))
-        .returning(|id| {
-            Ok(fb_sdk::BrainGraph {
-                brain_id: id.into(),
-                ..Default::default()
-            })
-        });
-    brain
-        .expect_compute_graph()
-        .with(eq("b-broken"))
-        .returning(|_| Err("cannot".into()));
-    let app = brain_app(brain);
-
-    assert_eq!(
-        app.get("/api/v1/agents/stored/brain/graph").await.json()["brain_id"],
-        "b-stored"
-    );
-    assert_eq!(
-        app.get("/api/v1/agents/compute/brain/graph").await.json()["brain_id"],
-        "b-compute"
-    );
-    let broken = app.get("/api/v1/agents/broken/brain/graph").await;
-    assert_eq!(broken.status, StatusCode::OK);
-    let body = broken.json();
-    assert_eq!(body["brain_id"], "b-broken");
-    assert_eq!(body["clusters"], json!([]));
-    assert_eq!(body["nodes"], json!([]));
-    assert_eq!(body["links"], json!([]));
-    assert_eq!(body["computed_at"], "0001-01-01T00:00:00Z");
-}
-
-#[tokio::test]
-async fn brain_search_defaults_the_limit() {
-    let mut brain = MockBrainApi::new();
-    brain
-        .expect_get_or_create_brain()
-        .returning(|_| Ok(brain_record("b1")));
-    brain
-        .expect_search()
-        .with(eq("b1"), eq("cats"), eq(10))
-        .returning(|_, _, _| Ok(Vec::new()));
-    brain
-        .expect_search()
-        .with(eq("b1"), eq("dogs"), eq(3))
-        .returning(|_, _, _| {
-            Ok(vec![fb_sdk::BrainFileWithMeta {
-                file: file("f", "t", "c"),
-                ..Default::default()
-            }])
-        });
-    let app = brain_app(brain);
-
-    assert_eq!(
-        app.post("/api/v1/agents/a/brain/search", "{bad")
-            .await
-            .error(),
-        "invalid request body"
-    );
-    let empty = app
-        .post("/api/v1/agents/a/brain/search", r#"{"limit":3}"#)
-        .await;
-    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
-    assert_eq!(empty.error(), "query is required");
-    assert_eq!(
-        app.post("/api/v1/agents/a/brain/search", r#"{"query":"cats"}"#)
-            .await
-            .json(),
-        json!([])
-    );
-    let hits = app
-        .post(
-            "/api/v1/agents/a/brain/search",
-            r#"{"query":"dogs","limit":3}"#,
-        )
-        .await
-        .json();
-    assert_eq!(hits[0]["id"], "f");
-}
-
-fn proposal(status: fb_sdk::DreamProposalStatus, changes: &str) -> fb_sdk::DreamProposal {
-    fb_sdk::DreamProposal {
-        id: "d1".into(),
-        brain_id: "b1".into(),
-        changes: changes.into(),
-        status,
-        ..Default::default()
-    }
-}
-
-#[tokio::test]
-async fn dreams_list_get_and_reject() {
-    let mut brain = MockBrainApi::new();
-    brain
-        .expect_get_or_create_brain()
-        .returning(|_| Ok(brain_record("b1")));
-    brain
-        .expect_list_dream_proposals()
-        .returning(|_| Ok(Vec::new()));
-    brain
-        .expect_get_dream_proposal()
-        .with(eq("d1"))
-        .returning(|_| Ok(proposal(fb_sdk::DreamProposalStatus::Pending, "[]")));
-    brain
-        .expect_get_dream_proposal()
-        .with(eq("zz"))
-        .returning(|_| Err(fb_sdk::Error::NotFound("dream".into())));
-    brain
-        .expect_update_dream_proposal_status()
-        .with(
-            eq("d1"),
-            eq(fb_sdk::DreamProposalStatus::Rejected),
-            eq("authenticated-user"),
-        )
-        .returning(|_, _, _| Ok(()));
-    brain
-        .expect_update_dream_proposal_status()
-        .with(
-            eq("bad"),
-            eq(fb_sdk::DreamProposalStatus::Rejected),
-            eq("authenticated-user"),
-        )
-        .returning(|_, _, _| Err("boom".into()));
-    let app = brain_app(brain);
-
-    assert_eq!(
-        app.get("/api/v1/agents/a/brain/dreams").await.json(),
-        json!([])
-    );
-    assert_eq!(
-        app.get("/api/v1/agents/a/brain/dreams/d1").await.json()["status"],
-        "pending"
-    );
-    let missing = app.get("/api/v1/agents/a/brain/dreams/zz").await;
-    assert_eq!(missing.status, StatusCode::NOT_FOUND);
-    assert_eq!(missing.error(), "dream proposal not found");
-
-    let reject = |id: &'static str| {
-        app.request(
-            Method::POST,
-            // not a closure borrow problem: path built per call
-            Box::leak(format!("/api/v1/agents/a/brain/dreams/{id}/reject").into_boxed_str()),
-            Some("Bearer t"),
-            None,
-        )
-    };
-    assert_eq!(reject("d1").await.json(), json!({"status": "rejected"}));
-    let failed = reject("bad").await;
-    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(failed.error(), "failed to reject dream");
-}
-
-#[tokio::test]
-async fn approving_a_dream_applies_its_changes_and_tolerates_failures() {
-    let changes = json!([
-        {"action": "create", "new_title": "N", "new_content": "C", "reason": "r"},
-        {"action": "edit", "file_id": "f1", "new_title": "E", "new_content": "EC", "reason": "r"},
-        {"action": "delete", "file_id": "f2", "reason": "r"},
-        {"action": "edit", "file_id": "f3", "new_title": "X", "new_content": "Y", "reason": "r"},
-        {"action": "unknown", "reason": "r"}
-    ])
-    .to_string();
-    let mut brain = MockBrainApi::new();
-    brain
-        .expect_get_dream_proposal()
-        .with(eq("d1"))
-        .returning(move |_| Ok(proposal(fb_sdk::DreamProposalStatus::Pending, &changes)));
-    brain
-        .expect_get_dream_proposal()
-        .with(eq("done"))
-        .returning(|_| Ok(proposal(fb_sdk::DreamProposalStatus::Approved, "[]")));
-    brain
-        .expect_get_dream_proposal()
-        .with(eq("garbled"))
-        .returning(|_| {
-            Ok(proposal(
-                fb_sdk::DreamProposalStatus::Pending,
-                "{not an array",
-            ))
-        });
-    brain
-        .expect_create_file()
-        .with(eq("b1"), eq("N"), eq("C"), eq("dream"))
-        .times(1)
-        .returning(|_, t, c, _| Ok(file("n", t, c)));
-    brain
-        .expect_update_file()
-        .with(eq("f1"), eq("E"), eq("EC"))
-        .times(1)
-        .returning(|id, t, c| Ok(file(id, t, c)));
-    // A failing edit does not stop the rest.
-    brain
-        .expect_update_file()
-        .with(eq("f3"), eq("X"), eq("Y"))
-        .times(1)
-        .returning(|_, _, _| Err("boom".into()));
-    brain
-        .expect_delete_file_in_store()
-        .with(eq("f2"))
-        .times(1)
-        .returning(|_| Ok(()));
-    brain
-        .expect_update_dream_proposal_status()
-        .with(
-            eq("d1"),
-            eq(fb_sdk::DreamProposalStatus::Approved),
-            eq("authenticated-user"),
-        )
-        .times(1)
-        .returning(|_, _, _| Ok(()));
-    let app = brain_app(brain);
-
-    let conflict = app
-        .request(
-            Method::POST,
-            "/api/v1/agents/a/brain/dreams/done/approve",
-            Some("Bearer t"),
-            None,
-        )
-        .await;
-    assert_eq!(conflict.status, StatusCode::CONFLICT);
-    assert_eq!(conflict.error(), "proposal already resolved");
-    let garbled = app
-        .request(
-            Method::POST,
-            "/api/v1/agents/a/brain/dreams/garbled/approve",
-            Some("Bearer t"),
-            None,
-        )
-        .await;
-    assert_eq!(garbled.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(garbled.error(), "failed to parse dream changes");
-
-    let ok = app
-        .request(
-            Method::POST,
-            "/api/v1/agents/a/brain/dreams/d1/approve",
-            Some("Bearer t"),
-            None,
-        )
-        .await;
-    assert_eq!(ok.status, StatusCode::OK);
-    assert_eq!(ok.json(), json!({"status": "approved"}));
-}
-
-// --- Dashboard ----------------------------------------------------------------
 
 #[tokio::test]
 async fn dashboard_is_served_under_root_with_spa_fallback() {
@@ -1679,7 +1278,6 @@ async fn dashboard_is_served_under_root_with_spa_fallback() {
     assert_eq!(root.headers[header::CONTENT_TYPE], "text/html");
     assert_eq!(root.headers[header::CACHE_CONTROL], "no-cache");
 
-    // A client-side route falls back to the shell.
     let page = app.get("/dashboard/agents/1").await;
     assert_eq!(page.status, StatusCode::OK);
     assert_eq!(page.text(), "<html>shell</html>");
@@ -1705,8 +1303,6 @@ async fn dashboard_is_served_under_root_with_spa_fallback() {
         "image/svg+xml"
     );
 
-    // A missing asset is a 404, not the shell; the API and probes are
-    // untouched; traversal does not escape the root.
     assert_eq!(app.get("/missing.js").await.status, StatusCode::NOT_FOUND);
     assert_eq!(
         app.get("/api/v1/unknown").await.status,

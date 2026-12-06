@@ -1,5 +1,3 @@
-//! `web_fetch` tool: fetches an HTTP URL and returns status and body.
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -7,12 +5,12 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
 
+use super::http::cause_chain;
 use super::{CancellationToken, Tool, ToolError, ToolResult, parse_input};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BODY: usize = 1 << 20;
 
-/// Fetches HTTP URLs.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WebFetchTool;
 
@@ -63,13 +61,18 @@ impl Tool for WebFetchTool {
         }
         let request = match request.build() {
             Ok(request) => request,
-            Err(err) => return Ok(ToolResult::error(format!("invalid request: {err}"))),
+            Err(err) => {
+                return Ok(ToolResult::error(format!(
+                    "invalid request: {}",
+                    cause_chain(&err)
+                )));
+            }
         };
 
         let mut response = tokio::select! {
             res = client.execute(request) => match res {
                 Ok(response) => response,
-                Err(err) => return Ok(ToolResult::error(format!("fetch error: {err}"))),
+                Err(err) => return Ok(ToolResult::error(format!("fetch error: {}", cause_chain(&err)))),
             },
             () = ctx.cancelled() => {
                 return Ok(ToolResult::error("fetch error: context canceled"));
@@ -91,7 +94,13 @@ impl Tool for WebFetchTool {
                     body.extend_from_slice(&chunk[..chunk.len().min(room)]);
                 }
                 Ok(None) => break,
-                Err(err) => return Ok(ToolResult::error(format!("read error: {err}"))),
+                Err(err) => {
+                    return Ok(ToolResult::error(format!(
+                        "read error after {} bytes (HTTP {status}): {}",
+                        body.len(),
+                        cause_chain(&err)
+                    )));
+                }
             }
         }
 
@@ -175,6 +184,46 @@ mod tests {
         let res = run(serde_json::json!({"url": "http://127.0.0.1:1/"})).await;
         assert!(res.is_error);
         assert!(res.content.starts_with("fetch error: "));
+    }
+
+    #[rstest::rstest]
+    #[case::refused("http://127.0.0.1:1/", &["fetch error: ", "http://127.0.0.1:1/", "Connection refused"])]
+    #[case::bad_url("http://[::1/", &["invalid request: ", "invalid IPv6 address"])]
+    #[tokio::test]
+    async fn a_failed_fetch_names_its_cause(#[case] url: &str, #[case] expected: &[&str]) {
+        let res = run(serde_json::json!({ "url": url })).await;
+        assert!(res.is_error);
+        for fragment in expected {
+            assert!(
+                res.content.contains(fragment),
+                "{fragment:?} in {:?}",
+                res.content
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_cut_short_names_how_much_arrived() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _read = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                .await
+                .unwrap();
+        });
+        let res = run(serde_json::json!({ "url": format!("http://{address}/") })).await;
+        assert!(res.is_error, "{}", res.content);
+        assert!(
+            res.content.starts_with("read error after "),
+            "{}",
+            res.content
+        );
+        assert!(res.content.contains("(HTTP 200): "), "{}", res.content);
     }
 }
 

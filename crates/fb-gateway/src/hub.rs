@@ -1,19 +1,3 @@
-//! Port of `internal/gateway/hub.go`: fans events from the bus out to the
-//! WebSocket clients of the event's audience (specs 4.4.2).
-//!
-//! # Ownership
-//!
-//! A [`HubTask`] owns the event source, the command queue and the table of
-//! connected clients; nothing is shared behind a lock. Connection handlers
-//! talk to it through a cloneable [`Hub`] handle (a command channel) and own
-//! the receiving end of their own client channel. The task never blocks on a
-//! slow client: delivery uses `try_send`, and a client whose buffer is full
-//! is evicted (its channel closes, which ends its connection).
-//!
-//! The table is local to the process (specs 14.2.4: connection state is the
-//! one kind of state a process may hold); cross-replica delivery is the
-//! event bus's job (specs 14.3.4).
-
 use std::collections::HashMap;
 
 use fb_events::Event;
@@ -23,19 +7,12 @@ use tokio_util::sync::CancellationToken;
 use crate::http::marshal_go_json;
 use crate::ports::EventSource;
 
-/// Per-client outbound buffer when the caller passes zero.
 pub const DEFAULT_SEND_BUF: usize = 64;
 
-/// A connected WebSocket as the hub sees it. The connection handler drains
-/// [`HubClient::rx`]; `None` from it means the hub dropped the client
-/// (unregistered, evicted or stopped).
 #[derive(Debug)]
 pub struct HubClient {
-    /// Connection id.
     pub id: String,
-    /// Audience key the client registered under.
     pub user_id: String,
-    /// Encoded messages to write to the socket.
     pub rx: mpsc::Receiver<String>,
 }
 
@@ -54,13 +31,15 @@ enum Command {
     },
 }
 
-/// Handle used by connection handlers.
 #[derive(Debug, Clone)]
 pub struct Hub {
     commands: mpsc::Sender<Command>,
 }
 
-/// The event-dispatch loop; see [`HubTask::run`].
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("the event hub has stopped")]
+pub struct Stopped;
+
 pub struct HubTask {
     source: Box<dyn EventSource>,
     commands: mpsc::Receiver<Command>,
@@ -69,9 +48,6 @@ pub struct HubTask {
 }
 
 impl Hub {
-    /// Creates a hub fed by `source`. `send_buf` is the per-client buffer
-    /// (zero means [`DEFAULT_SEND_BUF`]). Events published before the task
-    /// runs wait in the source.
     pub fn new(source: Box<dyn EventSource>, send_buf: usize) -> (Self, HubTask) {
         let (commands, command_rx) = mpsc::channel(64);
         let task = HubTask {
@@ -87,8 +63,7 @@ impl Hub {
         (Self { commands }, task)
     }
 
-    /// Registers a client for `user_id`. `None` when the hub has stopped.
-    pub async fn register(&self, user_id: &str) -> Option<HubClient> {
+    pub async fn register(&self, user_id: &str) -> Result<HubClient, Stopped> {
         let (reply, answer) = oneshot::channel();
         self.commands
             .send(Command::Register {
@@ -96,46 +71,39 @@ impl Hub {
                 reply,
             })
             .await
-            .ok()?;
-        answer.await.ok()
+            .map_err(|_| Stopped)?;
+        answer.await.map_err(|_| Stopped)
     }
 
-    /// Removes a client and closes its channel. Safe to call twice.
     pub async fn unregister(&self, client: &HubClient) {
-        let _ = self
+        let sent = self
             .commands
             .send(Command::Unregister {
                 user_id: client.user_id.clone(),
                 conn_id: client.id.clone(),
             })
             .await;
+        if sent.is_err() {
+            tracing::debug!(conn_id = %client.id, "hub: already stopped, nothing to unregister");
+        }
     }
 
-    /// Number of clients registered under `user_id`.
-    pub async fn client_count(&self, user_id: &str) -> usize {
+    pub async fn client_count(&self, user_id: &str) -> Result<usize, Stopped> {
         let (reply, answer) = oneshot::channel();
-        if self
-            .commands
+        self.commands
             .send(Command::Count {
                 user_id: user_id.to_owned(),
                 reply,
             })
             .await
-            .is_err()
-        {
-            return 0;
-        }
-        answer.await.unwrap_or(0)
+            .map_err(|_| Stopped)?;
+        answer.await.map_err(|_| Stopped)
     }
 }
 
 impl HubTask {
-    /// Dispatches events and serves commands until `cancel` fires or the
-    /// event source ends, then closes every client.
     pub async fn run(mut self, cancel: CancellationToken) {
         loop {
-            // Commands first: a client that registered before an event was
-            // published must receive it, and one that unregistered must not.
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => break,
@@ -149,7 +117,6 @@ impl HubTask {
                 },
             }
         }
-        // Dropping the senders closes every client channel.
         self.clients.clear();
     }
 
@@ -162,13 +129,21 @@ impl HubTask {
                     .entry(user_id.clone())
                     .or_default()
                     .insert(id.clone(), tx);
-                // The handler may have gone away; then the client is
-                // removed by the next failed delivery.
-                let _ = reply.send(HubClient { id, user_id, rx });
+                if let Err(client) = reply.send(HubClient { id, user_id, rx }) {
+                    tracing::debug!(
+                        conn_id = %client.id,
+                        "hub: the connection left before its registration was answered"
+                    );
+                }
             }
             Command::Unregister { user_id, conn_id } => self.remove(&user_id, &conn_id),
             Command::Count { user_id, reply } => {
-                let _ = reply.send(self.clients.get(&user_id).map_or(0, HashMap::len));
+                if reply
+                    .send(self.clients.get(&user_id).map_or(0, HashMap::len))
+                    .is_err()
+                {
+                    tracing::debug!("hub: the count was asked by a caller that left");
+                }
             }
         }
     }
@@ -182,9 +157,6 @@ impl HubTask {
         }
     }
 
-    /// Encodes `event` once and enqueues it for every client of its
-    /// audience. Events without an audience are dropped; clients whose
-    /// buffer is full are evicted.
     fn dispatch(&mut self, event: &Event) {
         if event.user_id.is_empty() {
             return;
@@ -298,11 +270,11 @@ mod tests {
         let f = start(4, 4);
         let mut c = f.hub.register("u1").await.unwrap();
         f.hub.unregister(&c).await;
-        f.hub.unregister(&c).await; // idempotent
+        f.hub.unregister(&c).await;
         f.bus.send(Event::new("task.updated", "u1")).await.unwrap();
 
         assert_eq!(timeout(WAIT, c.rx.recv()).await.unwrap(), None);
-        assert_eq!(f.hub.client_count("u1").await, 0);
+        assert_eq!(f.hub.client_count("u1").await, Ok(0));
     }
 
     #[tokio::test]
@@ -313,11 +285,9 @@ mod tests {
         f.bus.send(Event::new("first", "u1")).await.unwrap();
         f.bus.send(Event::new("second", "u1")).await.unwrap();
 
-        // The first event is delivered; the second finds the buffer full
-        // and evicts the client.
         let mut evicted = false;
         for _ in 0..50 {
-            if f.hub.client_count("u1").await == 0 {
+            if f.hub.client_count("u1").await == Ok(0) {
                 evicted = true;
                 break;
             }
@@ -334,6 +304,9 @@ mod tests {
         let mut c = f.hub.register("u1").await.unwrap();
         f.cancel.cancel();
         assert_eq!(timeout(WAIT, c.rx.recv()).await.unwrap(), None);
-        assert!(f.hub.register("u1").await.is_none());
+        let refused = f.hub.register("u1").await.unwrap_err();
+        assert_eq!(refused, Stopped);
+        assert_eq!(refused.to_string(), "the event hub has stopped");
+        assert_eq!(f.hub.client_count("u1").await, Err(Stopped));
     }
 }

@@ -1,6 +1,3 @@
-//! Agent CRUD (specs 1.0.0). Validation follows 1.2.3: sharing values,
-//! provider and model existence, tool-name allow-list.
-
 use std::collections::HashSet;
 
 use axum::body::Bytes;
@@ -18,9 +15,6 @@ fn valid_sharing(value: &str) -> bool {
     matches!(value, "personal" | "team" | "org")
 }
 
-/// Checks that the provider, model and tool names of an incoming agent
-/// correspond to what the gateway knows. Provider and model are optional;
-/// tools must be a JSON array of registered tool names when non-empty.
 fn validate_refs(
     state: &AppState,
     provider: &str,
@@ -40,7 +34,7 @@ fn validate_refs(
     }
     if !tools_json.is_empty() && tools_json != "[]" {
         let names = serde_json::from_str::<Option<Vec<String>>>(tools_json)
-            .map_err(|_| "tools must be a JSON array of strings".to_owned())?
+            .map_err(|err| format!("tools must be a JSON array of strings: {err}"))?
             .unwrap_or_default();
         let known: HashSet<String> = registry
             .list_tools()
@@ -54,7 +48,6 @@ fn validate_refs(
     Ok(())
 }
 
-/// `GET /api/v1/agents`.
 pub(super) async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult {
     let filter = AgentFilter {
         user_id: Some(caller.user_id),
@@ -63,10 +56,7 @@ pub(super) async fn list(State(state): State<AppState>, caller: Caller) -> ApiRe
     };
     match state.deps.store.list_agents(&filter).await {
         Ok(agents) => Ok(json_response(StatusCode::OK, &agents)),
-        Err(err) => {
-            tracing::error!(error = %err, "failed to list agents");
-            Err(ApiError::internal("failed to list agents"))
-        }
+        Err(err) => Err(ApiError::internal("failed to list agents", &err)),
     }
 }
 
@@ -90,7 +80,6 @@ struct CreateAgent {
     team_id: String,
 }
 
-/// `POST /api/v1/agents`.
 pub(super) async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -135,19 +124,20 @@ pub(super) async fn create(
         updated_at: now,
     };
     if let Err(err) = state.deps.store.create_agent(&agent).await {
-        tracing::error!(error = %err, "failed to create agent");
-        return Err(ApiError::internal("failed to create agent"));
+        return Err(ApiError::internal("failed to create agent", &err));
     }
     Ok(json_response(StatusCode::CREATED, &agent))
 }
 
 async fn fetch(state: &AppState, id: &str) -> Result<AgentRecord, ApiError> {
-    state.deps.store.get_agent(id).await.map_err(|err| {
-        ApiError::from_lookup(&err, "get agent", "agent not found", "failed to get agent")
-    })
+    state
+        .deps
+        .store
+        .get_agent(id)
+        .await
+        .map_err(|err| ApiError::from_lookup(&err, "agent not found", "failed to get agent"))
 }
 
-/// `GET /api/v1/agents/{id}`.
 pub(super) async fn get_one(
     State(state): State<AppState>,
     _caller: Caller,
@@ -168,7 +158,6 @@ struct UpdateAgent {
     team_id: Option<String>,
 }
 
-/// `PUT /api/v1/agents/{id}`: partial update, re-validated as a whole.
 pub(super) async fn update(
     State(state): State<AppState>,
     _caller: Caller,
@@ -219,21 +208,18 @@ pub(super) async fn update(
         .map_err(ApiError::bad_request)?;
 
     if let Err(err) = state.deps.store.update_agent(&agent).await {
-        tracing::error!(error = %err, "failed to update agent");
-        return Err(ApiError::internal("failed to update agent"));
+        return Err(ApiError::internal("failed to update agent", &err));
     }
     Ok(json_response(StatusCode::OK, &agent))
 }
 
-/// `DELETE /api/v1/agents/{id}`.
 pub(super) async fn remove(
     State(state): State<AppState>,
     _caller: Caller,
     Path(id): Path<String>,
 ) -> ApiResult {
     if let Err(err) = state.deps.store.delete_agent(&id).await {
-        tracing::error!(error = %err, "failed to delete agent");
-        return Err(ApiError::internal("failed to delete agent"));
+        return Err(ApiError::internal("failed to delete agent", &err));
     }
     Ok(json_response(
         StatusCode::OK,

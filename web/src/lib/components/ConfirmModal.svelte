@@ -1,11 +1,3 @@
-<!--
-	Generic destructive-action confirmation modal. Replaces native window.confirm()
-	calls so destructive UX matches the rest of the app's design system.
-
-	The caller controls visibility via `open`, supplies the copy, and gets
-	`onConfirm`/`onCancel` callbacks. Pressing Escape or clicking the
-	scrim cancels.
--->
 <script lang="ts">
 	interface Props {
 		open: boolean;

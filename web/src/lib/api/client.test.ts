@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, getWorkbenchSession, startWorkbenchSession, stopWorkbenchSession } from './client';
+import {
+	ApiError,
+	getAutomationYaml,
+	getWorkbenchSession,
+	listProviders,
+	startWorkbenchSession,
+	stopWorkbenchSession
+} from './client';
 
 function reply(status: number, body?: unknown) {
+	const text = body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body);
 	return vi.fn().mockResolvedValue({
 		ok: status >= 200 && status < 300,
 		status,
-		json: async () => {
-			if (body === undefined) throw new Error('no body');
-			return body;
-		}
+		json: async () => JSON.parse(text),
+		text: async () => text
 	});
 }
 
@@ -54,5 +60,41 @@ describe('workbench session client', () => {
 		const err = await startWorkbenchSession('u1').catch((e) => e);
 		expect(err).toBeInstanceOf(ApiError);
 		expect(err.status).toBe(409);
+	});
+});
+
+describe('request failures', () => {
+	it.each([
+		['a JSON error body', 409, { error: 'provider in use' }, 'provider in use'],
+		['an HTML error page', 502, '<html>Bad Gateway</html>', null],
+		['an empty body', 500, undefined, null],
+		['a JSON body without error', 400, { detail: 'x' }, null]
+	])('keeps the server message from %s', async (_name, status, body, expected) => {
+		vi.stubGlobal('fetch', reply(status, body));
+		const err = await listProviders().catch((e) => e);
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err).toMatchObject({ status, serverMessage: expected, request: 'GET /providers' });
+	});
+
+	it('names the method of the failed request', async () => {
+		vi.stubGlobal('fetch', reply(500, { error: 'boom' }));
+		const err = await stopWorkbenchSession('u1').catch((e) => e);
+		expect(err.request).toBe('DELETE /units/u1/session');
+	});
+
+	it('raises ApiError when the YAML export fails', async () => {
+		vi.stubGlobal('fetch', reply(404, { error: 'automation not found' }));
+		const err = await getAutomationYaml('a1').catch((e) => e);
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err).toMatchObject({
+			status: 404,
+			serverMessage: 'automation not found',
+			request: 'GET /automations/a1/yaml'
+		});
+	});
+
+	it('lets a network failure through for the caller to describe', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+		await expect(listProviders()).rejects.toBeInstanceOf(TypeError);
 	});
 });

@@ -44,8 +44,10 @@ export function afterAnswer(status: DevicePollStatus, wait: Wait): Step {
 	return { kind: 'wait', wait: { interval: nextInterval(status, wait.interval), failures: 0 } };
 }
 
-export function afterFailure(wait: Wait): Step {
+export function afterFailure(wait: Wait, reason: string): Step {
 	const failures = wait.failures + 1;
-	if (failures >= MAX_FAILURES) return { kind: 'stop', message: 'GitHub is not answering. Try again.' };
+	if (failures >= MAX_FAILURES) {
+		return { kind: 'stop', message: `GitHub is not answering: ${reason}. Try again.` };
+	}
 	return { kind: 'wait', wait: { interval: wait.interval, failures } };
 }

@@ -1,12 +1,9 @@
-//! `glob` tool: finds files matching a Go `filepath.Glob` pattern.
-
 use async_trait::async_trait;
 use serde::Deserialize;
 
 use super::gofs;
 use super::{CancellationToken, Tool, ToolError, ToolResult, parse_input};
 
-/// Finds files matching a glob pattern.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GlobTool;
 
@@ -39,15 +36,27 @@ impl Tool for GlobTool {
         };
         let full_pattern = gofs::join(base, &input.pattern);
 
-        let matches = tokio::task::spawn_blocking(move || gofs::glob(&full_pattern))
+        let globbed = tokio::task::spawn_blocking(move || gofs::glob(&full_pattern))
             .await
             .map_err(ToolError::Join)?;
-        match matches {
+        match globbed {
             Err(err) => Ok(ToolResult::error(format!("glob error: {err}"))),
-            Ok(matches) if matches.is_empty() => Ok(ToolResult::ok("no matches found")),
-            Ok(matches) => Ok(ToolResult::ok(matches.join("\n"))),
+            Ok(globbed) => Ok(ToolResult::ok(report(&globbed))),
         }
     }
+}
+
+fn report(globbed: &gofs::Globbed) -> String {
+    let mut text = if globbed.matches.is_empty() {
+        "no matches found".to_owned()
+    } else {
+        globbed.matches.join("\n")
+    };
+    if !globbed.unreadable.is_empty() {
+        text.push_str("\n\nnot searched:\n");
+        text.push_str(&globbed.unreadable.join("\n"));
+    }
+    text
 }
 
 #[cfg(test)]
@@ -130,6 +139,29 @@ mod tests {
             };
             assert_eq!(res.content, want, "{pattern}");
         }
+    }
+
+    #[rstest::rstest]
+    #[case::directory_through_a_loop(
+        "loop/*",
+        "stat {base}/loop: too many levels of symbolic links"
+    )]
+    #[case::path_through_a_loop("loop/x", "lstat {base}/loop/x: too many levels of symbolic links")]
+    #[tokio::test]
+    async fn what_could_not_be_searched_is_named_not_hidden(
+        #[case] pattern: &str,
+        #[case] unreadable: &str,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::os::unix::fs::symlink("loop", dir.path().join("loop")).expect("symlink");
+        let base = dir.path().display().to_string();
+        let res = run(serde_json::json!({"pattern": pattern, "path": base})).await;
+        assert!(!res.is_error, "{}", res.content);
+        let unreadable = unreadable.replace("{base}", &base);
+        assert_eq!(
+            res.content,
+            format!("no matches found\n\nnot searched:\n{unreadable}")
+        );
     }
 
     #[tokio::test]

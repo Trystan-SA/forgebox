@@ -4,7 +4,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::watch;
 
+use super::Progress;
 use crate::Error;
 
 const MAX_HEAD: usize = 16 * 1024;
@@ -131,18 +133,30 @@ async fn read_response(stream: &mut UnixStream) -> std::io::Result<(u16, String)
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| invalid("no status line"))?;
-    let length = head
+    let length = match head
         .lines()
         .skip(1)
         .filter_map(|line| line.split_once(':'))
         .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
-        .unwrap_or(0);
+    {
+        None => 0,
+        Some((_, value)) => value.trim().parse::<usize>().map_err(|err| {
+            invalid(&format!(
+                "Content-Length {:?} is not a length: {err}",
+                value.trim()
+            ))
+        })?,
+    };
     let mut body = buffer[end + 4..].to_vec();
     while body.len() < length {
         let read = stream.read(&mut chunk).await?;
         if read == 0 {
-            break;
+            let text = format!(
+                "{} [connection closed after {} of {length} body bytes]",
+                String::from_utf8_lossy(&body),
+                body.len()
+            );
+            return Ok((status, text));
         }
         body.extend_from_slice(&chunk[..read]);
     }
@@ -157,8 +171,13 @@ fn invalid(message: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, message)
 }
 
-pub(crate) async fn wait_for_socket(path: &Path, interval: Duration) {
-    while UnixStream::connect(path).await.is_err() {
+pub(crate) async fn wait_for_socket(
+    path: &Path,
+    interval: Duration,
+    progress: &watch::Sender<Progress>,
+) {
+    while let Err(err) = UnixStream::connect(path).await {
+        Progress::failed_attempt(progress, format!("connect {}: {err}", path.display()));
         tokio::time::sleep(interval).await;
     }
 }
@@ -305,11 +324,51 @@ mod tests {
             let listener = UnixListener::bind(&bind).unwrap();
             let _ = listener.accept().await;
         });
+        let (progress, _seen) = watch::channel(Progress::waiting("the socket"));
         tokio::time::timeout(
             Duration::from_secs(5),
-            wait_for_socket(&path, Duration::from_millis(10)),
+            wait_for_socket(&path, Duration::from_millis(10), &progress),
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_socket_keeps_the_error_of_the_last_attempt() {
+        let (_dir, path) = socket();
+        let (progress, seen) = watch::channel(Progress::waiting("the socket"));
+        let waited = tokio::time::timeout(
+            Duration::from_millis(100),
+            wait_for_socket(&path, Duration::from_millis(10), &progress),
+        )
+        .await;
+        assert!(waited.is_err());
+        let last = seen.borrow().last_error.clone().unwrap();
+        assert!(
+            last.starts_with(&format!("connect {}: ", path.display())),
+            "{last}"
+        );
+        assert!(last.contains("No such file or directory"), "{last}");
+    }
+
+    #[rstest]
+    #[case::unparsable_length(
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: ten\r\n\r\n{}",
+        "Content-Length \"ten\" is not a length"
+    )]
+    #[case::body_cut_short(
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 50\r\n\r\nshort",
+        "short [connection closed after 5 of 50 body bytes]"
+    )]
+    #[tokio::test]
+    async fn a_malformed_answer_names_what_is_wrong(
+        #[case] answer: &'static str,
+        #[case] expected: &str,
+    ) {
+        let (_dir, path) = socket();
+        let listener = UnixListener::bind(&path).unwrap();
+        tokio::spawn(serve_once(listener, answer));
+        let err = Client::new(&path).start_instance().await.unwrap_err();
+        assert!(err.to_string().contains(expected), "{err}");
     }
 }

@@ -6,6 +6,7 @@
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import ProviderBadge from '#lib/components/ProviderBadge.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
+	import { failureMessage } from '#lib/work/errors';
 
 	let tasks = $state<Task[]>([]);
 	let loading = $state(true);
@@ -15,7 +16,7 @@
 		try {
 			tasks = await listTasks();
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load';
+			error = failureMessage('Tasks not loaded', err);
 		} finally {
 			loading = false;
 		}

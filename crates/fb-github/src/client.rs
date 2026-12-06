@@ -828,7 +828,7 @@ mod tests {
         let failed = client(&server)
             .repositories("Iv23liClient", &Secret::new("not a key"))
             .await;
-        assert!(matches!(failed, Err(Error::Key)), "{failed:?}");
+        assert!(matches!(failed, Err(Error::Key { .. })), "{failed:?}");
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 

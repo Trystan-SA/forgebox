@@ -1,63 +1,39 @@
-//! Error type of the storage crate.
-
-/// Result alias used inside the crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Storage failures.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The connection pool could not be opened.
     #[error("connect postgres: {0}")]
     Connect(#[source] sqlx::Error),
 
     #[error("postgres migration: {context}: {source}")]
     Migrate {
         context: String,
-        /// Driver error.
         #[source]
         source: sqlx::Error,
     },
 
-    /// A query failed.
     #[error("{context}: {source}")]
     Query {
-        /// What was being attempted, e.g. `create task`.
         context: &'static str,
-        /// Driver error.
         #[source]
         source: sqlx::Error,
     },
 
-    /// A requested record does not exist.
     #[error("{0}: not found")]
     NotFound(&'static str),
 
-    /// The task is not claimed by this worker (never claimed, claim lost to
-    /// another worker, or no longer running). Nothing was written.
     #[error("task {task_id} is not claimed by worker {worker_id}")]
-    NotClaimed {
-        /// The task.
-        task_id: String,
-        /// The worker that tried to act on it.
-        worker_id: String,
-    },
+    NotClaimed { task_id: String, worker_id: String },
 
-    /// A stored value could not be turned into a record field, or the other
-    /// way round.
     #[error("{context}: {message}")]
     Data {
-        /// What was being converted.
         context: &'static str,
-        /// Why it failed.
         message: String,
     },
 
-    /// JSON column encode or decode failure.
     #[error("{context}: {source}")]
     Json {
-        /// What was being converted.
         context: &'static str,
-        /// Underlying error.
         #[source]
         source: serde_json::Error,
     },

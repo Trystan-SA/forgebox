@@ -21,7 +21,6 @@ path = "src/main.rs"
 anyhow.workspace = true
 chrono.workspace = true
 async-trait.workspace = true
-fb-brain.workspace = true
 fb-config.workspace = true
 fb-crypto.workspace = true
 fb-engine.workspace = true

@@ -1,5 +1,3 @@
-//! The plugin registry.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -9,6 +7,7 @@ use fb_sdk::{
     ChannelPlugin, PluginMeta, PluginType, ProviderPlugin, ProviderRecord, ProviderStore,
     ToolPlugin,
 };
+use serde_json::error::Category;
 use serde_json::{Map, Value};
 use tracing::{error, info, warn};
 
@@ -16,8 +15,6 @@ use crate::Error;
 use crate::factory::new_provider;
 use crate::tools::builtin_tool_plugins;
 
-/// A registered provider plus the metadata needed for listing and deletion.
-/// Built-ins have an empty `id`.
 struct ProviderEntry {
     plugin: Arc<dyn ProviderPlugin>,
     id: String,
@@ -31,17 +28,12 @@ struct State {
     tools: BTreeMap<String, Arc<dyn ToolPlugin>>,
 }
 
-/// Holds all loaded plugins indexed by name.
-///
-/// All lists are returned sorted by registry key (Go returned map order). The
-/// lock is held only for map operations, never across an `.await`.
 #[derive(Default)]
 pub struct Registry {
     state: RwLock<State>,
 }
 
 impl Registry {
-    /// Creates an empty registry.
     pub fn new() -> Self {
         Self::default()
     }
@@ -54,10 +46,6 @@ impl Registry {
         self.state.write().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Loads the providers named in the config file, then the built-in tools.
-    ///
-    /// Unknown provider names are skipped with a warning; an `init` failure
-    /// aborts with an error (providers registered so far stay registered).
     pub async fn load_builtins(&self, cfg: &Config) -> Result<(), Error> {
         for (name, settings) in &cfg.providers {
             info!(name = %name, "loading provider plugin");
@@ -88,9 +76,6 @@ impl Registry {
         Ok(())
     }
 
-    /// Loads DB-backed providers, decrypting each row's config. Rows that fail
-    /// (corrupt config, unknown type, duplicate name) are skipped with a
-    /// warning; only a failure to list the rows is an error.
     pub async fn load_from_store(
         &self,
         store: &dyn ProviderStore,
@@ -99,16 +84,18 @@ impl Registry {
         let rows = store.list_providers().await.map_err(Error::ListProviders)?;
         for row in &rows {
             if let Err(e) = self.register_stored_provider(row, sb).await {
-                warn!(id = %row.id, name = %row.name, error = %e, "skipping stored provider");
+                error!(
+                    id = %row.id,
+                    name = %row.name,
+                    provider_type = %row.provider_type,
+                    error = %e,
+                    "stored provider not registered"
+                );
             }
         }
         Ok(())
     }
 
-    /// Decrypts, instantiates and registers one DB row under `row.name`.
-    ///
-    /// Fails if the name is already registered, the config cannot be
-    /// decrypted or parsed, the type is unknown, or `init` fails.
     pub async fn add_stored_provider(
         &self,
         row: &ProviderRecord,
@@ -132,7 +119,9 @@ impl Registry {
             .decrypt(&row.config_encrypted)
             .map_err(Error::DecryptConfig)?;
         let config = serde_json::from_slice::<Option<Map<String, Value>>>(&plain)
-            .map_err(Error::ParseConfig)?
+            .map_err(|err| Error::ParseConfig {
+                reason: unreadable_config(&err),
+            })?
             .unwrap_or_default();
         let provider = new_provider(&row.provider_type)?;
         provider.init(config).await.map_err(Error::Init)?;
@@ -148,8 +137,6 @@ impl Registry {
         Ok(())
     }
 
-    /// Adds a built-in provider under its own `name()`, replacing any provider
-    /// registered under that key (the old one is not shut down).
     pub fn register_provider(&self, p: Arc<dyn ProviderPlugin>) {
         let name = p.name().to_owned();
         self.write().providers.insert(
@@ -162,8 +149,6 @@ impl Registry {
         );
     }
 
-    /// Removes the DB-backed provider with this id and shuts it down. Returns
-    /// false if none matches; built-ins (empty id) never match.
     pub async fn unregister_provider_by_id(&self, id: &str) -> bool {
         let removed = {
             let mut state = self.write();
@@ -183,19 +168,16 @@ impl Registry {
         true
     }
 
-    /// Adds a channel plugin under its `name()`, replacing any previous one.
     pub fn register_channel(&self, c: Arc<dyn ChannelPlugin>) {
         let name = c.name().to_owned();
         self.write().channels.insert(name, c);
     }
 
-    /// Adds a tool plugin under its `name()`, replacing any previous one.
     pub fn register_tool(&self, t: Arc<dyn ToolPlugin>) {
         let name = t.name().to_owned();
         self.write().tools.insert(name, t);
     }
 
-    /// Returns a provider by registry key (name or display label).
     pub fn get_provider(&self, name: &str) -> Result<Arc<dyn ProviderPlugin>, Error> {
         self.read()
             .providers
@@ -206,7 +188,6 @@ impl Registry {
             })
     }
 
-    /// Lists providers sorted by name, with the models each exposes.
     pub fn list_providers(&self) -> Vec<PluginMeta> {
         self.read()
             .providers
@@ -223,12 +204,10 @@ impl Registry {
             .collect()
     }
 
-    /// Lists tools sorted by name.
     pub fn list_tools(&self) -> Vec<Arc<dyn ToolPlugin>> {
         self.read().tools.values().cloned().collect()
     }
 
-    /// Lists channels sorted by name.
     pub fn list_channels(&self) -> Vec<PluginMeta> {
         self.read()
             .channels
@@ -243,8 +222,6 @@ impl Registry {
             .collect()
     }
 
-    /// Shuts down every provider, then every channel (each sorted by name).
-    /// Failures are logged and do not stop the rest.
     pub async fn shutdown(&self) {
         let (providers, channels) = {
             let state = self.read();
@@ -270,6 +247,23 @@ impl Registry {
                 error!(name = %name, error = %e, "channel shutdown error");
             }
         }
+    }
+}
+
+fn unreadable_config(err: &serde_json::Error) -> String {
+    match err.classify() {
+        Category::Data => "the decrypted config is not a JSON object".to_owned(),
+        Category::Syntax => format!(
+            "the decrypted config is not JSON (line {}, column {})",
+            err.line(),
+            err.column()
+        ),
+        Category::Eof => format!(
+            "the decrypted config ends early (line {}, column {})",
+            err.line(),
+            err.column()
+        ),
+        Category::Io => err.to_string(),
     }
 }
 
@@ -432,6 +426,52 @@ mod tests {
         );
     }
 
+    type LoggedEvent = (tracing::Level, BTreeMap<String, String>);
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<LoggedEvent>>>);
+
+    impl Logs {
+        fn at(&self, level: tracing::Level) -> Vec<BTreeMap<String, String>> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(l, _)| *l == level)
+                .map(|(_, fields)| fields.clone())
+                .collect()
+        }
+    }
+
+    struct Fields(BTreeMap<String, String>);
+
+    impl tracing::field::Visit for Fields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().to_owned(), format!("{value:?}"));
+        }
+    }
+
+    impl tracing::Subscriber for Logs {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Fields(BTreeMap::new());
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), fields.0));
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
     #[test]
     fn new_registry_is_empty() {
         let r = Registry::new();
@@ -491,7 +531,7 @@ mod tests {
     async fn unregister_removes_provider() {
         let r = Registry::new();
         let p = MockProvider::named("stored");
-        insert_stored(&r, "stored", p.clone(), "db-row-1", "anthropic");
+        insert_stored(&r, "stored", p.clone(), "db-row-1", "anthropic-api");
 
         assert!(r.unregister_provider_by_id("db-row-1").await);
         assert!(p.shutdown_done.load(Ordering::SeqCst));
@@ -506,7 +546,7 @@ mod tests {
             fail_shutdown: true,
             ..Default::default()
         });
-        insert_stored(&r, "stored", p.clone(), "db-row-1", "anthropic");
+        insert_stored(&r, "stored", p.clone(), "db-row-1", "anthropic-api");
 
         assert!(r.unregister_provider_by_id("db-row-1").await);
         assert!(r.get_provider("stored").is_err());
@@ -558,13 +598,7 @@ mod tests {
 
     #[test]
     fn new_provider_known_types() {
-        for typ in [
-            "anthropic",
-            "anthropic-api",
-            "anthropic-subscription",
-            "openai",
-            "ollama",
-        ] {
+        for typ in ["anthropic-api", "openai", "ollama"] {
             let p = new_provider(typ).unwrap();
             assert_eq!(p.name(), typ);
             assert!(label_for_type(typ).is_some());
@@ -573,20 +607,21 @@ mod tests {
 
     #[test]
     fn new_provider_unknown_type() {
-        let err = new_provider("not-a-real-provider").err().unwrap();
-        assert!(err.to_string().contains("not-a-real-provider"));
-        assert_eq!(
-            err.to_string(),
-            "unknown built-in provider \"not-a-real-provider\""
-        );
+        for typ in ["not-a-real-provider", "anthropic", "anthropic-subscription"] {
+            let err = new_provider(typ).err().unwrap();
+            assert_eq!(
+                err.to_string(),
+                format!("unknown built-in provider \"{typ}\"")
+            );
+        }
     }
 
     #[test]
     fn labels() {
         let cases = [
-            ("anthropic", Some("Anthropic")),
             ("anthropic-api", Some("Anthropic (API)")),
-            ("anthropic-subscription", Some("Anthropic (Subscription)")),
+            ("anthropic", None),
+            ("anthropic-subscription", None),
             ("openai", Some("OpenAI")),
             ("ollama", Some("Ollama")),
             ("nope", None),
@@ -646,7 +681,6 @@ mod tests {
             ("glob", false),
             ("grep", false),
             ("web_fetch", false),
-            ("brain", false),
             ("list_agents", false),
             ("get_agent", false),
             ("create_agent", false),
@@ -689,10 +723,6 @@ mod tests {
         assert!(find("list_agents").schema.get("required").is_none());
         assert!(find("list_providers").schema.get("required").is_none());
         assert_eq!(
-            find("brain").schema["properties"]["action"]["enum"],
-            serde_json::json!(["search", "read", "write", "list", "delete"])
-        );
-        assert_eq!(
             find("create_agent").schema["properties"]["sharing"]["default"],
             "personal"
         );
@@ -708,7 +738,7 @@ mod tests {
 
         let names: Vec<_> = r.list_providers().into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["ollama"]);
-        assert_eq!(r.list_tools().len(), 15);
+        assert_eq!(r.list_tools().len(), 14);
     }
 
     #[tokio::test]
@@ -780,6 +810,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_config_that_cannot_be_parsed_says_why_and_never_shows_its_content() {
+        let sb = secret_box();
+        let r = Registry::new();
+        let cases = [
+            (
+                r#""sk-secret""#,
+                "parse config: the decrypted config is not a JSON object",
+            ),
+            (
+                r#"{"api_key": "sk-secret""#,
+                "parse config: the decrypted config ends early (line 1, column 23)",
+            ),
+            (
+                "sk-secret",
+                "parse config: the decrypted config is not JSON (line 1, column 1)",
+            ),
+        ];
+        for (config, want) in cases {
+            let err = r
+                .add_stored_provider(&row(&sb, "1", "O", "ollama", config), &sb)
+                .await
+                .unwrap_err();
+            assert_eq!(err.to_string(), want, "{config}");
+            assert!(!format!("{err:?}").contains("sk-secret"), "{err:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn stored_null_config_is_empty_map() {
         let sb = secret_box();
         let r = Registry::new();
@@ -808,6 +866,43 @@ mod tests {
         let metas = r.list_providers();
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].id, "1");
+    }
+
+    #[tokio::test]
+    async fn load_from_store_logs_an_error_naming_each_row_it_cannot_register() {
+        let sb = secret_box();
+        let store = FakeStore {
+            rows: vec![
+                row(
+                    &sb,
+                    "row-7",
+                    "Anthropic (Subscription)",
+                    "anthropic-subscription",
+                    "{}",
+                ),
+                row(&sb, "row-8", "Ollama", "ollama", "{}"),
+            ],
+            fail: false,
+        };
+        let logs = Logs::default();
+        let r = Registry::new();
+        {
+            let _guard = tracing::subscriber::set_default(logs.clone());
+            r.load_from_store(&store, &sb).await.unwrap();
+        }
+
+        let errors = logs.at(tracing::Level::ERROR);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0]["id"], "row-7");
+        assert_eq!(errors[0]["name"], "Anthropic (Subscription)");
+        assert_eq!(errors[0]["provider_type"], "anthropic-subscription");
+        assert_eq!(
+            errors[0]["error"],
+            "unknown built-in provider \"anthropic-subscription\""
+        );
+        assert_eq!(errors[0]["message"], "stored provider not registered");
+        let ids: Vec<_> = r.list_providers().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["row-8"]);
     }
 
     #[tokio::test]

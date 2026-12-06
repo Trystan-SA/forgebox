@@ -4,6 +4,10 @@
 	import { onMount, tick } from 'svelte';
 	import type { App } from '#lib/api/types';
 	import { getApp, deleteApp, createTask, getTask } from '#lib/api/client';
+	import { decodeTools } from '#lib/api/tools';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { failureMessage } from '#lib/work/errors';
+	import LoadError from '#lib/components/LoadError.svelte';
 
 	interface ChatMessage {
 		id: string;
@@ -11,22 +15,19 @@
 		content: string;
 		status?: 'pending' | 'running' | 'completed' | 'failed';
 		taskId?: string;
+		refreshError?: string;
 	}
 
 	let app = $state<App | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
+	let toolsError = $state<string | null>(null);
 	let input = $state('');
 	let sending = $state(false);
 	let messages = $state<ChatMessage[]>([]);
 	let messagesEl: HTMLDivElement;
 
 	const id = $derived(page.params.id!);
-
-	function parseTools(tools: string): string[] {
-		try { return JSON.parse(tools); }
-		catch { return []; }
-	}
 
 	function toolLabel(t: string) {
 		if (t === 'database') return 'Database';
@@ -35,10 +36,19 @@
 		return t;
 	}
 
-	onMount(async () => {
+	function intro(name: string, tools: string[]): string {
+		const access = tools.length > 0 ? ` with ${tools.join(', ')} access` : '';
+		return `I'm setting up "${name}"${access} in an isolated VM.\n\nWhat would you like this app to do? Describe the features, data sources, or workflows and I'll build it for you.`;
+	}
+
+	async function load() {
+		loading = true;
+		error = null;
 		try {
 			app = await getApp(id);
-			const tools = parseTools(app.tools).map(toolLabel);
+			const decoded = decodeTools(app.tools);
+			toolsError = decoded.ok ? null : `Tools not read: ${decoded.reason}`;
+			const tools = decoded.ok ? decoded.tools.map(toolLabel) : [];
 			messages = [
 				{
 					id: 'init-user',
@@ -48,15 +58,17 @@
 				{
 					id: 'init-assistant',
 					role: 'assistant',
-					content: `I'm setting up "${app.name}" with ${tools.join(', ')} access in an isolated VM.\n\nWhat would you like this app to do? Describe the features, data sources, or workflows and I'll build it for you.`
+					content: intro(app.name, tools)
 				}
 			];
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load app';
+			error = failureMessage('App not loaded', err);
 		} finally {
 			loading = false;
 		}
-	});
+	}
+
+	onMount(load);
 
 	async function scrollToBottom() {
 		await tick();
@@ -70,18 +82,27 @@
 			attempts++;
 			try {
 				const task = await getTask(taskId);
+				messages[msgIndex] = { ...messages[msgIndex], refreshError: undefined };
 				if (task.status === 'completed') {
 					messages[msgIndex] = { ...messages[msgIndex], content: task.result || 'Done.', status: 'completed' };
 					await scrollToBottom();
 					return;
 				} else if (task.status === 'failed') {
-					messages[msgIndex] = { ...messages[msgIndex], content: task.error || 'Something went wrong.', status: 'failed' };
+					messages[msgIndex] = { ...messages[msgIndex], content: task.error || 'Task failed.', status: 'failed' };
 					await scrollToBottom();
 					return;
 				}
-			} catch { /* keep polling */ }
+			} catch (err) {
+				messages[msgIndex] = { ...messages[msgIndex], refreshError: failureMessage('Status not refreshed', err) };
+			}
 		}
-		messages[msgIndex] = { ...messages[msgIndex], content: 'Timed out waiting for response.', status: 'failed' };
+		const lastError = messages[msgIndex].refreshError;
+		messages[msgIndex] = {
+			...messages[msgIndex],
+			content: lastError ? `Timed out waiting for response. ${lastError}` : 'Timed out waiting for response.',
+			refreshError: undefined,
+			status: 'failed'
+		};
 	}
 
 	async function handleSubmit(e: Event) {
@@ -106,7 +127,7 @@
 			sending = false;
 			pollTask(res.task_id, assistantIndex);
 		} catch (err) {
-			messages[assistantIndex] = { ...messages[assistantIndex], content: err instanceof Error ? err.message : 'Failed to send', status: 'failed' };
+			messages[assistantIndex] = { ...messages[assistantIndex], content: failureMessage('Task not sent', err), status: 'failed' };
 			sending = false;
 		}
 
@@ -126,7 +147,7 @@
 			await deleteApp(app.id);
 			goto('/apps');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to delete';
+			pushToast(failureMessage('App not deleted', err), 'error', 5000);
 		}
 	}
 </script>
@@ -143,7 +164,7 @@
 	<div class="chat chat--started">
 		<div class="chat__messages">
 			<div class="chat__content">
-				<div class="chat__error">{error}</div>
+				<LoadError message={error} onaction={load} />
 				<a href="/apps" class="btn-secondary">Back to Apps</a>
 			</div>
 		</div>
@@ -159,6 +180,9 @@
 
 		<div class="chat__messages" bind:this={messagesEl}>
 			<div class="chat__content">
+				{#if toolsError}
+					<div class="chat__error" role="alert">{toolsError}</div>
+				{/if}
 				<div class="chat__thread">
 					{#each messages as msg}
 						<div class="msg msg--{msg.role}">
@@ -166,7 +190,12 @@
 								{#if msg.status === 'pending'}
 									<span class="msg__creating"><span class="msg__spinner"></span> Thinking...</span>
 								{:else if msg.status === 'running'}
-									<span class="msg__creating"><span class="msg__spinner"></span> Thinking...</span>
+									<span class="msg__status">
+										<span class="msg__creating"><span class="msg__spinner"></span> Thinking...</span>
+										{#if msg.refreshError}
+											<span class="msg__refresh-error" role="status">{msg.refreshError}. Retrying.</span>
+										{/if}
+									</span>
 								{:else}
 									<span class="msg__text">{msg.content}</span>
 								{/if}
@@ -205,7 +234,6 @@
 		display: flex;
 		flex-direction: column;
 		height: 100%;
-		/* fullscreen layout — no margin needed */
 
 		&__messages {
 			flex: 1;
@@ -369,6 +397,17 @@
 			border-top-color: $primary-500;
 			border-radius: 50%;
 			animation: spin 0.7s linear infinite;
+		}
+
+		&__status {
+			display: flex;
+			flex-direction: column;
+			gap: $space-2;
+		}
+
+		&__refresh-error {
+			font-size: $text-xs;
+			color: $error-700;
 		}
 
 		&__failed {

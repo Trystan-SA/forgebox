@@ -3,21 +3,29 @@
 	import type { Agent } from '#lib/api/types';
 	import { listAgents, deleteAgent } from '#lib/api/client';
 	import EmptyState from '#lib/components/EmptyState.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
+	import { decodeTools } from '#lib/api/tools';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { failureMessage } from '#lib/work/errors';
 	import { formatDistanceToNow } from 'date-fns';
 
 	let agents = $state<Agent[]>([]);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 
-	onMount(async () => {
+	async function load() {
+		loading = true;
+		error = null;
 		try {
 			agents = await listAgents();
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load agents';
+			error = failureMessage('Agents not loaded', err);
 		} finally {
 			loading = false;
 		}
-	});
+	}
+
+	onMount(load);
 
 	async function handleDelete(id: string) {
 		if (!confirm('Delete this agent?')) return;
@@ -25,16 +33,7 @@
 			await deleteAgent(id);
 			agents = agents.filter((a) => a.id !== id);
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to delete agent';
-		}
-	}
-
-	function toolCount(toolsJSON: string): number {
-		try {
-			const parsed = JSON.parse(toolsJSON || '[]');
-			return Array.isArray(parsed) ? parsed.length : 0;
-		} catch {
-			return 0;
+			pushToast(failureMessage('Agent not deleted', err), 'error', 5000);
 		}
 	}
 
@@ -57,7 +56,7 @@
 	{#if loading}
 		<p class="page__loading">Loading...</p>
 	{:else if error}
-		<p class="page__error">{error}</p>
+		<LoadError message={error} onaction={load} />
 	{:else if agents.length === 0}
 		<EmptyState
 			title="No agents yet"
@@ -70,7 +69,7 @@
 	{:else}
 		<div class="grid">
 			{#each agents as agent}
-				{@const tc = toolCount(agent.tools)}
+				{@const decoded = decodeTools(agent.tools)}
 				<a href="/agents/{agent.id}" class="card">
 					<div class="card__top">
 						<div class="card__title-row">
@@ -87,8 +86,10 @@
 							{#if agent.model}
 								<span class="card__chip">{agent.model}</span>
 							{/if}
-							{#if tc > 0}
-								<span class="card__chip">{tc} tool{tc > 1 ? 's' : ''}</span>
+							{#if !decoded.ok}
+								<span class="card__chip card__chip--error" title={decoded.reason}>Tools unreadable</span>
+							{:else if decoded.tools.length > 0}
+								<span class="card__chip">{decoded.tools.length} tool{decoded.tools.length > 1 ? 's' : ''}</span>
 							{/if}
 						</div>
 					</div>
@@ -120,7 +121,6 @@
 		}
 
 		&__loading { color: $neutral-500; }
-		&__error { color: $error-600; }
 	}
 
 	.grid {
@@ -175,6 +175,11 @@
 			background: $neutral-100;
 			padding: 2px 6px;
 			border-radius: $radius-sm;
+
+			&--error {
+				color: $error-700;
+				background: $error-50;
+			}
 		}
 
 		&__badge {

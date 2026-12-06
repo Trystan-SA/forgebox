@@ -4,44 +4,28 @@
 	import { createProvider } from '#lib/api/client';
 	import { refreshProviders } from '#lib/stores/providers.svelte';
 	import type { ProviderType } from '#lib/api/types';
+	import { failureMessage } from '#lib/work/errors';
 
 	type ProviderOption = {
 		value: ProviderType;
 		label: string;
 		placeholder: string;
-		credentialLabel: string;
-		credentialField: 'api_key' | 'token' | null;
-		hint?: string;
+		credentialField: 'api_key' | null;
 		showBaseUrl: boolean;
 	};
 
-	// Labels here mirror the canonical labels in
-	// internal/plugins/labels.go — the gateway derives the display name
-	// from the type, so what you pick on the left is what you'll see in
-	// the model selector.
 	const providerOptions: ProviderOption[] = [
 		{
 			value: 'anthropic-api',
 			label: 'Anthropic (API)',
 			placeholder: 'sk-ant-api-...',
-			credentialLabel: 'API Key',
 			credentialField: 'api_key',
-			showBaseUrl: false
-		},
-		{
-			value: 'anthropic-subscription',
-			label: 'Anthropic (Subscription)',
-			placeholder: 'sk-ant-oat01-...',
-			credentialLabel: 'OAuth Setup Token',
-			credentialField: 'token',
-			hint: 'Generate a token by running `claude setup-token` with the official Claude CLI while logged into your Claude Max account.',
 			showBaseUrl: false
 		},
 		{
 			value: 'openai',
 			label: 'OpenAI',
 			placeholder: 'sk-...',
-			credentialLabel: 'API Key',
 			credentialField: 'api_key',
 			showBaseUrl: false
 		},
@@ -49,7 +33,6 @@
 			value: 'ollama',
 			label: 'Ollama',
 			placeholder: 'No key required',
-			credentialLabel: 'API Key',
 			credentialField: null,
 			showBaseUrl: true
 		}
@@ -82,7 +65,7 @@
 			pushToast('Provider added', 'success');
 			goto('/settings?tab=providers');
 		} catch (err) {
-			pushToast(err instanceof Error ? err.message : 'Failed to save', 'error', 5000);
+			pushToast(failureMessage('Provider not added', err), 'error', 5000);
 			saving = false;
 		}
 	}
@@ -120,7 +103,7 @@
 		<section class="sec">
 			{#if selected.credentialField}
 				<label class="fld">
-					<span class="fld__lbl">{selected.credentialLabel}</span>
+					<span class="fld__lbl">API Key</span>
 					<input
 						class="fld__input"
 						type="password"
@@ -130,9 +113,6 @@
 						disabled={saving}
 						autocomplete="off"
 					/>
-					{#if selected.hint}
-						<span class="fld__hint">{selected.hint}</span>
-					{/if}
 				</label>
 			{/if}
 
@@ -287,12 +267,6 @@
 			font-size: $text-sm;
 			padding: 7px $space-3;
 			border-radius: $radius-md;
-		}
-
-		&__hint {
-			font-size: 11px;
-			color: $neutral-500;
-			line-height: 1.4;
 		}
 	}
 </style>

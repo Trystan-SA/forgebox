@@ -181,7 +181,10 @@ async fn a_sign_in_github_cannot_start_is_a_502() {
     app.github.lock().device = Some(Err(GitHubFailure::Status(503)));
     let reply = call(&app, Method::POST, "/api/v1/github/device", None).await;
     assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(reply.error(), "GitHub request failed");
+    assert_eq!(
+        reply.error(),
+        "GitHub request failed: GitHub answered 503 to fake call"
+    );
 }
 
 #[rstest]
@@ -254,10 +257,13 @@ async fn signing_in_with_the_same_account_again_keeps_one_connection() {
 }
 
 #[rstest]
-#[case::status(GitHubFailure::Status(503))]
-#[case::refused(GitHubFailure::Device)]
+#[case::status(GitHubFailure::Status(503), "GitHub answered 503 to fake call")]
+#[case::refused(GitHubFailure::Device, "GitHub refused the sign-in")]
 #[tokio::test]
-async fn a_poll_github_cannot_answer_is_a_502_and_stores_nothing(#[case] failure: GitHubFailure) {
+async fn a_poll_github_cannot_answer_is_a_502_and_stores_nothing(
+    #[case] failure: GitHubFailure,
+    #[case] reason: &str,
+) {
     let logs = Logs::default();
     let _guard = logs.capture();
     let app = shared();
@@ -267,7 +273,7 @@ async fn a_poll_github_cannot_answer_is_a_502_and_stores_nothing(#[case] failure
     let reply = poll(&app, &handle).await;
 
     assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(reply.error(), "GitHub request failed");
+    assert_eq!(reply.error(), format!("GitHub request failed: {reason}"));
     assert!(app.github_connections.lock().is_empty());
     assert_nothing_hidden(&reply.text());
     assert_nothing_hidden(&logs.text());
@@ -286,7 +292,10 @@ async fn a_handle_past_its_lifetime_is_refused_before_any_call_to_github() {
     let reply = poll(&app, &handle).await;
 
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.error(), "handle is not a current GitHub sign-in");
+    assert_eq!(
+        reply.error(),
+        "handle is not a current GitHub sign-in: it has expired"
+    );
     assert!(app.github.lock().polled.is_empty());
 }
 
@@ -309,7 +318,14 @@ async fn a_forged_handle_never_reaches_github(#[case] handle: &str) {
     let app = shared();
     let reply = poll(&app, handle).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.error(), "handle is not a current GitHub sign-in");
+    assert!(
+        reply.error().starts_with(
+            "handle is not a current GitHub sign-in: it was not sealed by this server: "
+        ),
+        "{}",
+        reply.error()
+    );
+    assert_nothing_hidden(&reply.text());
     assert!(app.github.lock().polled.is_empty());
 }
 
@@ -324,6 +340,10 @@ async fn a_handle_sealed_with_another_key_is_refused() {
     });
     let reply = poll(&other, &handle).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply.error(),
+        "handle is not a current GitHub sign-in: it was not sealed by this server: decrypt: message authentication failed"
+    );
     assert!(other.github.lock().polled.is_empty());
 }
 
@@ -425,7 +445,10 @@ async fn a_connection_github_refuses_fails_the_listing_and_names_it() {
     let reply = get(&app, "/api/v1/github/repositories").await;
 
     assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(reply.error(), "GitHub request failed for login-one");
+    assert_eq!(
+        reply.error(),
+        "GitHub request failed for login-one: GitHub answered 401 to fake call"
+    );
     assert_nothing_hidden(&reply.text());
     assert_nothing_hidden(&logs.text());
 }
@@ -441,7 +464,10 @@ async fn a_token_sealed_with_another_key_is_not_sent_to_github() {
     let reply = get(&app, "/api/v1/github/repositories").await;
 
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), "failed to open the GitHub connection");
+    assert_eq!(
+        reply.error(),
+        "failed to open the GitHub connection of login-one: decrypt: message authentication failed"
+    );
     assert!(app.github.lock().tokens.is_empty());
 }
 
@@ -471,7 +497,10 @@ async fn a_store_failure_is_a_500(
     app.github_connections.fail.store(true, Ordering::SeqCst);
     let reply = call(&app, method, path, None).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), message);
+    assert_eq!(
+        reply.error(),
+        format!("{message}: fake GitHub connection store: database is down")
+    );
 }
 
 #[tokio::test]
@@ -488,6 +517,9 @@ async fn a_connection_that_cannot_be_stored_is_a_500() {
     let reply = poll(&app, &handle).await;
 
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), "failed to store the GitHub connection");
+    assert_eq!(
+        reply.error(),
+        "failed to store the GitHub connection: fake GitHub connection store: database is down"
+    );
     assert_nothing_hidden(&reply.text());
 }

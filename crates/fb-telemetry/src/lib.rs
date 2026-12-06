@@ -1,83 +1,115 @@
-//! Telemetry setup. Everything here is a stub: no OpenTelemetry yet, matching
-//! the Go package. Tracing helpers return a guard whose `end` does nothing.
+use std::env::VarError;
 
 use fb_config::Telemetry;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::ParseError;
 
-/// Handle for a span; ending it is currently a no-op.
+const FILTER_VARIABLE: &str = "RUST_LOG";
+const DEFAULT_FILTER: &str = "info";
+
 #[derive(Debug)]
 #[must_use = "call end() when the traced operation finishes"]
 pub struct SpanGuard(());
 
 impl SpanGuard {
-    /// Ends the span.
     pub fn end(self) {}
 }
 
-/// Errors from [`init`]. No variant exists yet.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {}
-
-/// Installs the process-wide `tracing` subscriber: one JSON object per line on
-/// stderr (specs architecture rule 5), filtered by `RUST_LOG` (default
-/// `info`). Call once, first thing in `main`; later calls are ignored.
-pub fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    // An error means a subscriber is already installed: keep it.
-    let _ = tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .try_init();
+pub enum Error {
+    #[error("{FILTER_VARIABLE} is not valid UTF-8")]
+    FilterNotUnicode,
+    #[error("{FILTER_VARIABLE} {directives:?} is not a log filter: {source}")]
+    Filter {
+        directives: String,
+        #[source]
+        source: ParseError,
+    },
+    #[error("install the JSON logger: {0}")]
+    Install(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
-/// Sets up tracing and metrics exporters. No-op when no OTLP endpoint is set.
-///
-/// # Errors
-///
-/// Never fails today; the `Result` mirrors the Go signature.
+pub fn init_logging() -> Result<(), Error> {
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(filter(std::env::var(FILTER_VARIABLE))?)
+        .with_writer(std::io::stderr)
+        .try_init()
+        .map_err(Error::Install)
+}
+
+fn filter(value: Result<String, VarError>) -> Result<EnvFilter, Error> {
+    match value {
+        Ok(directives) => {
+            EnvFilter::try_new(&directives).map_err(|source| Error::Filter { directives, source })
+        }
+        Err(VarError::NotPresent) => Ok(EnvFilter::new(DEFAULT_FILTER)),
+        Err(VarError::NotUnicode(_)) => Err(Error::FilterNotUnicode),
+    }
+}
+
 pub fn init(cfg: &Telemetry) -> Result<(), Error> {
     if cfg.otlp_endpoint.is_empty() {
         tracing::debug!("telemetry disabled (no OTLP endpoint)");
         return Ok(());
     }
 
-    // TODO: initialize the OpenTelemetry SDK:
-    // - tracer provider with OTLP gRPC exporter
-    // - meter provider with OTLP gRPC exporter or Prometheus
-    // - set global providers, store a shutdown function
-
     tracing::info!(endpoint = %cfg.otlp_endpoint, "telemetry initialized");
     Ok(())
 }
 
-/// Flushes pending telemetry and closes exporters (nothing is registered yet).
 pub fn shutdown() {}
 
-/// Records a span for VM boot time.
-pub fn trace_vm_boot(vm_id: &str) -> SpanGuard {
-    let _ = vm_id;
-    // TODO: start a span "vm.boot" on tracer "forgebox.vm".
+pub fn trace_vm_boot(_vm_id: &str) -> SpanGuard {
     SpanGuard(())
 }
 
-/// Records a span for tool execution.
-pub fn trace_tool_exec(tool_name: &str) -> SpanGuard {
-    let _ = tool_name;
-    // TODO: start a span "tool.exec" on tracer "forgebox.tool".
+pub fn trace_tool_exec(_tool_name: &str) -> SpanGuard {
     SpanGuard(())
 }
 
-/// Records a span for an LLM provider call.
-pub fn trace_provider_call(provider: &str, model: &str) -> SpanGuard {
-    let _ = (provider, model);
-    // TODO: start a span "provider.call" on tracer "forgebox.provider".
+pub fn trace_provider_call(_provider: &str, _model: &str) -> SpanGuard {
     SpanGuard(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_filter_comes_from_rust_log_or_defaults_to_info() {
+        let cases: [(Result<String, VarError>, &str); 3] = [
+            (Err(VarError::NotPresent), "info"),
+            (Ok("debug".to_owned()), "debug"),
+            (Ok("fb_gateway=trace".to_owned()), "fb_gateway=trace"),
+        ];
+        for (value, want) in cases {
+            let got = filter(value.clone()).unwrap_or_else(|err| panic!("{value:?}: {err}"));
+            assert_eq!(got.to_string(), want, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_rust_log_that_cannot_be_used_is_an_error_that_says_why() {
+        let cases: [(Result<String, VarError>, &str); 3] = [
+            (
+                Ok("!bad".to_owned()),
+                "RUST_LOG \"!bad\" is not a log filter: invalid filter directive",
+            ),
+            (
+                Ok("fb_gateway=loud".to_owned()),
+                "RUST_LOG \"fb_gateway=loud\" is not a log filter: ",
+            ),
+            (
+                Err(VarError::NotUnicode("x".into())),
+                "RUST_LOG is not valid UTF-8",
+            ),
+        ];
+        for (value, want) in cases {
+            let err = filter(value.clone()).map(|_| ()).unwrap_err();
+            assert!(err.to_string().starts_with(want), "{value:?}: {err}");
+        }
+    }
 
     #[test]
     fn init_is_noop_without_endpoint() {
@@ -104,6 +136,6 @@ mod tests {
     fn trace_helpers_return_endable_guards() {
         trace_vm_boot("vm-1").end();
         trace_tool_exec("bash").end();
-        trace_provider_call("anthropic", "claude").end();
+        trace_provider_call("anthropic-api", "claude").end();
     }
 }

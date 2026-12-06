@@ -28,10 +28,18 @@ struct CreateTask {
     network_access: bool,
 }
 
-/// `POST /api/v1/tasks`: records the task as pending and hands it to the
-/// in-process worker, if there is one (specs 14.3.3: the gateway never runs a
-/// task itself). The answer is the Go one, `202 {"status":"running",
-/// "task_id":...}`, so the dashboard starts polling at once.
+fn timeout_of(raw: &str) -> Result<Option<std::time::Duration>, ApiError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let timeout = fb_config::duration::parse(raw).map_err(|err| {
+        ApiError::bad_request(format!(
+            "timeout must be a duration such as \"90s\" or \"5m\": {err}"
+        ))
+    })?;
+    Ok(Some(timeout).filter(|d| !d.is_zero()))
+}
+
 pub(super) async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -41,10 +49,7 @@ pub(super) async fn create(
     if req.prompt.is_empty() {
         return Err(ApiError::bad_request("prompt is required"));
     }
-    // An unparsable timeout means "default", as in Go (error ignored).
-    let timeout = fb_config::duration::parse(&req.timeout)
-        .ok()
-        .filter(|d| !d.is_zero());
+    let timeout = timeout_of(&req.timeout)?;
 
     let task_id = uuid::Uuid::new_v4().to_string();
     let record = TaskRecord {
@@ -57,11 +62,8 @@ pub(super) async fn create(
         created_at: Utc::now(),
         ..TaskRecord::default()
     };
-    // Persist before anything runs so GET /tasks/{id} answers the
-    // dashboard's poll at once.
     if let Err(err) = state.deps.store.create_task(&record).await {
-        tracing::error!(task_id = %task_id, error = %err, "create task record");
-        return Err(ApiError::internal("failed to create task"));
+        return Err(ApiError::internal("failed to create task", &err));
     }
 
     if let Some(dispatcher) = &state.deps.dispatcher {
@@ -86,21 +88,17 @@ pub(super) async fn create(
     ))
 }
 
-/// `GET /api/v1/tasks/{id}`.
 pub(super) async fn get_one(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     match state.deps.store.get_task(&id).await {
         Ok(task) => Ok(json_response(StatusCode::OK, &task)),
         Err(err) => Err(ApiError::from_lookup(
             &err,
-            "get task",
             "task not found",
             "failed to get task",
         )),
     }
 }
 
-/// `DELETE /api/v1/tasks/{id}`. A stub in Go (it never canceled anything)
-/// and still one: the engine has no cancellation entry point yet.
 pub(super) async fn cancel(Path(id): Path<String>) -> ApiResult {
     Ok(json_response(
         StatusCode::OK,
@@ -108,7 +106,6 @@ pub(super) async fn cancel(Path(id): Path<String>) -> ApiResult {
     ))
 }
 
-/// `GET /api/v1/tasks`: the caller's 50 latest.
 pub(super) async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult {
     let filter = TaskFilter {
         user_id: Some(caller.user_id),
@@ -117,9 +114,6 @@ pub(super) async fn list(State(state): State<AppState>, caller: Caller) -> ApiRe
     };
     match state.deps.store.list_tasks(&filter).await {
         Ok(tasks) => Ok(json_response(StatusCode::OK, &tasks)),
-        Err(err) => {
-            tracing::error!(error = %err, "list tasks");
-            Err(ApiError::internal("failed to list tasks"))
-        }
+        Err(err) => Err(ApiError::internal("failed to list tasks", &err)),
     }
 }

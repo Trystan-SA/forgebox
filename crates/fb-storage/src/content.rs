@@ -1,5 +1,3 @@
-//! Automations, apps, providers and agents.
-
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fb_sdk::{
@@ -14,9 +12,6 @@ use crate::error::{Error, Result};
 use crate::rows::{get, require, text};
 use crate::store::PgStore;
 
-/// Visibility rule shared by automations, apps and agents: the creator, the
-/// whole org, or the team stored in the user's `team_ids` column. The user id
-/// is bound twice because the SQL text uses it twice.
 fn push_visibility(qb: &mut QueryBuilder<Postgres>, user_id: &str) {
     qb.push(" AND (created_by = ")
         .push_bind(user_id.to_owned())
@@ -30,8 +25,6 @@ fn push_limit(qb: &mut QueryBuilder<Postgres>, limit: i64) {
         qb.push(" LIMIT ").push_bind(limit);
     }
 }
-
-// --- Automations ---
 
 const AUTOMATION_COLUMNS: &str = "id, name, description, created_by, sharing, team_id, trigger_config, nodes, edges, enabled, created_at, updated_at";
 
@@ -143,8 +136,6 @@ impl AutomationStore for PgStore {
         Ok(rows.iter().map(automation_row).collect::<Result<_>>()?)
     }
 }
-
-// --- Apps ---
 
 const APP_COLUMNS: &str = "id, name, description, created_by, sharing, team_id, status, tools, config, url, enabled, created_at, updated_at";
 
@@ -259,8 +250,6 @@ impl AppStore for PgStore {
     }
 }
 
-// --- Providers ---
-
 const PROVIDER_COLUMNS: &str = "id, type, name, config_encrypted, created_at, updated_at";
 
 fn provider_row(row: &PgRow) -> Result<ProviderRecord> {
@@ -276,10 +265,6 @@ fn provider_row(row: &PgRow) -> Result<ProviderRecord> {
 }
 
 impl PgStore {
-    /// Inserts a provider and returns the stored record. A blank id is
-    /// generated and zero timestamps are set to now, as the Go store did by
-    /// mutating its argument. `config_encrypted` is stored as given (an
-    /// `fb-crypto` envelope).
     pub async fn insert_provider(&self, p: &ProviderRecord) -> Result<ProviderRecord> {
         let now = Utc::now();
         let mut stored = p.clone();
@@ -308,8 +293,6 @@ impl PgStore {
         Ok(stored)
     }
 
-    /// Updates a provider, stamping `updated_at` with now, and returns the
-    /// stored record.
     pub async fn modify_provider(&self, p: &ProviderRecord) -> Result<ProviderRecord> {
         let mut stored = p.clone();
         stored.updated_at = Utc::now();
@@ -330,7 +313,6 @@ impl PgStore {
 
 #[async_trait]
 impl ProviderStore for PgStore {
-    /// See [`PgStore::insert_provider`] to learn the generated id.
     async fn create_provider(&self, p: &ProviderRecord) -> fb_sdk::Result<()> {
         self.insert_provider(p).await?;
         Ok(())
@@ -372,8 +354,6 @@ impl ProviderStore for PgStore {
     }
 }
 
-// --- Agents ---
-
 const AGENT_COLUMNS: &str = "id, name, description, system_prompt, provider, model, tools, sharing, team_id, created_by, created_at, updated_at";
 
 fn agent_row(row: &PgRow) -> Result<AgentRecord> {
@@ -394,8 +374,6 @@ fn agent_row(row: &PgRow) -> Result<AgentRecord> {
     })
 }
 
-/// When `user_id` is `None` the visibility filter is skipped and every agent
-/// is returned (background jobs, admin tooling).
 pub(crate) fn list_agents_query(filter: &AgentFilter) -> QueryBuilder<Postgres> {
     let mut qb = QueryBuilder::new(format!("SELECT {AGENT_COLUMNS} FROM agents WHERE 1=1"));
     if let Some(user_id) = &filter.user_id {
@@ -407,8 +385,6 @@ pub(crate) fn list_agents_query(filter: &AgentFilter) -> QueryBuilder<Postgres> 
 }
 
 impl PgStore {
-    /// Inserts an agent and returns the stored record. A blank id is
-    /// generated and zero timestamps are set to now.
     pub async fn insert_agent(&self, agent: &AgentRecord) -> Result<AgentRecord> {
         let now = Utc::now();
         let mut stored = agent.clone();
@@ -443,8 +419,6 @@ impl PgStore {
         Ok(stored)
     }
 
-    /// Updates the mutable fields of an agent, stamping `updated_at` with
-    /// now, and returns the stored record.
     pub async fn modify_agent(&self, agent: &AgentRecord) -> Result<AgentRecord> {
         let mut stored = agent.clone();
         stored.updated_at = Utc::now();
@@ -471,7 +445,6 @@ impl PgStore {
 
 #[async_trait]
 impl AgentStore for PgStore {
-    /// See [`PgStore::insert_agent`] to learn the generated id.
     async fn create_agent(&self, agent: &AgentRecord) -> fb_sdk::Result<()> {
         self.insert_agent(agent).await?;
         Ok(())

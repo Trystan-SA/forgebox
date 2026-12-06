@@ -1,5 +1,4 @@
-//! `bash` tool: runs a shell command with `bash -c`.
-
+use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -13,7 +12,6 @@ use super::{CancellationToken, Tool, ToolError, ToolResult, parse_input};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Executes shell commands inside the VM.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BashTool;
 
@@ -21,80 +19,114 @@ pub struct BashTool;
 #[serde(default)]
 struct Input {
     command: String,
-    /// Seconds.
     timeout: i64,
 }
 
-/// Captured outcome of a finished (or killed) child process.
 pub(crate) struct Captured {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
-    /// Exit code; `-1` when killed by a signal or never started (Go's `ExitCode()`).
     pub code: i32,
-    /// Whether the process started and exited with status 0.
     pub success: bool,
+    pub killed: bool,
+    pub problems: Vec<String>,
 }
 
-async fn read_all<R: AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
+type Collected = (Vec<u8>, Option<String>);
+
+async fn read_all<R: AsyncRead + Unpin>(stream: &'static str, mut reader: R) -> Collected {
     let mut buf = Vec::new();
-    if let Err(err) = reader.read_to_end(&mut buf).await {
-        warn!(error = %err, "failed to read child output");
+    match reader.read_to_end(&mut buf).await {
+        Ok(_) => (buf, None),
+        Err(err) => {
+            warn!(stream, error = %err, "failed to read child output");
+            let problem = format!("reading {stream} failed after {} bytes: {err}", buf.len());
+            (buf, Some(problem))
+        }
     }
-    buf
 }
 
-/// Runs `cmd`, capturing stdout and stderr; kills the child when `ctx` is cancelled.
 pub(crate) async fn run_captured(mut cmd: Command, ctx: &CancellationToken) -> Captured {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    let program = cmd.as_std().get_program().to_string_lossy().into_owned();
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(err) => {
-            warn!(error = %err, "failed to start command");
+            warn!(program = %program, error = %err, "failed to start command");
             return Captured {
                 stdout: Vec::new(),
                 stderr: Vec::new(),
                 code: -1,
                 success: false,
+                killed: false,
+                problems: vec![format!("{program} could not start: {err}")],
             };
         }
     };
-    let stdout = child.stdout.take().map(|s| tokio::spawn(read_all(s)));
-    let stderr = child.stderr.take().map(|s| tokio::spawn(read_all(s)));
+    let stdout = child
+        .stdout
+        .take()
+        .map(|s| tokio::spawn(read_all("stdout", s)));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|s| tokio::spawn(read_all("stderr", s)));
 
+    let mut problems = Vec::new();
+    let mut killed = false;
     let status = tokio::select! {
         status = child.wait() => status,
         () = ctx.cancelled() => {
+            killed = true;
             if let Err(err) = child.kill().await {
-                warn!(error = %err, "failed to kill command");
+                warn!(program = %program, error = %err, "failed to kill command");
+                problems.push(format!("killing {program} failed: {err}"));
             }
             child.wait().await
         }
     };
     let (code, success) = match status {
-        Ok(status) => (status.code().unwrap_or(-1), status.success()),
+        Ok(status) => {
+            if let Some(signal) = status.signal().filter(|_| !killed) {
+                problems.push(format!("killed by signal {signal}"));
+            }
+            (status.code().unwrap_or(-1), status.success())
+        }
         Err(err) => {
-            warn!(error = %err, "failed to wait for command");
+            warn!(program = %program, error = %err, "failed to wait for command");
+            problems.push(format!("waiting for {program} failed: {err}"));
             (-1, false)
         }
     };
+    let (stdout, stdout_problem) = join_output("stdout", stdout).await;
+    let (stderr, stderr_problem) = join_output("stderr", stderr).await;
+    problems.extend(stdout_problem);
+    problems.extend(stderr_problem);
     Captured {
-        stdout: join_output(stdout).await,
-        stderr: join_output(stderr).await,
+        stdout,
+        stderr,
         code,
         success,
+        killed,
+        problems,
     }
 }
 
-async fn join_output(handle: Option<tokio::task::JoinHandle<Vec<u8>>>) -> Vec<u8> {
+async fn join_output(
+    stream: &'static str,
+    handle: Option<tokio::task::JoinHandle<Collected>>,
+) -> Collected {
     match handle {
         Some(handle) => handle.await.unwrap_or_else(|err| {
-            warn!(error = %err, "output reader failed");
-            Vec::new()
+            warn!(stream, error = %err, "output reader failed");
+            (
+                Vec::new(),
+                Some(format!("the {stream} reader stopped: {err}")),
+            )
         }),
-        None => Vec::new(),
+        None => (Vec::new(), None),
     }
 }
 
@@ -136,11 +168,34 @@ impl Tool for BashTool {
             output.push('\n');
             output.push_str(&String::from_utf8_lossy(&captured.stderr));
         }
+        let mut reasons = Vec::new();
+        if captured.killed {
+            reasons.push(if ctx.is_cancelled() {
+                "cancelled, the command was killed".to_owned()
+            } else {
+                format!(
+                    "timed out after {} s, the command was killed",
+                    timeout.as_secs()
+                )
+            });
+        }
+        reasons.extend(captured.problems);
+        let reasons = reasons.join("; ");
         if !captured.success {
+            let reasons = if reasons.is_empty() {
+                reasons
+            } else {
+                format!(" ({reasons})")
+            };
             return Ok(ToolResult::error(format!(
-                "exit code {}\n{output}",
+                "exit code {}{reasons}\n{output}",
                 captured.code
             )));
+        }
+        if !reasons.is_empty() {
+            output.push_str("\n[");
+            output.push_str(&reasons);
+            output.push(']');
         }
         Ok(ToolResult::ok(output))
     }
@@ -204,8 +259,48 @@ mod tests {
         let started = std::time::Instant::now();
         let res = run(r#"{"command":"echo start; sleep 30","timeout":1}"#).await;
         assert!(res.is_error);
-        assert_eq!(res.content, "exit code -1\nstart\n");
+        assert_eq!(
+            res.content,
+            "exit code -1 (timed out after 1 s, the command was killed)\nstart\n"
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[rstest::rstest]
+    #[case::exit_code(r#"{"command":"echo boom; exit 3"}"#, "exit code 3\nboom\n")]
+    #[case::signal(
+        r#"{"command":"echo going; kill -TERM $$"}"#,
+        "exit code -1 (killed by signal 15)\ngoing\n"
+    )]
+    #[case::timeout(
+        r#"{"command":"sleep 30","timeout":1}"#,
+        "exit code -1 (timed out after 1 s, the command was killed)\n"
+    )]
+    #[tokio::test]
+    async fn a_failed_command_says_why_it_ended(#[case] input: &str, #[case] expected: &str) {
+        let res = run(input).await;
+        assert!(res.is_error);
+        assert_eq!(res.content, expected);
+    }
+
+    #[rstest::rstest]
+    #[case::missing_program("/nonexistent/fb-agent-program")]
+    #[tokio::test]
+    async fn a_program_that_cannot_start_is_named_with_the_os_error(#[case] program: &str) {
+        let captured = run_captured(Command::new(program), &CancellationToken::new()).await;
+        assert!(!captured.success);
+        assert_eq!(captured.code, -1);
+        assert_eq!(captured.problems.len(), 1, "{:?}", captured.problems);
+        assert!(
+            captured.problems[0].starts_with(&format!("{program} could not start: ")),
+            "{:?}",
+            captured.problems
+        );
+        assert!(
+            captured.problems[0].contains("No such file or directory"),
+            "{:?}",
+            captured.problems
+        );
     }
 
     #[tokio::test]
@@ -222,5 +317,11 @@ mod tests {
             .expect("execute");
         assert!(res.is_error);
         assert!(res.content.starts_with("exit code -1"));
+        assert!(
+            res.content
+                .starts_with("exit code -1 (cancelled, the command was killed)\n"),
+            "{}",
+            res.content
+        );
     }
 }

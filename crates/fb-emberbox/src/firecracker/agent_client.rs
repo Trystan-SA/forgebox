@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::sync::watch;
 
+use super::Progress;
 use crate::{Error, ExecResult};
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -53,8 +55,14 @@ pub(crate) async fn probe(uds_path: &Path, port: u32) -> Result<(), Error> {
     connect(uds_path, port).await.map(drop)
 }
 
-pub(crate) async fn wait_for_agent(uds_path: &Path, port: u32, interval: Duration) {
-    while probe(uds_path, port).await.is_err() {
+pub(crate) async fn wait_for_agent(
+    uds_path: &Path,
+    port: u32,
+    interval: Duration,
+    progress: &watch::Sender<Progress>,
+) {
+    while let Err(err) = probe(uds_path, port).await {
+        Progress::failed_attempt(progress, err);
         tokio::time::sleep(interval).await;
     }
 }
@@ -94,7 +102,7 @@ async fn round_trip(
         .get_mut()
         .write_all(&request)
         .await
-        .map_err(|err| Error::Agent(format!("encode request: {err}")))?;
+        .map_err(|err| Error::Agent(format!("send request for tool {tool}: {err}")))?;
     let response = read_response(&mut reader).await?;
     Ok(ExecResult {
         content: response.output,
@@ -363,11 +371,39 @@ mod tests {
             reader.get_mut().write_all(b"OK 1\n").await.unwrap();
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
+        let (progress, _seen) = watch::channel(Progress::waiting("the agent"));
         tokio::time::timeout(
             Duration::from_secs(5),
-            wait_for_agent(&path, 10000, Duration::from_millis(20)),
+            wait_for_agent(&path, 10000, Duration::from_millis(20), &progress),
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_agent_keeps_the_error_of_the_last_attempt() {
+        let (_dir, path) = socket();
+        let listener = UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                read_line(&mut reader).await;
+                reader
+                    .get_mut()
+                    .write_all(b"REJECTED 10000\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        let (progress, seen) = watch::channel(Progress::waiting("the agent"));
+        let waited = tokio::time::timeout(
+            Duration::from_millis(200),
+            wait_for_agent(&path, 10000, Duration::from_millis(20), &progress),
+        )
+        .await;
+        assert!(waited.is_err());
+        let last = seen.borrow().last_error.clone().unwrap();
+        assert_eq!(last, "agent: vsock CONNECT refused: \"REJECTED 10000\"");
     }
 }

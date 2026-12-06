@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { auth, isAuthenticated } from '#lib/stores/auth';
+	import { auth, isAuthenticated, sessionNotice } from '#lib/stores/auth';
+	import { failureMessage } from '#lib/work/errors';
 	import { goto } from '$app/navigation';
 
 	let email = $state('');
@@ -23,7 +24,7 @@
 		try {
 			await auth.login(email.trim(), password.trim());
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Login failed';
+			error = failureMessage('Not signed in', err);
 		} finally {
 			loading = false;
 		}
@@ -41,7 +42,9 @@
 		</div>
 
 		{#if error}
-			<div class="login__error">{error}</div>
+			<div class="login__error" role="alert">{error}</div>
+		{:else if $sessionNotice}
+			<div class="login__error" role="alert">{$sessionNotice}</div>
 		{/if}
 
 		<form class="login__form" onsubmit={handleSubmit}>

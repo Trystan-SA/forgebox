@@ -1,18 +1,12 @@
-//! Tests against a live PostgreSQL with the pgvector extension.
-//!
-//! Run with `FORGEBOX_TEST_DATABASE_URL=postgres://... cargo test -p
-//! fb-storage --features integration`. Every test uses fresh random ids, so
-//! tests share one database without cleaning it.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use fb_sdk::{
     AgentFilter, AgentRecord, AgentStore, AppFilter, AppRecord, AppStatus, AppStore, AuditEntry,
-    AuditFilter, AuditStore, AutomationFilter, AutomationRecord, AutomationStore, BrainFile,
-    BrainGraph, BrainLink, BrainRecord, BrainStore, DreamProposal, DreamProposalStatus, Error,
-    GraphCluster, GraphNode, Message, ProviderRecord, ProviderStore, SessionFilter, SessionRecord,
-    SessionStore, TaskFilter, TaskRecord, TaskStatus, TaskStore, UserRecord, UserStore,
+    AuditFilter, AuditStore, AutomationFilter, AutomationRecord, AutomationStore, Error, Message,
+    ProviderRecord, ProviderStore, SessionFilter, SessionRecord, SessionStore, TaskFilter,
+    TaskRecord, TaskStatus, TaskStore, UserRecord, UserStore,
     provider::{ToolCall, ToolResult},
 };
 use fb_storage::PgStore;
@@ -30,13 +24,24 @@ fn id(prefix: &str) -> String {
     format!("{prefix}-{}", Uuid::new_v4())
 }
 
-/// Postgres keeps microseconds; chrono keeps nanoseconds.
 fn now() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(6)
 }
 
 fn is_not_found<T: std::fmt::Debug>(res: fb_sdk::Result<T>) -> bool {
     matches!(res, Err(Error::NotFound(_)))
+}
+
+async fn new_task(s: &PgStore) -> TaskRecord {
+    let task = TaskRecord {
+        id: id("t"),
+        prompt: "busy".into(),
+        user_id: id("u"),
+        created_at: now(),
+        ..TaskRecord::default()
+    };
+    s.create_task(&task).await.unwrap();
+    task
 }
 
 #[tokio::test]
@@ -61,19 +66,16 @@ async fn concurrent_migrations_do_not_race() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_migration_gives_way_to_writes_in_flight() {
     let s = store().await;
-    let brain = new_brain(&s).await;
     let migrating = Arc::new(AtomicBool::new(true));
 
     let mut writers = Vec::new();
-    for n in 0..4 {
-        let f = file(&brain, &format!("busy-{n}"), Vec::new());
-        s.create_file(&f).await.unwrap();
+    for _ in 0..4 {
+        let task = new_task(&s).await;
         let (s, migrating) = (s.clone(), Arc::clone(&migrating));
         writers.push(tokio::spawn(async move {
-            let tags = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
             let mut written = 0;
             while migrating.load(Ordering::Relaxed) {
-                s.set_file_hashtags(&f.id, &tags).await?;
+                s.update_task(&task).await?;
                 written += 1;
             }
             Ok::<u32, Error>(written)
@@ -98,11 +100,9 @@ async fn a_migration_gives_way_to_writes_in_flight() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_migration_blocked_by_a_held_lock_lets_writes_through_and_ends_once_it_is_free() {
     let s = store().await;
-    let brain = new_brain(&s).await;
-    let f = file(&brain, "written-meanwhile", Vec::new());
-    s.create_file(&f).await.unwrap();
+    let task = new_task(&s).await;
     let mut holder = s.pool().begin().await.unwrap();
-    sqlx::query("LOCK TABLE brain_hashtags IN ROW EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE tasks IN ROW EXCLUSIVE MODE")
         .execute(&mut *holder)
         .await
         .unwrap();
@@ -116,13 +116,10 @@ async fn a_migration_blocked_by_a_held_lock_lets_writes_through_and_ends_once_it
         !migration.is_finished(),
         "the migration neither passed the locked table nor gave up"
     );
-    tokio::time::timeout(
-        std::time::Duration::from_millis(1500),
-        s.set_file_hashtags(&f.id, &["meanwhile".to_owned()]),
-    )
-    .await
-    .expect("a write stalled behind the waiting migration")
-    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_millis(1500), s.update_task(&task))
+        .await
+        .expect("a write stalled behind the waiting migration")
+        .unwrap();
     assert!(!migration.is_finished());
 
     holder.commit().await.unwrap();
@@ -137,7 +134,7 @@ async fn task_lifecycle() {
         id: id("t"),
         status: TaskStatus::Pending,
         prompt: "do it".into(),
-        provider: "anthropic".into(),
+        provider: "anthropic-api".into(),
         model: "m".into(),
         user_id: user.clone(),
         session_id: "s".into(),
@@ -536,282 +533,6 @@ async fn agents_visibility_and_generated_fields() {
     assert!(stored.updated_at >= personal.updated_at);
     s.delete_agent(&personal.id).await.unwrap();
     assert!(is_not_found(s.get_agent(&personal.id).await));
-}
-
-async fn new_brain(s: &PgStore) -> BrainRecord {
-    let brain = BrainRecord {
-        id: id("b"),
-        automation_id: id("au"),
-        embedding_provider: "openai".into(),
-        embedding_model: "m".into(),
-        embedding_dimension: 3,
-        created_at: now(),
-        updated_at: now(),
-    };
-    s.create_brain(&brain).await.unwrap();
-    brain
-}
-
-fn file(brain: &BrainRecord, title: &str, embedding: Vec<f32>) -> BrainFile {
-    BrainFile {
-        id: id("f"),
-        brain_id: brain.id.clone(),
-        title: title.into(),
-        content: format!("content of {title}"),
-        embedding,
-        cluster_id: Some(2),
-        created_at: now(),
-        updated_at: now(),
-        created_by: "agent".into(),
-    }
-}
-
-#[tokio::test]
-async fn brain_crud() {
-    let s = store().await;
-    let brain = new_brain(&s).await;
-    assert_eq!(s.get_brain(&brain.id).await.unwrap(), brain);
-    assert_eq!(
-        s.get_brain_by_automation(&brain.automation_id)
-            .await
-            .unwrap(),
-        brain
-    );
-
-    let mut changed = brain.clone();
-    changed.embedding_model = "other".into();
-    changed.embedding_dimension = 8;
-    s.update_brain(&changed).await.unwrap();
-    let got = s.get_brain(&brain.id).await.unwrap();
-    assert_eq!(
-        (got.embedding_model.as_str(), got.embedding_dimension),
-        ("other", 8)
-    );
-
-    s.delete_brain(&brain.id).await.unwrap();
-    assert!(is_not_found(s.get_brain(&brain.id).await));
-}
-
-#[tokio::test]
-async fn brain_files_archive_and_hard_delete() {
-    let s = store().await;
-    let brain = new_brain(&s).await;
-    let f = file(&brain, "alpha", vec![1.0, 0.0, 0.0]);
-    s.create_file(&f).await.unwrap();
-
-    let mut got = s.get_file(&f.id).await.unwrap();
-    assert_eq!(got.title, "alpha");
-    assert_eq!(got.cluster_id, Some(2));
-    assert!(got.embedding.is_empty(), "embedding is not read back");
-    got.content = "new".into();
-    got.cluster_id = None;
-    s.update_file(&got).await.unwrap();
-    assert_eq!(s.get_file(&f.id).await.unwrap().content, "new");
-    assert_eq!(s.list_files(&brain.id).await.unwrap().len(), 1);
-
-    s.delete_file(&f.id).await.unwrap();
-    assert!(is_not_found(s.get_file(&f.id).await));
-    assert!(s.list_files(&brain.id).await.unwrap().is_empty());
-    let expired = s
-        .list_expired_archived_files(Utc::now() + Duration::seconds(5))
-        .await
-        .unwrap();
-    assert!(expired.iter().any(|x| x.id == f.id));
-    let not_yet = s
-        .list_expired_archived_files(Utc::now() - Duration::days(1))
-        .await
-        .unwrap();
-    assert!(!not_yet.iter().any(|x| x.id == f.id));
-
-    s.hard_delete_file(&f.id).await.unwrap();
-    let expired = s
-        .list_expired_archived_files(Utc::now() + Duration::seconds(5))
-        .await
-        .unwrap();
-    assert!(!expired.iter().any(|x| x.id == f.id));
-}
-
-#[tokio::test]
-async fn search_by_embedding_orders_by_similarity() {
-    let s = store().await;
-    let brain = new_brain(&s).await;
-    let near = file(&brain, "near", vec![1.0, 0.0, 0.0]);
-    let far = file(&brain, "far", vec![0.0, 1.0, 0.0]);
-    let none = file(&brain, "none", Vec::new());
-    let archived = file(&brain, "archived", vec![1.0, 0.0, 0.0]);
-    for f in [&near, &far, &none, &archived] {
-        s.create_file(f).await.unwrap();
-    }
-    s.delete_file(&archived.id).await.unwrap();
-
-    let hits = s
-        .search_by_embedding(&brain.id, &[1.0, 0.0, 0.0], 10)
-        .await
-        .unwrap();
-    let titles: Vec<_> = hits.iter().map(|h| h.file.title.as_str()).collect();
-    assert_eq!(titles, ["near", "far"]);
-    assert!((hits[0].score - 1.0).abs() < 1e-6);
-    assert!(hits[1].score.abs() < 1e-6);
-    let one = s
-        .search_by_embedding(&brain.id, &[1.0, 0.0, 0.0], 1)
-        .await
-        .unwrap();
-    assert_eq!(one.len(), 1);
-}
-
-#[tokio::test]
-async fn hashtags_are_replaced_atomically() {
-    let s = store().await;
-    let brain = new_brain(&s).await;
-    let a = file(&brain, "a", Vec::new());
-    let b = file(&brain, "b", Vec::new());
-    s.create_file(&a).await.unwrap();
-    s.create_file(&b).await.unwrap();
-
-    let tags = |v: &[&str]| v.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
-    s.set_file_hashtags(&a.id, &tags(&["x", "y", "x"]))
-        .await
-        .unwrap();
-    s.set_file_hashtags(&b.id, &tags(&["y", "z"]))
-        .await
-        .unwrap();
-    assert_eq!(s.get_file_hashtags(&a.id).await.unwrap(), tags(&["x", "y"]));
-    assert_eq!(
-        s.list_hashtags(&brain.id).await.unwrap(),
-        tags(&["x", "y", "z"])
-    );
-
-    s.set_file_hashtags(&a.id, &tags(&["q"])).await.unwrap();
-    assert_eq!(s.get_file_hashtags(&a.id).await.unwrap(), tags(&["q"]));
-    s.delete_file(&b.id).await.unwrap();
-    assert_eq!(s.list_hashtags(&brain.id).await.unwrap(), tags(&["q"]));
-}
-
-#[tokio::test]
-async fn links_graph_and_title_resolution() {
-    let s = store().await;
-    let brain = new_brain(&s).await;
-    let a = file(&brain, "A", Vec::new());
-    let b = file(&brain, "B", Vec::new());
-    let c = file(&brain, "C", Vec::new());
-    for f in [&a, &b, &c] {
-        s.create_file(f).await.unwrap();
-    }
-    s.set_file_links(&a.id, &[b.id.clone(), c.id.clone(), b.id.clone()])
-        .await
-        .unwrap();
-    assert_eq!(s.get_file_links(&brain.id).await.unwrap().len(), 2);
-    s.set_file_links(&a.id, std::slice::from_ref(&b.id))
-        .await
-        .unwrap();
-    assert_eq!(
-        s.get_file_links(&brain.id).await.unwrap(),
-        [BrainLink {
-            source_file_id: a.id.clone(),
-            target_file_id: b.id.clone()
-        }]
-    );
-
-    let graph = BrainGraph {
-        brain_id: brain.id.clone(),
-        clusters: vec![GraphCluster {
-            id: 1,
-            color: "#fff".into(),
-            label: "l".into(),
-        }],
-        nodes: vec![GraphNode {
-            file_id: a.id.clone(),
-            title: "A".into(),
-            x: 1.5,
-            y: -2.0,
-            cluster_id: 1,
-            hashtags: vec!["t".into()],
-        }],
-        links: Vec::new(),
-        computed_at: now(),
-    };
-    s.save_graph(&graph).await.unwrap();
-    let got = s.get_graph(&brain.id).await.unwrap();
-    assert_eq!(got.clusters, graph.clusters);
-    assert_eq!(got.nodes, graph.nodes);
-    assert_eq!(got.computed_at, graph.computed_at);
-    assert_eq!(got.links.len(), 1);
-
-    let mut newer = graph.clone();
-    newer.nodes.clear();
-    s.save_graph(&newer).await.unwrap();
-    assert!(s.get_graph(&brain.id).await.unwrap().nodes.is_empty());
-    assert!(is_not_found(s.get_graph("missing").await));
-
-    let titles = ["A".to_owned(), "C".to_owned(), "nope".to_owned()];
-    let resolved = s
-        .resolve_file_ids_by_title(&brain.id, &titles)
-        .await
-        .unwrap();
-    assert_eq!(resolved.len(), 2);
-    assert_eq!(resolved["A"], a.id);
-    assert_eq!(resolved["C"], c.id);
-    assert!(
-        s.resolve_file_ids_by_title(&brain.id, &[])
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    s.delete_file(&c.id).await.unwrap();
-    assert_eq!(
-        s.resolve_file_ids_by_title(&brain.id, &titles)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn dream_proposals() {
-    let s = store().await;
-    let brain = new_brain(&s).await;
-    let older = DreamProposal {
-        id: id("d"),
-        brain_id: brain.id.clone(),
-        snapshot: r#"{"files":1}"#.into(),
-        changes: r#"[{"action":"delete","file_id":"x","reason":"dup"}]"#.into(),
-        summary: "old".into(),
-        status: DreamProposalStatus::Pending,
-        created_at: now() - Duration::seconds(10),
-        ..DreamProposal::default()
-    };
-    let newer = DreamProposal {
-        id: id("d"),
-        summary: "new".into(),
-        created_at: now(),
-        ..older.clone()
-    };
-    s.create_dream_proposal(&older).await.unwrap();
-    s.create_dream_proposal(&newer).await.unwrap();
-
-    let got = s.get_dream_proposal(&older.id).await.unwrap();
-    assert_eq!(got.summary, "old");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&got.changes).unwrap(),
-        serde_json::from_str::<serde_json::Value>(&older.changes).unwrap()
-    );
-    assert!(got.resolved_at.is_none());
-
-    let listed = s.list_dream_proposals(&brain.id).await.unwrap();
-    let order: Vec<_> = listed.iter().map(|p| p.summary.as_str()).collect();
-    assert_eq!(order, ["new", "old"]);
-    assert!(listed[0].changes.is_empty(), "list omits blobs, as in Go");
-
-    s.update_dream_proposal_status(&older.id, DreamProposalStatus::Approved, "user-1")
-        .await
-        .unwrap();
-    let got = s.get_dream_proposal(&older.id).await.unwrap();
-    assert_eq!(got.status, DreamProposalStatus::Approved);
-    assert_eq!(got.resolved_by, "user-1");
-    assert!(got.resolved_at.is_some());
-    assert!(is_not_found(s.get_dream_proposal("missing").await));
 }
 
 #[tokio::test]

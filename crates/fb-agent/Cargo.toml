@@ -34,5 +34,6 @@ rustls-native-certs = "0.8.5"
 rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12"] }
 
 [dev-dependencies]
+rstest = "0.26"
 tempfile = "3"
 wiremock = "0.6"

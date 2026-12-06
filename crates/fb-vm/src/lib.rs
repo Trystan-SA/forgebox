@@ -1,9 +1,3 @@
-//! Host-side orchestrator of tool execution environments.
-//!
-//! Mode `"local"` runs tools in-process with no isolation (development only).
-//! Mode `"firecracker"` is a pool of microVMs, but VM boot and the call to the in-VM
-//! agent are still stubs, as in the Go code.
-
 mod container;
 mod git;
 mod local;

@@ -203,7 +203,10 @@ async fn list_rejects_an_unknown_place() {
     let app = TestApp::new();
     let reply = get(&app, "/api/v1/units?place=shelf").await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.error(), "place must be workbench or factory");
+    assert_eq!(
+        reply.error(),
+        "place must be workbench or factory (place: unknown value \"shelf\")"
+    );
 }
 
 #[rstest]
@@ -768,5 +771,8 @@ async fn store_failures_are_500(
     app.work.fail.store(true, Ordering::SeqCst);
     let reply = call(&app, method, path, body).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), error);
+    assert_eq!(
+        reply.error(),
+        format!("{error}: fake work store: database is down")
+    );
 }

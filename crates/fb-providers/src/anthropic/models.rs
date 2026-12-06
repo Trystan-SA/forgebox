@@ -1,9 +1,5 @@
-//! Shared Anthropic model catalog.
-
 use fb_sdk::Model;
 
-/// Anthropic model catalog, most powerful first (spec 3.3.3). Shared by the
-/// API-key and subscription providers.
 pub fn models() -> Vec<Model> {
     let m = |id: &str, name: &str, max_out: i64| Model {
         id: id.into(),

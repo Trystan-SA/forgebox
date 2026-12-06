@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { connectGitHub } from '#lib/api/client';
 	import { STATE_KEY, returned } from '#lib/work/github';
+	import { failureMessage } from '#lib/work/errors';
 
 	let error = $state<string | null>(null);
 
@@ -22,7 +23,7 @@
 			const app = await connectGitHub(code);
 			window.location.assign(app.install_url);
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'GitHub not connected';
+			error = failureMessage('GitHub not connected', err);
 		}
 	});
 </script>

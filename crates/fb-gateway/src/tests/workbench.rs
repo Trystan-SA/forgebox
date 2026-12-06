@@ -326,6 +326,10 @@ async fn the_preview_needs_credentials() {
         ))
         .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.error(),
+        "invalid token: the preview needs a bearer token or a preview token in its path"
+    );
 }
 
 #[tokio::test]
@@ -498,6 +502,10 @@ async fn an_expired_token_is_401() {
         ))
         .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.error(),
+        "invalid token: the preview token has expired"
+    );
 }
 
 #[tokio::test]
@@ -533,6 +541,10 @@ async fn a_bad_token_in_the_path_is_401(#[case] uri: &str) {
     let (app, _) = previewing(State::Ready, ME).await;
     let reply = app.send(raw(Method::GET, uri, &[], "")).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.error(),
+        "invalid token: the preview token was not sealed by this server: envelope too short"
+    );
 }
 
 #[tokio::test]
@@ -543,6 +555,10 @@ async fn a_token_of_another_session_is_401() {
         .replace("/sessions/s1/", "/sessions/s2/");
     let reply = app.send(raw(Method::GET, &url, &[], "")).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.error(),
+        "invalid token: the preview token is for another session"
+    );
 }
 
 #[tokio::test]
@@ -625,6 +641,50 @@ async fn a_project_that_does_not_answer_is_502() {
         ))
         .await;
     assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert!(
+        reply
+            .error()
+            .starts_with("the project did not answer: error sending request"),
+        "{}",
+        reply.error()
+    );
+}
+
+#[tokio::test]
+async fn a_project_without_an_address_is_502_and_says_why() {
+    let (app, fake) = previewing(State::Ready, ME).await;
+    *fake.address.lock().unwrap() = None;
+    let reply = app
+        .send(raw(
+            Method::GET,
+            "/api/v1/workbench/sessions/s1/preview/",
+            &[("authorization", BEARER)],
+            "",
+        ))
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(reply.error(), "the project is not reachable: no address");
+}
+
+#[tokio::test]
+async fn a_preview_whose_unit_cannot_be_read_is_500_and_says_why() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    app.work
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let reply = app
+        .send(raw(
+            Method::GET,
+            "/api/v1/workbench/sessions/s1/preview/",
+            &[("authorization", BEARER)],
+            "",
+        ))
+        .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.error(),
+        "failed to get the unit of work: fake work store: database is down"
+    );
 }
 
 mod terminal {
@@ -690,6 +750,19 @@ mod terminal {
                 Some(Ok(Message::Text(text))) => panic!("unexpected text {text}"),
                 Some(Ok(_)) => {}
                 other => panic!("expected close {code}, got {other:?}"),
+            }
+        }
+    }
+
+    async fn close_frame(socket: &mut Socket) -> (u16, String) {
+        loop {
+            match timeout(WAIT, socket.next()).await.unwrap() {
+                Some(Ok(Message::Close(Some(frame)))) => {
+                    return (u16::from(frame.code), frame.reason.as_str().to_owned());
+                }
+                Some(Ok(Message::Text(text))) => panic!("unexpected text {text}"),
+                Some(Ok(_)) => {}
+                other => panic!("expected a close frame, got {other:?}"),
             }
         }
     }
@@ -824,6 +897,53 @@ mod terminal {
         let mut socket = connect(&app, id).await;
         auth(&mut socket).await;
         expect_close(&mut socket, 4004).await;
+    }
+
+    #[rstest]
+    #[case::not_an_auth("{}", "the first message must be of type auth, not \"\"")]
+    #[case::empty_token(r#"{"type":"auth","payload":{"token":""}}"#, "the auth token is empty")]
+    #[case::not_json(
+        "nope",
+        "the first message is not a JSON envelope: expected ident at line 1 column 2"
+    )]
+    #[tokio::test]
+    async fn a_failed_handshake_says_why_in_the_close_frame(
+        #[case] first: &str,
+        #[case] reason: &str,
+    ) {
+        let (app, _) = ready_app();
+        let mut socket = connect(&app, "s1").await;
+        socket.send(Message::text(first)).await.unwrap();
+        assert_eq!(
+            close_frame(&mut socket).await,
+            (CLOSE_AUTH, reason.to_owned())
+        );
+    }
+
+    const CLOSE_AUTH: u16 = 4001;
+
+    #[rstest]
+    #[case::unknown_session("nope", false, 4004, "no ready session nope on your workbench")]
+    #[case::store_down(
+        "s1",
+        true,
+        1011,
+        "failed to get the unit of work: fake work store: database is down"
+    )]
+    #[tokio::test]
+    async fn a_terminal_that_cannot_open_says_why_in_the_close_frame(
+        #[case] id: &str,
+        #[case] store_down: bool,
+        #[case] code: u16,
+        #[case] reason: &str,
+    ) {
+        let (app, _) = ready_app();
+        app.work
+            .fail
+            .store(store_down, std::sync::atomic::Ordering::SeqCst);
+        let mut socket = connect(&app, id).await;
+        auth(&mut socket).await;
+        assert_eq!(close_frame(&mut socket).await, (code, reason.to_owned()));
     }
 
     #[tokio::test]

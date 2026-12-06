@@ -1,10 +1,3 @@
-//! Tests of the engine (port of `internal/engine/integration_management_test.go`
-//! and new tests for the journal, the claim and the resume).
-//!
-//! Providers, tools and the journal are small fakes with behaviour; the
-//! queue, the sandbox and the task tokens are `mockall` mocks. PostgreSQL is
-//! not involved (see `tests/integration.rs`).
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,8 +25,6 @@ use crate::error::Error;
 use crate::events::{Event, EventType};
 use crate::ports::{MockSandbox, MockTaskTokens, SandboxError};
 use crate::{Approvals, RunReport};
-
-// ---- fakes ---------------------------------------------------------------
 
 type Reply = std::result::Result<CompletionResponse, String>;
 
@@ -168,13 +159,10 @@ impl AuditStore for NullAudit {
     }
 }
 
-/// In-memory journal with the fence of the PostgreSQL one.
 #[derive(Default)]
 struct MemJournal {
     steps: Mutex<Vec<StepRecord>>,
-    /// Fail every append after this many rows.
     fail_after: Mutex<Option<usize>>,
-    /// Behave as if the claim was taken over.
     not_claimed: Mutex<bool>,
 }
 
@@ -196,7 +184,6 @@ impl MemJournal {
         self.steps.lock().unwrap().clone()
     }
 
-    /// `type/status` of each row, for ordering assertions.
     fn shape(&self) -> Vec<String> {
         self.all()
             .iter()
@@ -243,12 +230,9 @@ impl JournalStore for MemJournal {
     }
 }
 
-/// A driver error without a database.
 fn sqlx_unavailable() -> sqlx::Error {
     sqlx::Error::PoolTimedOut
 }
-
-// ---- journal builders (rows written by an earlier worker) -----------------
 
 fn row(ty: StepType, status: StepStatus, input: Value, output: Option<Value>) -> NewStep {
     NewStep {
@@ -311,8 +295,6 @@ fn old_tool(id: &str, name: &str, status: StepStatus, content: Option<&str>) -> 
         content.map(|c| json!({"content": c, "is_error": false, "outcome": "executed"})),
     )
 }
-
-// ---- harness ---------------------------------------------------------------
 
 fn tool_call_reply(content: &str, id: &str, name: &str) -> Reply {
     Ok(CompletionResponse {
@@ -468,8 +450,6 @@ fn types(events: &[Event]) -> Vec<EventType> {
     events.iter().map(|e| e.event_type).collect()
 }
 
-// ---- tests -------------------------------------------------------------------
-
 #[tokio::test]
 async fn plain_run_completes_and_is_journaled() {
     let provider = FakeProvider::scripted(vec![text_reply("done")]);
@@ -583,7 +563,6 @@ async fn tool_call_is_written_around_its_execution() {
     let permission = &journal.of_type(StepType::PermissionDecision)[0].step;
     assert_eq!(permission.output.as_ref().unwrap()["allowed"], true);
 
-    // The second request carries the tool result rebuilt from the journal.
     let second = provider.request(1);
     assert_eq!(second.messages.len(), 3);
     assert_eq!(second.messages[1].tool_calls[0].id, "c1");
@@ -601,7 +580,6 @@ async fn tool_call_is_written_around_its_execution() {
     );
 }
 
-/// Port of `TestDestructiveToolApprovalGate`.
 #[tokio::test]
 async fn destructive_tool_approval_gate() {
     for decision in [false, true] {
@@ -771,7 +749,7 @@ async fn permission_denied_skips_execution() {
         action: "deny".into(),
         reason: "bash is off".into(),
     }];
-    allow_alloc(&mut h.sandbox); // execute has no expectation: a call panics
+    allow_alloc(&mut h.sandbox);
     let (engine, journal, provider, _) = h.engine();
     let (tx, rx) = mpsc::channel(64);
     let events = collect(rx);
@@ -861,7 +839,6 @@ async fn provider_failure_fails_the_run() {
 async fn unknown_provider_fails_before_a_vm_is_booted() {
     let provider = FakeProvider::scripted(vec![]);
     let h = Harness::new(provider, Arc::default());
-    // No allocate/release expectation: touching the sandbox would panic.
     let (engine, ..) = h.engine();
     let mut missing = task();
     missing.provider = "nope".into();
@@ -1047,8 +1024,6 @@ async fn resume_reexecutes_an_in_doubt_tool_that_is_not_destructive() {
     let resume = &journal.all()[4].step;
     assert_eq!(resume.output.as_ref().unwrap()["event"], "resume");
     assert_eq!(resume.worker_id, "w-1");
-    // No second permission check for the call that was already allowed, and
-    // the old rows are untouched (append-only).
     assert!(journal.of_type(StepType::PermissionDecision).is_empty());
     assert_eq!(journal.all()[2].step.status, StepStatus::Started);
     assert_eq!(
@@ -1080,7 +1055,7 @@ async fn resume_does_not_rerun_a_destructive_in_doubt_tool_without_a_person() {
         name: "fake_destructive",
         destructive: true,
     }];
-    allow_alloc(&mut h.sandbox); // execute has no expectation
+    allow_alloc(&mut h.sandbox);
     let (engine, journal, provider, _) = h.engine();
 
     let report = engine
@@ -1158,7 +1133,7 @@ async fn resume_after_finished_tools_runs_nothing_again() {
     ]);
     let provider = FakeProvider::scripted(vec![text_reply("done")]);
     let mut h = Harness::new(provider, journal);
-    allow_alloc(&mut h.sandbox); // execute has no expectation
+    allow_alloc(&mut h.sandbox);
     let (engine, _, provider, _) = h.engine();
     let report = engine
         .run_claimed(task(), &TaskOptions::default())
@@ -1176,7 +1151,6 @@ async fn resume_after_the_final_response_only_finishes_the_task() {
     let journal = MemJournal::with(vec![old_start(), old_llm("all done", None), old_lost()]);
     let provider = FakeProvider::scripted(vec![]);
     let h = Harness::new(provider, journal);
-    // Neither the provider nor the sandbox may be touched.
     let (engine, _, provider, finished) = h.engine();
     let report = engine
         .run_claimed(task(), &TaskOptions::default())
@@ -1225,8 +1199,6 @@ async fn lost_claim_stops_the_run_without_writing() {
     h.heartbeat_ok = false;
     allow_alloc(&mut h.sandbox);
     let (engine, journal, ..) = h.engine();
-    // The mock queue has no `finish` call to make: a finish would be recorded
-    // in `finished`; the assertion below checks it stayed empty.
     let err = tokio::time::timeout(
         Duration::from_secs(5),
         engine.run_claimed(task(), &TaskOptions::default()),
@@ -1262,11 +1234,10 @@ async fn a_fenced_journal_write_means_the_claim_is_lost() {
 #[tokio::test]
 async fn a_journal_that_cannot_be_written_stops_the_run_before_any_tool() {
     let journal = Arc::new(MemJournal::default());
-    // The control step and the LLM step succeed; the permission step does not.
     *journal.fail_after.lock().unwrap() = Some(2);
     let provider = FakeProvider::scripted(vec![tool_call_reply("c", "c1", "bash")]);
     let mut h = Harness::new(provider, journal);
-    allow_alloc(&mut h.sandbox); // execute has no expectation: no untraced step
+    allow_alloc(&mut h.sandbox);
     let (engine, journal, ..) = h.engine();
     let err = engine
         .run_claimed(task(), &TaskOptions::default())

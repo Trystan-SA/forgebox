@@ -1,5 +1,3 @@
-//! Vendor-agnostic credential strategies and secret-reference resolution.
-
 mod apikey;
 mod oauth;
 mod secretref;
@@ -12,9 +10,6 @@ use reqwest::header::HeaderMap;
 
 use crate::error::Result;
 
-/// A credential-application strategy: mutates the outgoing headers with
-/// whatever the vendor requires. Called per request, before send.
 pub trait Auth: Send + Sync {
-    /// Adds credentials to the headers, replacing any existing value.
     fn apply(&self, headers: &mut HeaderMap) -> Result<()>;
 }

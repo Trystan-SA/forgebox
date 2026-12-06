@@ -43,6 +43,7 @@ import type {
 } from './types';
 import { getBaseUrl } from '#lib/platform';
 import { forgetSession, shouldSignOut } from './session';
+import { ApiError, describeRequest, serverMessage } from './error';
 import { subscribe as subscribeSocket } from '#lib/stores/socket.svelte';
 
 function getToken(): string | null {
@@ -50,13 +51,10 @@ function getToken(): string | null {
 	return localStorage.getItem('forgebox_token');
 }
 
-export class ApiError extends Error {
-	status: number;
+export { ApiError };
 
-	constructor(message: string, status: number) {
-		super(message);
-		this.status = status;
-	}
+async function failed(res: Response, path: string, method: string | undefined): Promise<ApiError> {
+	return new ApiError(describeRequest(path, method), res.status, serverMessage(await res.text()));
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -76,14 +74,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 		if (shouldSignOut(res.status, token !== null, path)) {
 			forgetSession(localStorage, (path) => window.location.assign(path));
 		}
-		const body = await res.json().catch(() => ({}));
-		throw new ApiError(body.error || `HTTP ${res.status}`, res.status);
+		throw await failed(res, path, init?.method);
 	}
 
 	return res.json();
 }
 
-// --- Setup ---
 export async function checkSetupStatus(): Promise<SetupStatusResponse> {
 	return request('/setup/status');
 }
@@ -95,7 +91,6 @@ export async function setupAccount(req: SetupRequest): Promise<SetupResponse> {
 	});
 }
 
-// --- Auth ---
 export async function login(req: LoginRequest): Promise<LoginResponse> {
 	return request('/auth/login', {
 		method: 'POST',
@@ -103,7 +98,6 @@ export async function login(req: LoginRequest): Promise<LoginResponse> {
 	});
 }
 
-// --- Tasks ---
 export async function createTask(
 	req: CreateTaskRequest
 ): Promise<{ task_id: string; status: string }> {
@@ -127,11 +121,7 @@ export async function cancelTask(
 	return request(`/tasks/${id}`, { method: 'DELETE' });
 }
 
-export function streamTask(
-	id: string,
-	onEvent: (event: TaskEvent) => void,
-	_onError?: (error: Error) => void
-): () => void {
+export function streamTask(id: string, onEvent: (event: TaskEvent) => void): () => void {
 	type TokenPayload = { task_id: string; delta: string };
 	type StatusPayload = { task_id: string; status?: TaskEvent['status']; error?: string };
 
@@ -190,7 +180,6 @@ export function streamTask(
 	};
 }
 
-// --- Sessions ---
 export async function listSessions(): Promise<Session[]> {
 	return (await request<Session[] | null>('/sessions')) ?? [];
 }
@@ -209,7 +198,6 @@ export async function sendMessage(
 	});
 }
 
-// --- Providers ---
 export async function listProviders(): Promise<Provider[]> {
 	return (await request<Provider[] | null>('/providers')) ?? [];
 }
@@ -229,7 +217,6 @@ export async function listTools(): Promise<ToolSchema[]> {
 	return (await request<ToolSchema[] | null>('/tools')) ?? [];
 }
 
-// --- Automations ---
 export async function listAutomations(): Promise<Automation[]> {
 	return (await request<Automation[] | null>('/automations')) ?? [];
 }
@@ -248,15 +235,13 @@ export async function getAutomation(id: string): Promise<Automation> {
 export async function getAutomationYaml(id: string): Promise<string> {
 	const base = getBaseUrl();
 	const token = getToken();
-	const res = await fetch(`${base}/automations/${id}/yaml`, {
+	const path = `/automations/${id}/yaml`;
+	const res = await fetch(`${base}${path}`, {
 		headers: {
 			...(token ? { Authorization: `Bearer ${token}` } : {})
 		}
 	});
-	if (!res.ok) {
-		const body = await res.json().catch(() => ({}));
-		throw new Error(body.error || `HTTP ${res.status}`);
-	}
+	if (!res.ok) throw await failed(res, path, 'GET');
 	return res.text();
 }
 
@@ -271,7 +256,6 @@ export async function deleteAutomation(id: string): Promise<{ status: string }> 
 	return request(`/automations/${id}`, { method: 'DELETE' });
 }
 
-// --- Agents ---
 export async function listAgents(): Promise<Agent[]> {
 	return (await request<Agent[] | null>('/agents')) ?? [];
 }
@@ -298,7 +282,6 @@ export async function deleteAgent(id: string): Promise<{ status: string }> {
 	return request(`/agents/${id}`, { method: 'DELETE' });
 }
 
-// --- Apps ---
 export async function listApps(): Promise<App[]> {
 	return (await request<App[] | null>('/apps')) ?? [];
 }
@@ -325,7 +308,6 @@ export async function deleteApp(id: string): Promise<{ status: string }> {
 	return request(`/apps/${id}`, { method: 'DELETE' });
 }
 
-// --- Audit ---
 export async function listAuditEntries(): Promise<AuditEntry[]> {
 	return (await request<AuditEntry[] | null>('/audit')) ?? [];
 }

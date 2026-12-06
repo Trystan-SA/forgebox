@@ -1,6 +1,3 @@
-//! Ollama local provider (`ollama`). Streaming is a single-shot wrapper over
-//! `complete`; tools are not sent.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,14 +22,12 @@ struct State {
     client: reqwest::Client,
 }
 
-/// The `ollama` provider.
 #[derive(Default)]
 pub struct Provider {
     state: Mutex<Option<Arc<State>>>,
 }
 
 impl Provider {
-    /// Creates an unconfigured provider; call `init` before use.
     pub fn new() -> Self {
         Self::default()
     }

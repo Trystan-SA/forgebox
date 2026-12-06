@@ -1,6 +1,3 @@
-//! Shared Anthropic `/v1/messages` protocol used by the anthropic-api and
-//! anthropic-subscription providers.
-
 mod betas;
 mod stream;
 mod wire;
@@ -17,8 +14,7 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
 
 pub use betas::{
-    API_KEY_BETAS, BETA_CLAUDE_CODE, BETA_CONTEXT_1M, BETA_FINE_GRAINED_TOOL_STREAMING,
-    BETA_INTERLEAVED_THINKING, BETA_OAUTH, OAUTH_BETAS, merge_beta_header, remove_betas,
+    API_KEY_BETAS, BETA_FINE_GRAINED_TOOL_STREAMING, BETA_INTERLEAVED_THINKING, merge_beta_header,
 };
 pub use wire::{ContentBlock, Message, Request, Response, ResponseUsage, Tool};
 
@@ -30,48 +26,32 @@ const DEFAULT_MODEL: &str = "claude-sonnet-4-6";
 const DEFAULT_MAX_TOKENS: i64 = 4096;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Hook called on the built request just before it is sent.
-pub type GateFn = Arc<dyn Fn(&mut Request) + Send + Sync>;
-
-/// Configuration of a base [`Provider`].
 pub struct Options {
-    /// Credential strategy (required).
     pub auth: Arc<dyn Auth>,
-    /// Beta values merged into the `anthropic-beta` header.
     pub betas: Vec<String>,
-    /// Base URL; empty selects `https://api.anthropic.com/v1`.
     pub base_url: String,
-    /// Request timeout; zero selects 120s.
     pub timeout: Duration,
-    /// Optional request hook (the subscription provider strips fields).
-    pub gate_request: Option<GateFn>,
 }
 
 impl Options {
-    /// Options with the given auth and every other field at its default.
     pub fn new(auth: Arc<dyn Auth>) -> Self {
         Self {
             auth,
             betas: Vec::new(),
             base_url: String::new(),
             timeout: Duration::ZERO,
-            gate_request: None,
         }
     }
 }
 
-/// The Anthropic `/v1/messages` call shape. Concrete providers hold one and
-/// add plugin metadata and the model list.
 pub struct Provider {
     auth: Arc<dyn Auth>,
     betas: Vec<String>,
     base_url: String,
-    gate: Option<GateFn>,
     runner: HttpRunner,
 }
 
 impl Provider {
-    /// Builds a base provider.
     pub fn new(opts: Options) -> Result<Self> {
         let base_url = if opts.base_url.is_empty() {
             DEFAULT_BASE_URL.to_owned()
@@ -87,7 +67,6 @@ impl Provider {
             auth: opts.auth,
             betas: opts.betas,
             base_url,
-            gate: opts.gate_request,
             runner: HttpRunner::new(HttpOptions {
                 timeout,
                 ..Default::default()
@@ -95,9 +74,6 @@ impl Provider {
         })
     }
 
-    /// Converts a completion request to the Anthropic wire format. System
-    /// messages are dropped; `system_prompt` is hoisted to the top-level
-    /// `system` key.
     pub fn build_request(&self, req: &CompletionRequest) -> Request {
         let model = if req.model.is_empty() {
             DEFAULT_MODEL.to_owned()
@@ -128,12 +104,8 @@ impl Provider {
         }
     }
 
-    /// Sends a non-streaming `/v1/messages` call.
     pub async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse> {
-        let mut api_req = self.build_request(req);
-        if let Some(gate) = &self.gate {
-            gate(&mut api_req);
-        }
+        let api_req = self.build_request(req);
         let body = serde_json::to_vec(&api_req).map_err(|e| Error::wrap("marshal request", e))?;
 
         let resp = self
@@ -162,10 +134,6 @@ impl Provider {
         &self.runner
     }
 
-    pub(crate) fn gate(&self) -> Option<&GateFn> {
-        self.gate.as_ref()
-    }
-
     pub(crate) fn headers(&self) -> Result<HeaderMap> {
         let mut h = HeaderMap::new();
         h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -190,7 +158,6 @@ impl Provider {
         Ok(h)
     }
 
-    /// Sends a streaming `/v1/messages` call.
     pub async fn stream(&self, req: &CompletionRequest) -> Result<StreamResponse> {
         stream::stream(self, req).await
     }
@@ -200,8 +167,6 @@ fn build_tools(tools: &[fb_sdk::ToolDef]) -> Vec<Tool> {
     tools
         .iter()
         .map(|t| {
-            // Anthropic rejects tools without an object input_schema (HTTP
-            // 400), so an empty schema gets a valid empty-object one.
             let schema = if t.input_schema.is_empty() {
                 empty_object_schema()
             } else {
@@ -216,14 +181,14 @@ fn build_tools(tools: &[fb_sdk::ToolDef]) -> Vec<Tool> {
         .collect()
 }
 
-pub(crate) fn empty_object_schema() -> Map<String, Value> {
+fn empty_object_schema() -> Map<String, Value> {
     match json!({"type": "object", "properties": {}}) {
         Value::Object(m) => m,
         _ => Map::new(),
     }
 }
 
-pub(crate) fn convert_response(resp: Response) -> CompletionResponse {
+fn convert_response(resp: Response) -> CompletionResponse {
     let mut content = String::new();
     let mut tool_calls = Vec::new();
     for c in resp.content {

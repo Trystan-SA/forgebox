@@ -11,7 +11,6 @@ use crate::automation_yaml::automation_to_yaml;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
 use crate::state::{AppState, Caller};
 
-/// `GET /api/v1/automations`.
 pub(super) async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult {
     let filter = AutomationFilter {
         user_id: Some(caller.user_id),
@@ -20,10 +19,7 @@ pub(super) async fn list(State(state): State<AppState>, caller: Caller) -> ApiRe
     };
     match state.deps.store.list_automations(&filter).await {
         Ok(items) => Ok(json_response(StatusCode::OK, &items)),
-        Err(err) => {
-            tracing::error!(error = %err, "failed to list automations");
-            Err(ApiError::internal("failed to list automations"))
-        }
+        Err(err) => Err(ApiError::internal("failed to list automations", &err)),
     }
 }
 
@@ -53,7 +49,6 @@ fn or_default(value: String, default: &str) -> String {
     }
 }
 
-/// `POST /api/v1/automations`.
 pub(super) async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -79,29 +74,21 @@ pub(super) async fn create(
         updated_at: now,
     };
     if let Err(err) = state.deps.store.create_automation(&automation).await {
-        tracing::error!(error = %err, "failed to create automation");
-        return Err(ApiError::internal("failed to create automation"));
+        return Err(ApiError::internal("failed to create automation", &err));
     }
     Ok(json_response(StatusCode::CREATED, &automation))
 }
 
 async fn fetch(state: &AppState, id: &str) -> Result<AutomationRecord, ApiError> {
     state.deps.store.get_automation(id).await.map_err(|err| {
-        ApiError::from_lookup(
-            &err,
-            "get automation",
-            "automation not found",
-            "failed to get automation",
-        )
+        ApiError::from_lookup(&err, "automation not found", "failed to get automation")
     })
 }
 
-/// `GET /api/v1/automations/{id}`.
 pub(super) async fn get_one(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     Ok(json_response(StatusCode::OK, &fetch(&state, &id).await?))
 }
 
-/// `GET /api/v1/automations/{id}/yaml`.
 pub(super) async fn yaml(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let automation = fetch(&state, &id).await?;
     match automation_to_yaml(&automation) {
@@ -114,10 +101,7 @@ pub(super) async fn yaml(State(state): State<AppState>, Path(id): Path<String>) 
             text,
         )
             .into_response()),
-        Err(err) => {
-            tracing::error!(error = %err, automation_id = %id, "failed to serialize automation as yaml");
-            Err(ApiError::internal("failed to serialize automation"))
-        }
+        Err(err) => Err(ApiError::internal("failed to serialize automation", &err)),
     }
 }
 
@@ -133,7 +117,6 @@ struct UpdateAutomation {
     enabled: Option<bool>,
 }
 
-/// `PUT /api/v1/automations/{id}`: partial update.
 pub(super) async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -169,17 +152,14 @@ pub(super) async fn update(
     automation.updated_at = Utc::now();
 
     if let Err(err) = state.deps.store.update_automation(&automation).await {
-        tracing::error!(error = %err, "failed to update automation");
-        return Err(ApiError::internal("failed to update automation"));
+        return Err(ApiError::internal("failed to update automation", &err));
     }
     Ok(json_response(StatusCode::OK, &automation))
 }
 
-/// `DELETE /api/v1/automations/{id}`.
 pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
     if let Err(err) = state.deps.store.delete_automation(&id).await {
-        tracing::error!(error = %err, "failed to delete automation");
-        return Err(ApiError::internal("failed to delete automation"));
+        return Err(ApiError::internal("failed to delete automation", &err));
     }
     Ok(json_response(
         StatusCode::OK,

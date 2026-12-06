@@ -4,6 +4,7 @@
 	import { listAuditEntries } from '#lib/api/client';
 	import type { AuditEntry } from '#lib/api/types';
 	import EmptyState from '#lib/components/EmptyState.svelte';
+	import { failureMessage } from '#lib/work/errors';
 
 	let entries = $state<AuditEntry[]>([]);
 	let loading = $state(true);
@@ -28,7 +29,7 @@
 		try {
 			entries = await listAuditEntries();
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load';
+			error = failureMessage('Audit log not loaded', err);
 		} finally {
 			loading = false;
 		}

@@ -48,22 +48,24 @@ pub fn auth_environment(repository: &str, token: &Token) -> Vec<(String, String)
     env
 }
 
-fn backend(err: impl std::fmt::Display) -> Error {
-    Error::Backend(err.to_string())
+fn on_path(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+    move |err| Error::Backend(format!("{action} {}: {err}", path.display()))
 }
 
 async fn read_optional(path: &Path) -> Result<Option<String>, Error> {
     match tokio::fs::read_to_string(path).await {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(backend(err)),
+        Err(err) => Err(on_path("read", path)(err)),
     }
 }
 
 pub async fn read_root(dir: &Path) -> Result<Root, Error> {
     let mut files = Vec::new();
-    let mut entries = tokio::fs::read_dir(dir).await.map_err(backend)?;
-    while let Some(entry) = entries.next_entry().await.map_err(backend)? {
+    let mut entries = tokio::fs::read_dir(dir)
+        .await
+        .map_err(on_path("list", dir))?;
+    while let Some(entry) = entries.next_entry().await.map_err(on_path("list", dir))? {
         files.push(entry.file_name().to_string_lossy().into_owned());
     }
     Ok(Root {
@@ -76,7 +78,9 @@ pub async fn read_root(dir: &Path) -> Result<Root, Error> {
 #[async_trait]
 impl Checkout for GitCheckout {
     async fn checkout(&self, repository: &str, token: &Token) -> Result<Checked, Error> {
-        let dir = tempfile::tempdir().map_err(backend)?;
+        let dir = tempfile::tempdir().map_err(|err| {
+            Error::Backend(format!("create a temporary directory for the clone: {err}"))
+        })?;
         let out = Command::new(&self.git)
             .args(clone_args(repository, dir.path()))
             .envs(auth_environment(repository, token))
@@ -84,11 +88,19 @@ impl Checkout for GitCheckout {
             .kill_on_drop(true)
             .output()
             .await
-            .map_err(backend)?;
+            .map_err(|err| Error::Backend(format!("{} clone did not start: {err}", self.git)))?;
         if !out.status.success() {
-            return Err(Error::Backend(
-                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ));
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stderr = stderr.trim();
+            let stderr = if stderr.is_empty() {
+                "(no output)"
+            } else {
+                stderr
+            };
+            return Err(Error::Backend(format!(
+                "{} clone failed ({}): {stderr}",
+                self.git, out.status
+            )));
         }
         let root = read_root(dir.path()).await?;
         Ok(Checked::new(dir, root))
@@ -172,6 +184,57 @@ mod tests {
         assert_eq!(files, [".forgebox.yml", ".git", "package.json", "src"]);
         assert_eq!(root.package_json.as_deref(), Some(r#"{"scripts":{}}"#));
         assert_eq!(root.forgebox_yml.as_deref(), Some("port: 3000\n"));
+    }
+
+    fn fake_git(dir: &std::path::Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("git");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'fatal: repository not found' >&2\nexit 128\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.to_str().unwrap().to_owned()
+    }
+
+    #[rstest::rstest]
+    #[case::exits_non_zero(true, &["clone failed (exit status: 128): fatal: repository not found"])]
+    #[case::does_not_start(
+        false,
+        &["/nonexistent/fb-git clone did not start", "No such file or directory"]
+    )]
+    #[tokio::test]
+    async fn a_failed_clone_names_the_command_its_status_and_its_output(
+        #[case] runs: bool,
+        #[case] expected: &[&str],
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let git = if runs {
+            fake_git(dir.path())
+        } else {
+            "/nonexistent/fb-git".to_owned()
+        };
+        let err = GitCheckout { git }
+            .checkout("https://example.com/acme/shop.git", &Token::new("tok"))
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        for fragment in expected {
+            assert!(err.contains(fragment), "{fragment:?} in {err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_root_that_cannot_be_listed_names_its_path() {
+        let err = read_root(&PathBuf::from("/nonexistent/fb-root"))
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.starts_with("list /nonexistent/fb-root: "), "{err}");
+        assert!(err.contains("No such file or directory"), "{err}");
     }
 
     #[tokio::test]

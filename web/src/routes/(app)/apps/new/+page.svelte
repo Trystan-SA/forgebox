@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { createApp } from '#lib/api/client';
 	import { tick } from 'svelte';
+	import { failureMessage } from '#lib/work/errors';
 
 	interface ChatMessage {
 		id: string;
@@ -95,7 +96,7 @@
 		} catch (err) {
 			messages[messages.length - 1] = {
 				...assistantMsg,
-				content: err instanceof Error ? err.message : 'Something went wrong. Please try again.',
+				content: failureMessage('App not created', err),
 				status: 'done'
 			};
 			sending = false;
@@ -204,9 +205,7 @@
 		display: flex;
 		flex-direction: column;
 		height: 100%;
-		/* fullscreen layout — no margin needed */
 
-		/* ---- Messages area ---- */
 		&__messages {
 			flex: 1;
 			overflow-y: auto;
@@ -223,7 +222,6 @@
 			padding-top: $space-6;
 		}
 
-		/* ---- Content wrapper ---- */
 		&__content {
 			display: flex;
 			flex-direction: column;
@@ -233,7 +231,6 @@
 			max-width: 700px;
 		}
 
-		/* ---- Icon — fades + shrinks ---- */
 		&__icon {
 			@include flex-center;
 			width: 64px;
@@ -254,7 +251,6 @@
 			pointer-events: none;
 		}
 
-		/* ---- Thread ---- */
 		&__thread {
 			display: flex;
 			flex-direction: column;
@@ -262,7 +258,6 @@
 			width: 100%;
 		}
 
-		/* ---- Inline input (welcome state) — fades + collapses ---- */
 		&__welcome-input {
 			width: 100%;
 			max-height: 80px;
@@ -278,7 +273,6 @@
 			pointer-events: none;
 		}
 
-		/* ---- Hints — fade + collapse ---- */
 		&__hints {
 			display: flex;
 			flex-wrap: wrap;
@@ -296,7 +290,6 @@
 			pointer-events: none;
 		}
 
-		/* ---- Shared input form ---- */
 		&__input-form {
 			display: flex;
 			align-items: flex-end;
@@ -324,7 +317,6 @@
 			}
 		}
 
-		/* ---- Bottom bar — slides up ---- */
 		&__bottom-bar {
 			padding: $space-4 $space-6;
 			border-top: 1px solid $neutral-200;
@@ -352,7 +344,6 @@
 			max-width: 700px;
 		}
 
-		/* ---- Top bar ---- */
 		&__topbar {
 			display: flex;
 			align-items: center;
@@ -375,7 +366,6 @@
 		}
 	}
 
-	/* ---- Message bubbles ---- */
 	.msg {
 		display: flex;
 		flex-direction: column;

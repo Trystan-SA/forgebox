@@ -1,15 +1,23 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { auth, currentUser } from '#lib/stores/auth';
+	import { currentUser } from '#lib/stores/auth';
+	import { signOut } from '#lib/stores/session';
+	import { accountName } from '#lib/work/account';
 	import { providersStore } from '#lib/stores/providers.svelte';
 	import { socketStore } from '#lib/stores/socket.svelte';
 	import { closeTarget } from '#lib/work/settingsReturn';
 	import { version } from '../../../package.json';
 
-	function signOut() {
-		auth.logout();
-		goto('/login');
+	let accountOpen = $state(false);
+	let account = $state<HTMLElement | null>(null);
+
+	function outside(event: MouseEvent) {
+		if (accountOpen && account && !account.contains(event.target as Node)) accountOpen = false;
+	}
+
+	function escape(event: KeyboardEvent) {
+		if (event.key === 'Escape') accountOpen = false;
 	}
 
 	const settingsOpen = $derived(page.url.pathname.startsWith('/settings'));
@@ -23,6 +31,8 @@
 	const hasProviders = $derived(!providersStore.loaded || providersStore.providers.length > 0);
 </script>
 
+<svelte:window onclick={outside} onkeydown={escape} />
+
 <footer class="statusbar">
 	<a href="/settings" class="statusbar__settings" onclick={toggleSettings} aria-label={hasProviders ? 'Settings' : 'Settings — no providers configured'} title={hasProviders ? 'Settings' : 'No providers configured'}>
 		<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
@@ -31,16 +41,34 @@
 		{/if}
 	</a>
 	{#if $currentUser}
-		<div class="statusbar__account">
-			<button class="statusbar__account-name" type="button" aria-haspopup="true">
-				{$currentUser.name || $currentUser.email.split('@')[0]}
+		<div
+			class="statusbar__account"
+			bind:this={account}
+			role="presentation"
+			onmouseenter={() => (accountOpen = true)}
+			onmouseleave={() => (accountOpen = false)}
+			onfocusin={() => (accountOpen = true)}
+			onfocusout={(event) => {
+				if (!account?.contains(event.relatedTarget as Node | null)) accountOpen = false;
+			}}
+		>
+			<button
+				class="statusbar__account-name"
+				type="button"
+				aria-haspopup="true"
+				aria-expanded={accountOpen}
+				onclick={() => (accountOpen = true)}
+			>
+				{accountName($currentUser)}
 			</button>
-			<div class="statusbar__popup" role="group" aria-label="Account">
-				<span class="statusbar__popup-name">{$currentUser.name || $currentUser.email.split('@')[0]}</span>
-				<span class="statusbar__popup-email">{$currentUser.email}</span>
-				<span class="statusbar__popup-role">{$currentUser.role}</span>
-				<button class="btn-secondary statusbar__signout" type="button" onclick={signOut}>Sign out</button>
-			</div>
+			{#if accountOpen}
+				<div class="statusbar__popup" role="group" aria-label="Account">
+					<span class="statusbar__popup-name">{accountName($currentUser)}</span>
+					<span class="statusbar__popup-email">{$currentUser.email}</span>
+					<span class="statusbar__popup-role">{$currentUser.role}</span>
+					<button class="btn-secondary statusbar__signout" type="button" onclick={signOut}>Sign out</button>
+				</div>
+			{/if}
 		</div>
 	{/if}
 	<span class="statusbar__state">
@@ -93,11 +121,6 @@
 			align-items: center;
 			height: 100%;
 			min-width: 0;
-
-			&:hover .statusbar__popup,
-			&:focus-within .statusbar__popup {
-				display: flex;
-			}
 		}
 
 		&__account-name {
@@ -112,7 +135,7 @@
 		}
 
 		&__popup {
-			display: none;
+			display: flex;
 			position: absolute;
 			left: 0;
 			bottom: 100%;

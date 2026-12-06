@@ -49,9 +49,7 @@
 			event.preventDefault();
 			const repo = choices[active];
 			if (repo) pick(repo);
-		} else if (event.key === 'Tab') {
-			open = false;
-		} else {
+		} else if (event.key !== 'Tab') {
 			const next = moveIndex(active, event.key, choices.length);
 			if (next !== active || ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
 				event.preventDefault();

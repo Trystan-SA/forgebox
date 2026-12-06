@@ -2,6 +2,8 @@
 	import type { Snippet } from 'svelte';
 	import Crate from '#lib/components/Crate.svelte';
 	import Logo from '#lib/components/Logo.svelte';
+	import { currentUser } from '#lib/stores/auth';
+	import { signOut } from '#lib/stores/session';
 
 	interface Props {
 		title: string;
@@ -14,6 +16,9 @@
 <div class="gate">
 	<header class="gate__header">
 		<Logo />
+		{#if $currentUser}
+			<button type="button" class="btn-ghost gate__signout" onclick={signOut}>Sign out</button>
+		{/if}
 	</header>
 	<main class="gate__body">
 		<Crate />
@@ -35,6 +40,9 @@
 		background: $neutral-50;
 
 		&__header {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
 			padding: $space-5 $space-8;
 		}
 

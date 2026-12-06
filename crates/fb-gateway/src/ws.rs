@@ -131,6 +131,15 @@ async fn serve(state: AppState, mut socket: WebSocket) {
 /// Reads the first message and returns the audience key derived from its
 /// token. Any non-empty token is accepted (specs 4.2.2).
 async fn authenticate(socket: &mut WebSocket) -> Result<String, String> {
+    let token = first_token(socket).await?;
+    let audience = audience_for_token(&token);
+    if audience.is_empty() {
+        return Err("empty token".to_owned());
+    }
+    Ok(audience)
+}
+
+pub(crate) async fn first_token(socket: &mut WebSocket) -> Result<String, String> {
     let data = timeout(AUTH_TIMEOUT, async {
         loop {
             match socket.recv().await {
@@ -151,11 +160,7 @@ async fn authenticate(socket: &mut WebSocket) -> Result<String, String> {
     }
     let payload: AuthPayload = serde_json::from_value(message.payload.unwrap_or(Value::Null))
         .map_err(|e| e.to_string())?;
-    let audience = audience_for_token(&payload.token);
-    if audience.is_empty() {
-        return Err("empty token".to_owned());
-    }
-    Ok(audience)
+    Ok(payload.token)
 }
 
 /// Handles one inbound frame after the handshake: `pong` keeps the
@@ -197,14 +202,14 @@ async fn on_frame(state: &AppState, audience: &str, data: &[u8], last_pong: &mut
     }
 }
 
-async fn write(socket: &mut WebSocket, data: String) -> Result<(), ()> {
+pub(crate) async fn write(socket: &mut WebSocket, data: String) -> Result<(), ()> {
     match timeout(WRITE_TIMEOUT, socket.send(Message::Text(data.into()))).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(()),
     }
 }
 
-async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
+pub(crate) async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
     let frame = CloseFrame {
         code,
         reason: reason.into(),

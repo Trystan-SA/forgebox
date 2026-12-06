@@ -62,7 +62,7 @@ pub(crate) async fn not_found(State(state): State<AppState>, request: Request) -
 pub(crate) async fn wrap(request: Request, next: Next) -> Response {
     let start = Instant::now();
     let method = request.method().clone();
-    let path = request.uri().path().to_owned();
+    let path = crate::preview::redacted(request.uri().path());
     let remote = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()

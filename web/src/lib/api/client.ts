@@ -37,7 +37,9 @@ import type {
 	GitHubShared,
 	GitHubDevice,
 	GitHubDevicePoll,
-	GitHubConnection
+	GitHubConnection,
+	WorkbenchAgent,
+	WorkbenchSession
 } from './types';
 import { getBaseUrl } from '#lib/platform';
 import { forgetSession, shouldSignOut } from './session';
@@ -46,6 +48,15 @@ import { subscribe as subscribeSocket } from '#lib/stores/socket.svelte';
 function getToken(): string | null {
 	if (typeof window === 'undefined') return null;
 	return localStorage.getItem('forgebox_token');
+}
+
+export class ApiError extends Error {
+	status: number;
+
+	constructor(message: string, status: number) {
+		super(message);
+		this.status = status;
+	}
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -66,7 +77,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 			forgetSession(localStorage, (path) => window.location.assign(path));
 		}
 		const body = await res.json().catch(() => ({}));
-		throw new Error(body.error || `HTTP ${res.status}`);
+		throw new ApiError(body.error || `HTTP ${res.status}`, res.status);
 	}
 
 	return res.json();
@@ -419,4 +430,27 @@ export async function createFactory(req: CreateFactoryRequest): Promise<Factory>
 		method: 'POST',
 		body: JSON.stringify(req)
 	});
+}
+
+export async function startWorkbenchSession(
+	unitId: string,
+	agent: WorkbenchAgent = 'copilot'
+): Promise<WorkbenchSession> {
+	return request(`/units/${unitId}/session`, {
+		method: 'POST',
+		body: JSON.stringify({ agent })
+	});
+}
+
+export async function getWorkbenchSession(unitId: string): Promise<WorkbenchSession | null> {
+	try {
+		return await request<WorkbenchSession>(`/units/${unitId}/session`);
+	} catch (err) {
+		if (err instanceof ApiError && err.status === 404) return null;
+		throw err;
+	}
+}
+
+export async function stopWorkbenchSession(unitId: string): Promise<WorkbenchSession> {
+	return request(`/units/${unitId}/session`, { method: 'DELETE' });
 }

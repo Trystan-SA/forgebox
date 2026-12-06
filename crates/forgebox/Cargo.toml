@@ -35,6 +35,7 @@ fb-storage.workspace = true
 fb-tasktoken.workspace = true
 fb-telemetry.workspace = true
 fb-vm.workspace = true
+fb-workbench.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util = "0.7"
@@ -42,4 +43,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+fb-storage = { workspace = true, features = ["mocks"] }
+rstest = "0.26"
 tokio.workspace = true

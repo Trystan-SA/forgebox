@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import type { Factory, Unit } from '#lib/api/types';
 	import { createUnit, listFactories, listUnits } from '#lib/api/client';
+	import SessionPanel from '#lib/components/work/SessionPanel.svelte';
 	import UnitPanel from '#lib/components/work/UnitPanel.svelte';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
@@ -93,13 +94,13 @@
 		{/if}
 	</nav>
 
-	<section class="bench__terminal" aria-label="Agent terminal">
-		{#if selected}
-			<p class="bench__note">Agent terminals are not available yet.</p>
-		{:else if !loading && !error}
-			<p class="bench__note">No unit of work on your workbench.</p>
-		{/if}
-	</section>
+	{#if selected}
+		{#key selected.id}
+			<SessionPanel unitId={selected.id} />
+		{/key}
+	{:else if !loading && !error}
+		<p class="bench__empty">No unit of work on your workbench.</p>
+	{/if}
 
 	{#if selected}
 		{#key selected.id}
@@ -189,10 +190,12 @@
 			}
 		}
 
-		&__terminal {
+		&__empty {
 			@include flex-center;
 			min-height: 12rem;
 			padding: $space-6;
+			font-size: $text-sm;
+			color: $neutral-500;
 
 			@include lg {
 				border-right: 1px solid $neutral-200;

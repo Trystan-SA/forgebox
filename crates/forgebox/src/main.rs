@@ -5,6 +5,7 @@
 
 mod cli;
 mod serve;
+mod workbench;
 
 use std::process::ExitCode;
 

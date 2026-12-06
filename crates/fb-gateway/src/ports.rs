@@ -42,6 +42,90 @@ impl<T> Store for T where
 pub trait Work: UnitStore + FactoryStore + ProjectStore {}
 
 #[async_trait]
+pub trait WorkbenchApi: Send + Sync {
+    async fn start(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+        agent: fb_workbench::Agent,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StartError>;
+
+    async fn stop(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StopError>;
+
+    async fn session_of_unit(
+        &self,
+        unit_id: &str,
+    ) -> fb_storage::Result<Option<fb_storage::workbench::Session>>;
+
+    async fn session(&self, id: &str)
+    -> fb_storage::Result<Option<fb_storage::workbench::Session>>;
+
+    async fn attach(
+        &self,
+        session: &fb_storage::workbench::Session,
+    ) -> Result<fb_engine::terminals::Attachment, fb_engine::terminals::AttachError>;
+
+    async fn address(
+        &self,
+        session: &fb_storage::workbench::Session,
+        port: u16,
+    ) -> Result<std::net::SocketAddr, fb_workbench::Error>;
+}
+
+#[async_trait]
+impl WorkbenchApi for fb_engine::workbench::Service {
+    async fn start(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+        agent: fb_workbench::Agent,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StartError> {
+        self.workbench.start(unit_id, user_id, agent).await
+    }
+
+    async fn stop(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StopError> {
+        self.workbench.stop(unit_id, user_id).await
+    }
+
+    async fn session_of_unit(
+        &self,
+        unit_id: &str,
+    ) -> fb_storage::Result<Option<fb_storage::workbench::Session>> {
+        self.store.session_of_unit(unit_id).await
+    }
+
+    async fn session(
+        &self,
+        id: &str,
+    ) -> fb_storage::Result<Option<fb_storage::workbench::Session>> {
+        self.store.get_session(id).await
+    }
+
+    async fn attach(
+        &self,
+        session: &fb_storage::workbench::Session,
+    ) -> Result<fb_engine::terminals::Attachment, fb_engine::terminals::AttachError> {
+        self.terminals.attach(session).await
+    }
+
+    async fn address(
+        &self,
+        session: &fb_storage::workbench::Session,
+        port: u16,
+    ) -> Result<std::net::SocketAddr, fb_workbench::Error> {
+        self.sandbox.address(&session.sandbox_id, port).await
+    }
+}
+
+#[async_trait]
 pub trait GitHub: Send + Sync {
     async fn convert(&self, code: &str) -> Result<Conversion, fb_github::Error>;
 

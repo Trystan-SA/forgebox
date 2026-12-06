@@ -27,7 +27,11 @@ fn settle(outcome: Move, caller: &Caller, refusal: &'static str) -> ApiResult {
     }
 }
 
-async fn visible_unit(state: &AppState, caller: &Caller, id: &str) -> Result<Unit, ApiError> {
+pub(super) async fn visible_unit(
+    state: &AppState,
+    caller: &Caller,
+    id: &str,
+) -> Result<Unit, ApiError> {
     let unit = state
         .deps
         .work

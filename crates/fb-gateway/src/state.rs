@@ -15,7 +15,9 @@ use fb_storage::{GitHubAppStore, GitHubConnectionStore};
 use crate::dashboard::Dashboard;
 use crate::http::ApiError;
 use crate::hub::Hub;
-use crate::ports::{Accounts, BrainApi, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work};
+use crate::ports::{
+    Accounts, BrainApi, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work, WorkbenchApi,
+};
 use crate::setup_guard::SetupGuard;
 
 /// Caller id when no bearer token is sent.
@@ -59,6 +61,7 @@ pub struct Deps {
     /// All the REST stores.
     pub store: Arc<dyn Store>,
     pub work: Arc<dyn Work>,
+    pub workbench: Option<Arc<dyn WorkbenchApi>>,
     pub accounts: Arc<dyn Accounts>,
     pub github_apps: Arc<dyn GitHubAppStore>,
     pub github_connections: Arc<dyn GitHubConnectionStore>,

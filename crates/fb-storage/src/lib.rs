@@ -45,6 +45,8 @@ mod sign_in_pg;
 mod store;
 mod work;
 mod work_pg;
+pub mod workbench;
+mod workbench_pg;
 
 pub use error::{Error, Result};
 pub use github::{GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore};

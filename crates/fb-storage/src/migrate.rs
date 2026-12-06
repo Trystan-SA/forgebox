@@ -346,6 +346,23 @@ pub const MIGRATIONS: &[&str] = &[
 			created_by TEXT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL
 		)",
+    "CREATE TABLE IF NOT EXISTS workbench_sessions (
+			id TEXT PRIMARY KEY,
+			unit_id TEXT NOT NULL REFERENCES units_of_work(id),
+			agent TEXT NOT NULL,
+			state TEXT NOT NULL,
+			step TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			sandbox_id TEXT NOT NULL DEFAULT '',
+			preview_port INTEGER,
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL,
+			ended_at TIMESTAMPTZ
+		)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_sessions_active ON workbench_sessions(unit_id) WHERE state NOT IN ('failed', 'stopped')",
+    "CREATE INDEX IF NOT EXISTS idx_workbench_sessions_unit ON workbench_sessions(unit_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_workbench_sessions_sandbox ON workbench_sessions(id) WHERE sandbox_id <> ''",
     "CREATE TABLE IF NOT EXISTS sign_ins (
 			token_hash TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL,
@@ -467,6 +484,7 @@ mod tests {
             "unit_handoffs",
             "github_apps",
             "github_connections",
+            "workbench_sessions",
             "sign_ins",
         ];
         for table in tables {
@@ -491,6 +509,7 @@ mod tests {
             assert!(
                 statement.starts_with("CREATE TABLE IF NOT EXISTS")
                     || statement.starts_with("CREATE INDEX IF NOT EXISTS")
+                    || statement.starts_with("CREATE UNIQUE INDEX IF NOT EXISTS")
                     || statement.starts_with("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS")
                     || statement.contains("ALTER TABLE factories ADD COLUMN project_id")
                     || statement.contains("ALTER TABLE units_of_work ADD COLUMN project_id"),

@@ -20,6 +20,8 @@ mod error;
 mod events;
 mod journal;
 mod ports;
+pub mod terminals;
+pub mod workbench;
 
 pub use approvals::{Approvals, DEFAULT_POLL_INTERVAL, DEFAULT_TIMEOUT, Decision};
 pub use engine::{Config, Engine, RunReport, Settings, TaskOptions};

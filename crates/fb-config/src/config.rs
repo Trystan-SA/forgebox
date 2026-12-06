@@ -63,6 +63,7 @@ pub struct Config {
     pub telemetry: Telemetry,
     /// Brain knowledge base.
     pub brain: Brain,
+    pub workbench: Workbench,
 }
 
 /// Gateway server settings.
@@ -98,6 +99,32 @@ pub struct Vm {
     pub default_timeout: Duration,
     /// Whether VMs get network access.
     pub network_access: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workbench {
+    pub backend: WorkbenchBackend,
+    pub image: String,
+    pub allowed_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkbenchBackend {
+    #[default]
+    None,
+    Container,
+}
+
+impl Default for Workbench {
+    fn default() -> Self {
+        Self {
+            backend: WorkbenchBackend::None,
+            image: "forgebox/workbench:latest".into(),
+            allowed_domains: Vec::new(),
+        }
+    }
 }
 
 /// Authentication settings.
@@ -414,6 +441,40 @@ mod tests {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn the_workbench_has_an_image_and_no_extra_domains_by_default() {
+        let cfg = Config::from_yaml("").unwrap();
+        assert_eq!(cfg.workbench.image, "forgebox/workbench:latest");
+        assert!(cfg.workbench.allowed_domains.is_empty());
+    }
+
+    #[test]
+    fn the_workbench_section_overrides_the_image_and_the_domains() {
+        let cfg = Config::from_yaml(
+            "workbench:\n  image: acme/wb:1\n  allowed_domains: [a.example, b.example]\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.workbench.image, "acme/wb:1");
+        assert_eq!(cfg.workbench.allowed_domains, ["a.example", "b.example"]);
+    }
+
+    #[test]
+    fn the_workbench_has_no_backend_unless_one_is_chosen() {
+        let cfg = Config::from_yaml("").unwrap();
+        assert_eq!(cfg.workbench.backend, WorkbenchBackend::None);
+    }
+
+    #[test]
+    fn the_workbench_container_backend_is_chosen_in_the_file() {
+        let cfg = Config::from_yaml("workbench:\n  backend: container\n").unwrap();
+        assert_eq!(cfg.workbench.backend, WorkbenchBackend::Container);
+    }
+
+    #[test]
+    fn an_unknown_workbench_backend_is_refused() {
+        assert!(Config::from_yaml("workbench:\n  backend: docker\n").is_err());
     }
 
     #[test]

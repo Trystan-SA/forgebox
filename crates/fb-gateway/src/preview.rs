@@ -2,8 +2,6 @@ use chrono::{DateTime, Duration, Utc};
 use fb_crypto::SecretBox;
 use serde::{Deserialize, Serialize};
 
-pub const COOKIE: &str = "fb_preview";
-
 #[derive(Serialize, Deserialize)]
 struct Claims {
     s: String,
@@ -12,12 +10,7 @@ struct Claims {
 }
 
 #[must_use]
-pub fn access_ttl() -> Duration {
-    Duration::minutes(5)
-}
-
-#[must_use]
-pub fn cookie_ttl() -> Duration {
+pub fn token_ttl() -> Duration {
     Duration::hours(8)
 }
 
@@ -54,20 +47,12 @@ pub fn open(
 }
 
 #[must_use]
-pub fn set_cookie(session_id: &str, token: &str) -> String {
-    format!(
-        "{COOKIE}={token}; HttpOnly; SameSite=Lax; Path={}; Max-Age={}",
-        path(session_id),
-        cookie_ttl().num_seconds()
-    )
-}
-
-#[must_use]
-pub fn from_cookie_header(header: &str) -> Option<&str> {
-    header
-        .split(';')
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find_map(|(name, value)| (name == COOKIE && !value.is_empty()).then_some(value))
+pub fn split_token(rest: &str) -> (Option<&str>, &str) {
+    let (first, remainder) = rest.split_once('/').unwrap_or((rest, ""));
+    match first.strip_prefix('~') {
+        Some(token) => (Some(token), remainder),
+        None => (None, rest),
+    }
 }
 
 #[cfg(test)]
@@ -123,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_safe_in_a_url_and_a_cookie() {
+    fn a_token_is_safe_in_a_url() {
         let token = seal(&secret(), "s1", "ana", Duration::minutes(5), at(0)).unwrap();
         assert!(
             token
@@ -132,24 +117,21 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_cookie_is_http_only_lax_and_scoped_to_the_preview() {
-        let header = set_cookie("s1", "tok");
-        assert_eq!(
-            header,
-            "fb_preview=tok; HttpOnly; SameSite=Lax; Path=/api/v1/workbench/sessions/s1/preview; Max-Age=28800"
-        );
-    }
-
     #[rstest]
-    #[case("fb_preview=abc", Some("abc"))]
-    #[case("a=1; fb_preview=abc; b=2", Some("abc"))]
-    #[case("a=1;fb_preview=abc", Some("abc"))]
-    #[case("a=1; b=2", None)]
-    #[case("xfb_preview=abc", None)]
-    #[case("fb_preview=", None)]
-    #[case("", None)]
-    fn the_cookie_is_found_among_others(#[case] header: &str, #[case] expected: Option<&str>) {
-        assert_eq!(from_cookie_header(header), expected);
+    #[case("~abc/index.html", Some("abc"), "index.html")]
+    #[case("~abc/", Some("abc"), "")]
+    #[case("~abc", Some("abc"), "")]
+    #[case("~/x", Some(""), "x")]
+    #[case("~", Some(""), "")]
+    #[case("index.html", None, "index.html")]
+    #[case("", None, "")]
+    #[case("a/~b/c", None, "a/~b/c")]
+    #[case("~abc/~def/x", Some("abc"), "~def/x")]
+    fn a_token_is_the_first_segment_when_it_starts_with_a_tilde(
+        #[case] rest: &str,
+        #[case] token: Option<&str>,
+        #[case] remainder: &str,
+    ) {
+        assert_eq!(split_token(rest), (token, remainder));
     }
 }

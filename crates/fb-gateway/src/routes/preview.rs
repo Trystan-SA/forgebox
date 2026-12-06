@@ -3,7 +3,10 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH, COOKIE, HOST, LOCATION, SET_COOKIE};
+use axum::http::header::{
+    AUTHORIZATION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, COOKIE, HOST, REFERRER_POLICY,
+    SET_COOKIE,
+};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use chrono::Utc;
@@ -16,6 +19,7 @@ use crate::state::{ANONYMOUS, AppState, Caller};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
+const SANDBOX_POLICY: &str = "sandbox allow-scripts allow-forms";
 const HOP_BY_HOP: [&str; 8] = [
     "connection",
     "keep-alive",
@@ -64,61 +68,19 @@ fn not_found() -> ApiError {
     ApiError::not_found("preview not found")
 }
 
-fn split_access(query: &str) -> (Option<&str>, String) {
-    let mut access = None;
-    let mut kept = Vec::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        match pair.strip_prefix("access=") {
-            Some(token) => access = Some(token),
-            None => kept.push(pair),
-        }
-    }
-    (access, kept.join("&"))
-}
-
-fn exchange(
+async fn who(
     state: &AppState,
     id: &str,
-    rest: &str,
-    token: &str,
-    remaining: &str,
-) -> Result<Response, ApiError> {
-    let secret = state.deps.secret_box.as_ref().ok_or_else(unauthorized)?;
-    let now = Utc::now();
-    let user = preview::open(secret, token, id, now).ok_or_else(unauthorized)?;
-    let cookie = preview::seal(secret, id, &user, preview::cookie_ttl(), now)
-        .map_err(|_| ApiError::internal("failed to seal a preview token"))?;
-    let mut location = format!("{}/{rest}", preview::path(id));
-    if !remaining.is_empty() {
-        location.push('?');
-        location.push_str(remaining);
-    }
-    let mut response = Response::new(Body::empty());
-    *response.status_mut() = StatusCode::FOUND;
-    let headers = response.headers_mut();
-    headers.insert(
-        LOCATION,
-        HeaderValue::from_str(&location).map_err(|_| ApiError::internal("bad location"))?,
-    );
-    headers.insert(
-        SET_COOKIE,
-        HeaderValue::from_str(&preview::set_cookie(id, &cookie))
-            .map_err(|_| ApiError::internal("bad cookie"))?,
-    );
-    Ok(response)
-}
-
-async fn who(state: &AppState, id: &str, headers: &HeaderMap) -> Result<String, ApiError> {
+    headers: &HeaderMap,
+    token: Option<&str>,
+) -> Result<String, ApiError> {
     let authorization = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
     let caller = Caller::resolve(authorization, state.deps.task_tokens.as_ref()).await?;
     if caller.user_id != ANONYMOUS {
         return Ok(caller.user_id);
     }
     let secret = state.deps.secret_box.as_ref().ok_or_else(unauthorized)?;
-    headers
-        .get(COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(preview::from_cookie_header)
+    token
         .and_then(|token| preview::open(secret, token, id, Utc::now()))
         .ok_or_else(unauthorized)
 }
@@ -168,11 +130,8 @@ async fn forward(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (access, remaining) = split_access(uri.query().unwrap_or_default());
-    if let Some(token) = access {
-        return exchange(&state, &id, &rest, token, &remaining);
-    }
-    let user = who(&state, &id, &headers).await?;
+    let (token, rest) = preview::split_token(&rest);
+    let user = who(&state, &id, &headers, token).await?;
     let (session, port) = reachable(&state, &id, &user).await?;
     let api = state.deps.workbench.as_ref().ok_or_else(not_found)?;
     let address = api.address(&session, port).await.map_err(|err| {
@@ -219,10 +178,16 @@ async fn forward(
     }
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = status;
+    let headers = response.headers_mut();
     for (name, value) in &upstream_headers {
-        if forwarded(name) && name != SET_COOKIE {
-            response.headers_mut().append(name, value.clone());
+        if forwarded(name) && name != SET_COOKIE && name != REFERRER_POLICY {
+            headers.append(name, value.clone());
         }
     }
+    headers.append(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(SANDBOX_POLICY),
+    );
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     Ok(response)
 }

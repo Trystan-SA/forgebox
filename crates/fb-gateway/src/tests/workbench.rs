@@ -175,16 +175,19 @@ async fn reading_a_session_returns_it_or_404() {
 }
 
 #[tokio::test]
-async fn a_ready_session_with_a_port_carries_a_preview_url_with_a_fresh_access_token() {
+async fn a_ready_session_with_a_port_carries_a_preview_url_with_a_token_in_its_path() {
     let fake = FakeWorkbench::with(session(State::Ready));
     let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake));
 
     let reply = call(&app, Method::GET, "/api/v1/units/u1/session", None).await;
 
     let url = reply.json()["preview_url"].as_str().unwrap().to_owned();
-    let (path, access) = url.split_once("?access=").unwrap();
-    assert_eq!(path, "/api/v1/workbench/sessions/s1/preview/");
-    assert!(!access.is_empty());
+    let token = url
+        .strip_prefix("/api/v1/workbench/sessions/s1/preview/~")
+        .and_then(|rest| rest.strip_suffix('/'))
+        .unwrap();
+    assert!(!token.is_empty());
+    assert!(!url.contains('?'));
     assert_eq!(reply.json()["preview_port"], 3000);
 }
 
@@ -227,6 +230,17 @@ async fn upstream() -> SocketAddr {
     let router = Router::new().fallback(any(|request: Request<Body>| async move {
         let (parts, body) = request.into_parts();
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        if parts.uri.path() == "/csp" {
+            return (
+                StatusCode::OK,
+                [
+                    ("content-security-policy", "default-src 'self'"),
+                    ("referrer-policy", "unsafe-url"),
+                ],
+                "ok",
+            )
+                .into_response();
+        }
         if parts.uri.path() == "/big" {
             return (
                 StatusCode::OK,
@@ -378,44 +392,80 @@ async fn the_root_of_the_preview_is_forwarded_as_slash() {
 }
 
 #[tokio::test]
-async fn an_access_token_is_exchanged_for_a_cookie_that_then_works() {
+async fn a_token_in_the_path_is_checked_stripped_and_forwarded() {
     let (app, _) = previewing(State::Ready, ME).await;
     let url = access_url(&app).await;
 
-    let exchange = app
-        .send(raw(Method::GET, &format!("{url}&x=1"), &[], ""))
+    let served = app
+        .send(raw(Method::GET, &format!("{url}index.html?x=1"), &[], ""))
         .await;
 
-    assert_eq!(exchange.status, StatusCode::FOUND);
-    assert_eq!(
-        exchange.headers["location"],
-        "/api/v1/workbench/sessions/s1/preview/?x=1"
-    );
-    let cookie = exchange.headers["set-cookie"].to_str().unwrap().to_owned();
-    assert!(cookie.starts_with("fb_preview="));
-    assert!(cookie.contains("HttpOnly"));
-    assert!(cookie.contains("SameSite=Lax"));
-    assert!(cookie.contains("Path=/api/v1/workbench/sessions/s1/preview"));
-    assert!(!cookie.contains(url.split_once("?access=").unwrap().1));
+    assert_eq!(served.status, StatusCode::CREATED, "{}", served.text());
+    assert_eq!(served.json()["uri"], "/index.html?x=1");
+    assert!(served.headers.get("set-cookie").is_none());
+}
 
-    let pair = cookie.split(';').next().unwrap();
-    let served = app
+#[tokio::test]
+async fn the_root_with_a_token_is_forwarded_as_slash() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let url = access_url(&app).await;
+    let bare = url.trim_end_matches('/');
+    for uri in [bare, url.as_str()] {
+        let served = app.send(raw(Method::GET, uri, &[], "")).await;
+        assert_eq!(served.status, StatusCode::CREATED, "{uri}");
+        assert_eq!(served.json()["uri"], "/");
+    }
+}
+
+#[tokio::test]
+async fn every_answer_is_sandboxed_and_keeps_the_token_out_of_referers() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let reply = app
         .send(raw(
             Method::GET,
-            "/api/v1/workbench/sessions/s1/preview/index.html",
-            &[("cookie", &format!("other=1; {pair}"))],
+            "/api/v1/workbench/sessions/s1/preview/",
+            &[("authorization", BEARER)],
             "",
         ))
         .await;
-    assert_eq!(served.status, StatusCode::CREATED, "{}", served.text());
-    assert_eq!(served.json()["uri"], "/index.html");
+    assert_eq!(
+        reply.headers["content-security-policy"],
+        "sandbox allow-scripts allow-forms"
+    );
+    assert_eq!(reply.headers["referrer-policy"], "no-referrer");
+    assert_eq!(reply.headers["access-control-allow-origin"], "*");
+}
+
+#[tokio::test]
+async fn the_project_cannot_weaken_the_sandbox() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let reply = app
+        .send(raw(
+            Method::GET,
+            "/api/v1/workbench/sessions/s1/preview/csp",
+            &[("authorization", BEARER)],
+            "",
+        ))
+        .await;
+    let policies: Vec<&str> = reply
+        .headers
+        .get_all("content-security-policy")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert!(
+        policies.contains(&"sandbox allow-scripts allow-forms"),
+        "{policies:?}"
+    );
+    assert_eq!(reply.headers["referrer-policy"], "no-referrer");
 }
 
 #[rstest]
-#[case("/api/v1/workbench/sessions/s1/preview/?access=garbage")]
-#[case("/api/v1/workbench/sessions/s1/preview/?access=")]
+#[case("/api/v1/workbench/sessions/s1/preview/~garbage/")]
+#[case("/api/v1/workbench/sessions/s1/preview/~/")]
+#[case("/api/v1/workbench/sessions/s1/preview/~")]
 #[tokio::test]
-async fn a_bad_access_token_is_401(#[case] uri: &str) {
+async fn a_bad_token_in_the_path_is_401(#[case] uri: &str) {
     let (app, _) = previewing(State::Ready, ME).await;
     let reply = app.send(raw(Method::GET, uri, &[], "")).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
@@ -429,6 +479,36 @@ async fn a_token_of_another_session_is_401() {
         .replace("/sessions/s1/", "/sessions/s2/");
     let reply = app.send(raw(Method::GET, &url, &[], "")).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_cookie_no_longer_grants_the_preview() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let token = access_url(&app)
+        .await
+        .split('~')
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('/')
+        .to_owned();
+    let reply = app
+        .send(raw(
+            Method::GET,
+            "/api/v1/workbench/sessions/s1/preview/",
+            &[("cookie", &format!("fb_preview={token}"))],
+            "",
+        ))
+        .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_token_whose_session_is_no_longer_ready_is_404() {
+    let (app, fake) = previewing(State::Ready, ME).await;
+    let url = access_url(&app).await;
+    *fake.sessions.lock().unwrap() = vec![session(State::Stopped)];
+    let reply = app.send(raw(Method::GET, &url, &[], "")).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }
 
 #[rstest]

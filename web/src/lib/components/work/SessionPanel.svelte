@@ -9,6 +9,7 @@
 		canStop,
 		failure,
 		isStarting,
+		PREVIEW_SANDBOX,
 		pollDelay,
 		showPreview,
 		showTerminal,
@@ -128,7 +129,12 @@
 					<Terminal sessionId={session.id} />
 				{/key}
 				{#if showPreview(session)}
-					<iframe class="session__preview" title="Preview" src={session.preview_url}></iframe>
+					<iframe
+						class="session__preview"
+						title="Preview"
+						sandbox={PREVIEW_SANDBOX}
+						src={session.preview_url}
+					></iframe>
 				{/if}
 			</div>
 		{/if}

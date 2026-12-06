@@ -10,6 +10,7 @@ export interface StepRow {
 }
 
 export const POLL_DELAY_MS = 1000;
+export const PREVIEW_SANDBOX = 'allow-scripts allow-forms';
 
 const STEPS: { step: Step; label: string }[] = [
 	{ step: 'boot', label: 'Boot' },

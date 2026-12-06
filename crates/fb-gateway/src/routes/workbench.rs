@@ -57,10 +57,10 @@ fn preview_url(state: &AppState, caller: &Caller, session: &Session) -> String {
         secret,
         &session.id,
         &caller.user_id,
-        preview::access_ttl(),
+        preview::token_ttl(),
         Utc::now(),
     ) {
-        Ok(token) => format!("{}/?access={token}", preview::path(&session.id)),
+        Ok(token) => format!("{}/~{token}/", preview::path(&session.id)),
         Err(err) => {
             tracing::error!(error = %err, "failed to seal a preview token");
             String::new()

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { WorkbenchSession, WorkbenchSessionState } from '#lib/api/types';
 import {
 	POLL_DELAY_MS,
+	PREVIEW_SANDBOX,
 	canStart,
 	canStop,
 	failure,
@@ -143,4 +144,17 @@ describe('failure', () => {
 	it('is none without a session', () => {
 		expect(failure(null)).toBeNull();
 	});
+});
+
+describe('PREVIEW_SANDBOX', () => {
+	it('lets the project run scripts and submit forms', () => {
+		expect(PREVIEW_SANDBOX.split(' ')).toEqual(['allow-scripts', 'allow-forms']);
+	});
+
+	it.each(['allow-same-origin', 'allow-top-navigation', 'allow-popups'])(
+		'never grants %s',
+		(grant) => {
+			expect(PREVIEW_SANDBOX.split(' ')).not.toContain(grant);
+		}
+	);
 });

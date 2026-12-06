@@ -34,7 +34,6 @@ fb-storage = { path = "crates/fb-storage" }
 fb-tasktoken = { path = "crates/fb-tasktoken" }
 fb-events = { path = "crates/fb-events" }
 fb-github = { path = "crates/fb-github" }
-fb-sessions = { path = "crates/fb-sessions" }
 fb-vm = { path = "crates/fb-vm" }
 fb-plugins = { path = "crates/fb-plugins" }
 fb-engine = { path = "crates/fb-engine" }

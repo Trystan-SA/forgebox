@@ -72,7 +72,11 @@ pub(super) async fn create(
     }
 }
 
-pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(super) async fn remove(
+    State(state): State<AppState>,
+    _manager: Manager,
+    Path(id): Path<String>,
+) -> ApiResult {
     match state.deps.work.delete_project(&id).await {
         Ok(Removal::Removed) => Ok(json_response(
             StatusCode::OK,

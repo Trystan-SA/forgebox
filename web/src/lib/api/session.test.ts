@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { shouldSignOut } from './session';
+import { SESSION_KEYS, forgetSession, shouldSignOut } from './session';
 
 describe('shouldSignOut', () => {
 	it.each([
@@ -12,5 +12,20 @@ describe('shouldSignOut', () => {
 		['a success', 200, true, '/github/connections', false]
 	])('%s', (_name, status, hadToken, path, expected) => {
 		expect(shouldSignOut(status, hadToken, path)).toBe(expected);
+	});
+});
+
+describe('forgetSession', () => {
+	it('forgets the token and the user, then goes to sign-in, in that order', () => {
+		const calls: string[] = [];
+		forgetSession(
+			{ removeItem: (key) => calls.push(`remove ${key}`) },
+			(path) => calls.push(`go ${path}`)
+		);
+		expect(calls).toEqual(['remove forgebox_token', 'remove forgebox_user', 'go /login']);
+	});
+
+	it('forgets the keys the sign-in stores', () => {
+		expect(SESSION_KEYS).toEqual(['forgebox_token', 'forgebox_user']);
 	});
 });

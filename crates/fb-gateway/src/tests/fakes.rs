@@ -941,6 +941,7 @@ pub struct Options {
     pub dashboard: Option<Dashboard>,
     pub registry: Option<Arc<fb_plugins::Registry>>,
     pub shared_app: Option<crate::SharedApp>,
+    pub accounts: Option<Arc<dyn Accounts>>,
 }
 
 /// A response with its body read.
@@ -999,7 +1000,7 @@ impl TestApp {
             Deps {
                 store: store.clone(),
                 work: work.clone(),
-                accounts: accounts.clone(),
+                accounts: options.accounts.unwrap_or_else(|| accounts.clone()),
                 github_apps: github_apps.clone(),
                 github_connections: github_connections.clone(),
                 github: github.clone(),

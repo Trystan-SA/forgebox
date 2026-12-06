@@ -9,7 +9,7 @@ use fb_storage::SignIn;
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use super::fakes::{MANAGER_TOKEN, MemSignIns, MemStore, TestApp};
+use super::fakes::{MANAGER_TOKEN, MemSignIns, MemStore, Options, TestApp};
 use crate::ports::{Accounts, SIGN_IN_LIFETIME_DAYS, StoreAccounts};
 
 const TOKEN: &str = "a-login-token";
@@ -125,7 +125,7 @@ async fn signing_in_stores_the_hash_of_the_token_for_thirty_days() {
     assert_eq!(accounts.role(TOKEN).await.unwrap(), Some(Role::Manager));
 }
 
-const MANAGEMENT: [(Method, &str, Option<&str>); 9] = [
+const MANAGEMENT: [(Method, &str, Option<&str>); 11] = [
     (
         Method::POST,
         "/api/v1/projects",
@@ -147,6 +147,8 @@ const MANAGEMENT: [(Method, &str, Option<&str>); 9] = [
         Some(r#"{"handle":"x"}"#),
     ),
     (Method::GET, "/api/v1/github/connections", None),
+    (Method::DELETE, "/api/v1/github/connections/c1", None),
+    (Method::DELETE, "/api/v1/projects/p1", None),
 ];
 
 async fn call(
@@ -289,4 +291,56 @@ async fn a_login_whose_sign_in_cannot_be_recorded_gives_no_token() {
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(reply.error(), "failed to log in");
     assert!(!reply.text().contains("token"));
+}
+
+fn app_with_store_accounts(users: Vec<UserRecord>, sign_ins: Vec<SignIn>) -> TestApp {
+    let (accounts, _) = accounts(users, sign_ins);
+    TestApp::with(Options {
+        accounts: Some(Arc::new(accounts)),
+        ..Options::default()
+    })
+}
+
+#[rstest]
+#[case::expired(vec![user("u1", "admin", false)], Duration::seconds(-1))]
+#[case::disabled(vec![user("u1", "admin", true)], Duration::days(5))]
+#[case::deleted(vec![], Duration::days(5))]
+#[tokio::test]
+async fn a_sign_in_that_no_longer_counts_is_asked_to_sign_in_again_on_every_route(
+    #[case] users: Vec<UserRecord>,
+    #[case] expires_in: Duration,
+) {
+    let app = app_with_store_accounts(users, vec![sign_in(TOKEN, "u1", expires_in)]);
+    for route in &MANAGEMENT {
+        let (status, body) = call(&app, route, Some(&format!("Bearer {TOKEN}"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{} {}", route.0, route.1);
+        assert_eq!(body, json!({"error": "sign in again"}));
+    }
+}
+
+#[rstest]
+#[case::admin("admin", true)]
+#[case::manager("manager", true)]
+#[case::user("user", false)]
+#[case::viewer("viewer", false)]
+#[tokio::test]
+async fn a_live_sign_in_manages_only_with_the_role_of_its_account(
+    #[case] role: &str,
+    #[case] manages: bool,
+) {
+    let app = app_with_store_accounts(
+        vec![user("u1", role, false)],
+        vec![sign_in(TOKEN, "u1", Duration::days(5))],
+    );
+    for route in &MANAGEMENT {
+        let (status, _) = call(&app, route, Some(&format!("Bearer {TOKEN}"))).await;
+        assert_eq!(
+            status != StatusCode::FORBIDDEN,
+            manages,
+            "{} {}",
+            route.0,
+            route.1
+        );
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{} {}", route.0, route.1);
+    }
 }

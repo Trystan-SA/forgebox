@@ -156,8 +156,6 @@ impl Caller {
 pub const SIGN_IN_AGAIN: &str = "sign in again";
 pub const MANAGERS_ONLY: &str = "only an administrator or a manager can do this";
 
-/// A caller whose sign-in is known and whose account may manage ForgeBox
-/// (specs 14.1.11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manager(pub Caller);
 

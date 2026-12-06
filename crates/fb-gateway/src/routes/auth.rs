@@ -20,11 +20,6 @@ struct Login {
     password: String,
 }
 
-/// `POST /api/v1/auth/login`.
-///
-/// Checks the password, then returns a random token. As in Go the token is
-/// not stored or checked anywhere afterwards (specs 4.2.2: validation of
-/// bearer tokens is a known gap).
 pub(super) async fn login(State(state): State<AppState>, body: Bytes) -> ApiResult {
     let req: Login = decode_body(&body)?;
     if req.email.is_empty() || req.password.is_empty() {

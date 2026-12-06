@@ -2,6 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import Terminal from '#lib/components/work/Terminal.svelte';
 	import { chosenTerminal, signInNotice } from '#lib/work/terminals';
+	import WorkerSkills from '#lib/components/skills/WorkerSkills.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import { loadSession, sessionStore } from '#lib/stores/sessions.svelte';
 	import {
@@ -14,10 +15,11 @@
 
 	interface Props {
 		unitId: string;
+		unitTitle: string;
 		terminalId: string | null;
 	}
 
-	let { unitId, terminalId }: Props = $props();
+	let { unitId, unitTitle, terminalId }: Props = $props();
 
 	const session = $derived(sessionStore.byUnit[unitId] ?? null);
 	const loaded = $derived(unitId in sessionStore.byUnit);
@@ -55,13 +57,14 @@
 	{:else if !loaded}
 		<p class="session__note">Loading</p>
 	{:else}
-		{#if session && showPreview(session)}
-			<header class="session__bar">
+		<header class="session__bar">
+			<WorkerSkills {unitId} title={unitTitle} />
+			{#if session && showPreview(session)}
 				<a class="btn-ghost session__open" href={session.preview_url} target="_blank" rel="noopener">
 					Open in a tab
 				</a>
-			</header>
-		{/if}
+			{/if}
+		</header>
 
 		{#if refreshError}
 			<div class="session__failed" role="alert">{refreshError}. Retrying.</div>

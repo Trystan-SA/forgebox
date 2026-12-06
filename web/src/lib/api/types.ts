@@ -431,9 +431,59 @@ export interface SendUnitRequest {
 	line_id: string;
 }
 
+export type SkillScope = 'personal' | 'project';
+
+export interface LineSkill {
+	id: string;
+	name: string;
+	description: string;
+}
+
 export interface FactoryLine {
 	automation_id: string;
 	name: string;
+	skills: LineSkill[] | null;
+}
+
+export interface Skill {
+	id: string;
+	project_id: string;
+	name: string;
+	description: string;
+	instructions?: string;
+	scope: SkillScope;
+	owner: string;
+	created_by: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface SkillLine {
+	factory_id: string;
+	automation_id: string;
+}
+
+export interface SkillDetail extends Skill {
+	instructions: string;
+	lines: SkillLine[] | null;
+}
+
+export interface CreateSkillRequest {
+	project_id: string;
+	name: string;
+	description: string;
+	instructions: string;
+	scope: SkillScope;
+}
+
+export interface UpdateSkillRequest {
+	name?: string;
+	description?: string;
+	instructions?: string;
+}
+
+export interface UnitSkill extends Skill {
+	enabled: boolean;
 }
 
 export interface Factory {

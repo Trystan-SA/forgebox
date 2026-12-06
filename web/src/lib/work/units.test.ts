@@ -54,8 +54,8 @@ const factory: Factory = {
 	project_id: 'p1',
 	name: 'Product',
 	lines: [
-		{ automation_id: 'a1', name: 'Development' },
-		{ automation_id: 'a2', name: 'Review' }
+		{ automation_id: 'a1', name: 'Development', skills: [] },
+		{ automation_id: 'a2', name: 'Review', skills: [] }
 	],
 	created_by: 'someone',
 	created_at: '2026-12-05T00:00:00Z',
@@ -142,6 +142,18 @@ describe('stations', () => {
 			['2'],
 			['3']
 		]);
+	});
+
+	it('carries the skills of each line, none on the exit', () => {
+		const skill = { id: 's1', name: 'pr-review', description: 'Review.' };
+		const withSkills: Factory = {
+			...factory,
+			lines: [
+				{ automation_id: 'a1', name: 'Development', skills: [skill] },
+				{ automation_id: 'a2', name: 'Review', skills: null }
+			]
+		};
+		expect(stations(withSkills, units).map((s) => s.skills)).toEqual([[skill], [], []]);
 	});
 
 	it('accepts a factory without lines', () => {

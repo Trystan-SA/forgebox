@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, SubsecRound, Utc};
 use fb_sdk::{AutomationRecord, AutomationStore};
-use fb_storage::workbench::{Change, Dismissal, Outcome, Session, Start, Store};
+use fb_storage::workbench::{Change, Deletion, Outcome, Session, Start, Store};
 use fb_storage::{
     Addition, Factory, FactoryStore, Line, MIGRATIONS, Move, PgStore, Place, Project, ProjectStore,
     Unit, UnitStore,
@@ -546,7 +546,7 @@ async fn advance_only_takes_the_next_step() {
 }
 
 #[tokio::test]
-async fn dismissing_a_unit_deletes_it_with_its_ended_sessions_and_handoffs() {
+async fn deleting_a_unit_deletes_it_with_its_ended_sessions_and_handoffs() {
     let s = store().await;
     let unit = opened(&s, "ana").await;
     let first = started(&s, &unit, "ana").await;
@@ -564,8 +564,8 @@ async fn dismissing_a_unit_deletes_it_with_its_ended_sessions_and_handoffs() {
     );
 
     assert_eq!(
-        s.dismiss_unit(&unit.id, "ana").await.unwrap(),
-        Dismissal::Dismissed
+        s.delete_unit(&unit.id, "ana").await.unwrap(),
+        Deletion::Deleted
     );
 
     assert_eq!(s.get_unit(&unit.id).await.unwrap(), None);
@@ -575,7 +575,7 @@ async fn dismissing_a_unit_deletes_it_with_its_ended_sessions_and_handoffs() {
 }
 
 #[tokio::test]
-async fn dismissing_a_unit_that_holds_a_sandbox_is_refused_and_deletes_nothing() {
+async fn deleting_a_unit_that_holds_a_sandbox_is_refused_and_deletes_nothing() {
     let s = store().await;
     let unit = opened(&s, "ana").await;
     let live = started(&s, &unit, "ana").await;
@@ -588,8 +588,8 @@ async fn dismissing_a_unit_that_holds_a_sandbox_is_refused_and_deletes_nothing()
     );
 
     assert_eq!(
-        s.dismiss_unit(&unit.id, "ana").await.unwrap(),
-        Dismissal::SandboxHeld
+        s.delete_unit(&unit.id, "ana").await.unwrap(),
+        Deletion::SandboxHeld
     );
 
     assert!(s.get_unit(&unit.id).await.unwrap().is_some());
@@ -597,24 +597,24 @@ async fn dismissing_a_unit_that_holds_a_sandbox_is_refused_and_deletes_nothing()
 }
 
 #[tokio::test]
-async fn only_the_holder_dismisses_a_unit_on_the_workbench() {
+async fn only_the_holder_deletes_a_unit_on_the_workbench() {
     let s = store().await;
     let unit = opened(&s, "ana").await;
     started(&s, &unit, "ana").await;
 
     assert_eq!(
-        s.dismiss_unit(&unit.id, "bob").await.unwrap(),
-        Dismissal::NotOnWorkbench
+        s.delete_unit(&unit.id, "bob").await.unwrap(),
+        Deletion::NotOnWorkbench
     );
     assert_eq!(
-        s.dismiss_unit("unit-nobody-knows", "ana").await.unwrap(),
-        Dismissal::Missing
+        s.delete_unit("unit-nobody-knows", "ana").await.unwrap(),
+        Deletion::Missing
     );
     assert!(s.get_unit(&unit.id).await.unwrap().is_some());
 }
 
 #[tokio::test]
-async fn a_unit_in_a_factory_is_not_dismissed() {
+async fn a_unit_in_a_factory_is_not_deleted() {
     let s = store().await;
     let unit = opened(&s, "ana").await;
     let factory = {
@@ -659,7 +659,25 @@ async fn a_unit_in_a_factory_is_not_dismissed() {
     ));
 
     assert_eq!(
-        s.dismiss_unit(&unit.id, "ana").await.unwrap(),
-        Dismissal::NotOnWorkbench
+        s.delete_unit(&unit.id, "ana").await.unwrap(),
+        Deletion::NotOnWorkbench
     );
+}
+
+#[tokio::test]
+async fn starting_while_the_unit_is_deleted_ends_in_a_clean_answer() {
+    let s = store().await;
+    for _ in 0..25 {
+        let unit = opened(&s, "ana").await;
+        let new = session(&unit, "ana");
+        let (started, deleted) =
+            tokio::join!(s.start_session(&new), s.delete_unit(&unit.id, "ana"));
+        assert!(
+            matches!(started.unwrap(), Start::Started(_) | Start::NotOnWorkbench),
+            "start"
+        );
+        assert_eq!(deleted.unwrap(), Deletion::Deleted);
+        assert_eq!(s.get_unit(&unit.id).await.unwrap(), None);
+        assert_eq!(s.session_of_unit(&unit.id).await.unwrap(), None);
+    }
 }

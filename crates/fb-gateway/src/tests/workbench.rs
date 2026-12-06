@@ -445,7 +445,7 @@ async fn deleting_a_worker_answers_deleted_and_asks_the_workbench() {
 
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     assert_eq!(reply.json()["status"], "deleted");
-    assert_eq!(*fake.dismissed.lock().unwrap(), vec!["u1".to_string()]);
+    assert_eq!(*fake.deleted.lock().unwrap(), vec!["u1".to_string()]);
 }
 
 #[rstest]
@@ -454,24 +454,24 @@ async fn deleting_a_worker_answers_deleted_and_asks_the_workbench() {
 #[case::moved_since(
     "u1",
     ME,
-    Some(fb_engine::workbench::DismissError::NotOnWorkbench),
+    Some(fb_engine::workbench::DeleteError::NotOnWorkbench),
     StatusCode::CONFLICT
 )]
 #[case::sandbox_still_held(
     "u1",
     ME,
-    Some(fb_engine::workbench::DismissError::SandboxHeld),
+    Some(fb_engine::workbench::DeleteError::SandboxHeld),
     StatusCode::CONFLICT
 )]
 #[tokio::test]
 async fn deleting_a_worker_that_cannot_be_deleted_changes_nothing(
     #[case] id: &str,
     #[case] holder: &str,
-    #[case] error: Option<fb_engine::workbench::DismissError>,
+    #[case] error: Option<fb_engine::workbench::DeleteError>,
     #[case] expected: StatusCode,
 ) {
     let fake = FakeWorkbench::with(session(State::Ready));
-    *fake.dismiss_error.lock().unwrap() = error;
+    *fake.delete_error.lock().unwrap() = error;
     let app = app_with(
         vec![unit("u1", Place::Workbench, holder)],
         Some(fake.clone()),
@@ -480,7 +480,7 @@ async fn deleting_a_worker_that_cannot_be_deleted_changes_nothing(
     let reply = call(&app, Method::DELETE, &format!("/api/v1/units/{id}"), None).await;
 
     assert_eq!(reply.status, expected, "{}", reply.text());
-    assert!(fake.dismissed.lock().unwrap().is_empty());
+    assert!(fake.deleted.lock().unwrap().is_empty());
 }
 
 async fn upstream() -> SocketAddr {

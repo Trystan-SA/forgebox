@@ -944,8 +944,8 @@ pub struct FakeWorkbench {
     pub sessions: Mutex<Vec<fb_storage::workbench::Session>>,
     pub start_error: Mutex<Option<fb_engine::workbench::StartError>>,
     pub started: Mutex<Vec<(String, String, fb_workbench::Agent)>>,
-    pub dismissed: Mutex<Vec<String>>,
-    pub dismiss_error: Mutex<Option<fb_engine::workbench::DismissError>>,
+    pub deleted: Mutex<Vec<String>>,
+    pub delete_error: Mutex<Option<fb_engine::workbench::DeleteError>>,
     pub address: Mutex<Option<std::net::SocketAddr>>,
     pub replay: Mutex<Vec<u8>>,
     pub boot_log: Mutex<String>,
@@ -963,8 +963,8 @@ impl Default for FakeWorkbench {
             sessions: Mutex::default(),
             start_error: Mutex::default(),
             started: Mutex::default(),
-            dismissed: Mutex::default(),
-            dismiss_error: Mutex::default(),
+            deleted: Mutex::default(),
+            delete_error: Mutex::default(),
             address: Mutex::default(),
             replay: Mutex::default(),
             boot_log: Mutex::default(),
@@ -1020,15 +1020,15 @@ impl WorkbenchApi for FakeWorkbench {
         Ok(session)
     }
 
-    async fn dismiss(
+    async fn delete(
         &self,
         unit_id: &str,
         _user_id: &str,
-    ) -> Result<(), fb_engine::workbench::DismissError> {
-        if let Some(err) = self.dismiss_error.lock().unwrap().take() {
+    ) -> Result<(), fb_engine::workbench::DeleteError> {
+        if let Some(err) = self.delete_error.lock().unwrap().take() {
             return Err(err);
         }
-        self.dismissed.lock().unwrap().push(unit_id.to_owned());
+        self.deleted.lock().unwrap().push(unit_id.to_owned());
         Ok(())
     }
 

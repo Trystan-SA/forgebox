@@ -79,7 +79,7 @@ pub fn api() -> Router<AppState> {
             "/api/v1/units/{id}",
             get(units::get_one)
                 .put(units::update)
-                .delete(workbench::dismiss),
+                .delete(workbench::delete),
         )
         .route("/api/v1/units/{id}/take", post(units::take))
         .route("/api/v1/units/{id}/send", post(units::send))

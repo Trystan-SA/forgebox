@@ -265,10 +265,11 @@ mod tests {
         let script = dir.join("git");
         std::fs::write(
             &script,
-            "#!/bin/sh\necho 'fatal: repository not found' >&2\nexit 128\n",
+            "#!/bin/sh\n[ \"$1\" = probe ] && exit 0\necho 'fatal: repository not found' >&2\nexit 128\n",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::executable(&script);
         script.to_str().unwrap().to_owned()
     }
 

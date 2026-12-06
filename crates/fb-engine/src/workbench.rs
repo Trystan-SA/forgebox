@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use fb_storage::workbench::{Change, Dismissal, Outcome, Session, Start};
+use fb_storage::workbench::{Change, Deletion, Outcome, Session, Start};
 use fb_storage::{ProjectStore, UnitStore};
 use fb_workbench::{
     Agent, Checkout, Connections, Plan, Sandbox, SandboxSpec, State, Step, agent_home, reason,
@@ -46,7 +46,7 @@ pub enum StartError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum DismissError {
+pub enum DeleteError {
     #[error("unit of work not found")]
     NoUnit,
     #[error("unit of work is not on your workbench")]
@@ -189,16 +189,16 @@ impl Workbench {
         }
     }
 
-    pub async fn dismiss(
+    pub async fn delete(
         &self,
         unit_id: &str,
         user_id: &str,
-    ) -> Result<Option<Session>, DismissError> {
+    ) -> Result<Option<Session>, DeleteError> {
         self.units
             .get_unit(unit_id)
             .await?
             .filter(|unit| unit.visible_to(user_id))
-            .ok_or(DismissError::NoUnit)?;
+            .ok_or(DeleteError::NoUnit)?;
         let stopped = match self.store.session_of_unit(unit_id).await? {
             Some(session) if session.is_active() => {
                 match self
@@ -212,14 +212,12 @@ impl Workbench {
             }
             _ => None,
         };
-        if let Err(err) = self.reconcile().await {
-            tracing::warn!(error = %err, "workbench: reconcile failed");
-        }
-        match self.store.dismiss_unit(unit_id, user_id).await? {
-            Dismissal::Dismissed => Ok(stopped),
-            Dismissal::Missing => Err(DismissError::NoUnit),
-            Dismissal::NotOnWorkbench => Err(DismissError::NotOnWorkbench),
-            Dismissal::SandboxHeld => Err(DismissError::SandboxHeld),
+        self.reconcile().await?;
+        match self.store.delete_unit(unit_id, user_id).await? {
+            Deletion::Deleted => Ok(stopped),
+            Deletion::Missing => Err(DeleteError::NoUnit),
+            Deletion::NotOnWorkbench => Err(DeleteError::NotOnWorkbench),
+            Deletion::SandboxHeld => Err(DeleteError::SandboxHeld),
         }
     }
 
@@ -491,7 +489,7 @@ mod tests {
 
     use async_trait::async_trait;
     use chrono::{DateTime, Utc};
-    use fb_storage::workbench::{Change, Dismissal, Outcome, Start, Store};
+    use fb_storage::workbench::{Change, Deletion, Outcome, Start, Store};
     use fb_storage::{MockProjectStore, MockUnitStore, Place, Project, Unit};
     use fb_workbench::{
         Checked, Error as WbError, Exec, MockCheckout, MockConnections, MockSandbox, Root, State,
@@ -510,7 +508,8 @@ mod tests {
     struct FakeStore {
         sessions: Mutex<HashMap<String, Session>>,
         released: Mutex<Vec<String>>,
-        dismissed: Mutex<Vec<()>>,
+        deleted: Mutex<Vec<()>>,
+        fail_listing: std::sync::atomic::AtomicBool,
     }
 
     impl FakeStore {
@@ -622,21 +621,24 @@ mod tests {
             Ok(Outcome::Done(session.clone()))
         }
 
-        async fn dismiss_unit(
+        async fn delete_unit(
             &self,
             _unit_id: &str,
             _user_id: &str,
-        ) -> fb_storage::Result<Dismissal> {
+        ) -> fb_storage::Result<Deletion> {
             let mut sessions = self.sessions.lock().unwrap();
             if sessions.values().any(|s| !s.sandbox_id.is_empty()) {
-                return Ok(Dismissal::SandboxHeld);
+                return Ok(Deletion::SandboxHeld);
             }
             sessions.clear();
-            self.dismissed.lock().unwrap().push(());
-            Ok(Dismissal::Dismissed)
+            self.deleted.lock().unwrap().push(());
+            Ok(Deletion::Deleted)
         }
 
         async fn sessions_to_destroy(&self) -> fb_storage::Result<Vec<Session>> {
+            if self.fail_listing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(fb_storage::Error::NotFound("workbench sandboxes"));
+            }
             Ok(self
                 .sessions
                 .lock()
@@ -1286,7 +1288,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dismiss_stops_the_session_destroys_its_sandbox_then_deletes_the_unit() {
+    async fn delete_stops_the_session_destroys_its_sandbox_then_deletes_the_unit() {
         let mut running = new_session();
         running.state = State::Ready;
         running.sandbox_id = "box-1".into();
@@ -1299,14 +1301,14 @@ mod tests {
             .returning(|_| Ok(()));
         let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
 
-        let stopped = bench.dismiss("u1", "ana").await.unwrap();
+        let stopped = bench.delete("u1", "ana").await.unwrap();
 
         assert_eq!(stopped.unwrap().state, State::Stopped);
-        assert_eq!(store.dismissed.lock().unwrap().len(), 1);
+        assert_eq!(store.deleted.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn dismiss_without_a_session_deletes_the_unit() {
+    async fn delete_without_a_session_deletes_the_unit() {
         let store = Arc::new(FakeStore::default());
         let bench = bench(
             store.clone(),
@@ -1315,12 +1317,12 @@ mod tests {
             connected(),
         );
 
-        assert!(bench.dismiss("u1", "ana").await.unwrap().is_none());
-        assert_eq!(store.dismissed.lock().unwrap().len(), 1);
+        assert!(bench.delete("u1", "ana").await.unwrap().is_none());
+        assert_eq!(store.deleted.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn dismiss_with_a_sandbox_that_cannot_be_destroyed_keeps_the_unit() {
+    async fn delete_with_a_sandbox_that_cannot_be_destroyed_keeps_the_unit() {
         let mut running = new_session();
         running.state = State::Ready;
         running.sandbox_id = "box-1".into();
@@ -1332,14 +1334,34 @@ mod tests {
         let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
 
         assert!(matches!(
-            bench.dismiss("u1", "ana").await,
-            Err(DismissError::SandboxHeld)
+            bench.delete("u1", "ana").await,
+            Err(DeleteError::SandboxHeld)
         ));
-        assert!(store.dismissed.lock().unwrap().is_empty());
+        assert!(store.deleted.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn dismiss_of_a_unit_the_caller_cannot_see_is_not_found() {
+    async fn delete_reports_a_store_that_cannot_list_the_sandboxes() {
+        let store = Arc::new(FakeStore::default());
+        store
+            .fail_listing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let bench = bench(
+            store.clone(),
+            MockSandbox::new(),
+            MockCheckout::new(),
+            connected(),
+        );
+
+        assert!(matches!(
+            bench.delete("u1", "ana").await,
+            Err(DeleteError::Store(_))
+        ));
+        assert!(store.deleted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_of_a_unit_the_caller_cannot_see_is_not_found() {
         let store = Arc::new(FakeStore::default());
         let bench = Workbench::new(
             store.clone(),
@@ -1352,10 +1374,10 @@ mod tests {
         );
 
         assert!(matches!(
-            bench.dismiss("u1", "ana").await,
-            Err(DismissError::NoUnit)
+            bench.delete("u1", "ana").await,
+            Err(DeleteError::NoUnit)
         ));
-        assert!(store.dismissed.lock().unwrap().is_empty());
+        assert!(store.deleted.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

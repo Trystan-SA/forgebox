@@ -765,12 +765,13 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho \"$1\" >> {log}\ncase \"$1\" in\n  run) exit 0;;\n  exec) echo 'configuration failed' >&2; exit 1;;\n  rm) {remove};;\nesac\n",
+                "#!/bin/sh\n[ \"$1\" = probe ] && exit 0\necho \"$1\" >> {log}\ncase \"$1\" in\n  run) exit 0;;\n  exec) echo 'configuration failed' >&2; exit 1;;\n  rm) {remove};;\nesac\n",
                 log = log.display()
             ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::executable(&script);
         (script.to_str().unwrap().to_owned(), log)
     }
 

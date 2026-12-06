@@ -80,8 +80,8 @@ pub enum Outcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dismissal {
-    Dismissed,
+pub enum Deletion {
+    Deleted,
     Missing,
     NotOnWorkbench,
     SandboxHeld,
@@ -125,7 +125,7 @@ pub trait Store: Send + Sync {
     ) -> Result<Outcome>;
     async fn release_sandbox(&self, id: &str) -> Result<Outcome>;
     async fn sessions_to_destroy(&self) -> Result<Vec<Session>>;
-    async fn dismiss_unit(&self, unit_id: &str, user_id: &str) -> Result<Dismissal>;
+    async fn delete_unit(&self, unit_id: &str, user_id: &str) -> Result<Deletion>;
 }
 
 #[cfg(test)]

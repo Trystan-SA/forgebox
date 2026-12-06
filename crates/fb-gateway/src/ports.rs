@@ -47,11 +47,11 @@ pub trait WorkbenchApi: Send + Sync {
         user_id: &str,
     ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StopError>;
 
-    async fn dismiss(
+    async fn delete(
         &self,
         unit_id: &str,
         user_id: &str,
-    ) -> Result<(), fb_engine::workbench::DismissError>;
+    ) -> Result<(), fb_engine::workbench::DeleteError>;
 
     async fn session_of_unit(
         &self,
@@ -112,12 +112,12 @@ impl WorkbenchApi for fb_engine::workbench::Service {
         Ok(stopped)
     }
 
-    async fn dismiss(
+    async fn delete(
         &self,
         unit_id: &str,
         user_id: &str,
-    ) -> Result<(), fb_engine::workbench::DismissError> {
-        if let Some(stopped) = self.workbench.dismiss(unit_id, user_id).await? {
+    ) -> Result<(), fb_engine::workbench::DeleteError> {
+        if let Some(stopped) = self.workbench.delete(unit_id, user_id).await? {
             self.terminals.close_all(&stopped.id).await;
         }
         Ok(())

@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use chrono::Utc;
 use fb_engine::terminals::{AttachError, Info, Offered};
-use fb_engine::workbench::{DismissError, StartError, StopError};
+use fb_engine::workbench::{DeleteError, StartError, StopError};
 use fb_storage::workbench::Session;
 use fb_workbench::{Agent, Kind, State as SessionState};
 use serde::{Deserialize, Serialize};
@@ -166,21 +166,21 @@ pub(super) async fn stop(
     }
 }
 
-pub(super) async fn dismiss(
+pub(super) async fn delete(
     State(state): State<AppState>,
     caller: Caller,
     Path(unit_id): Path<String>,
 ) -> ApiResult {
     let api = workbench(&state)?;
     visible_unit(&state, &caller, &unit_id).await?;
-    match api.dismiss(&unit_id, &caller.user_id).await {
+    match api.delete(&unit_id, &caller.user_id).await {
         Ok(()) => Ok(json_response(
             StatusCode::OK,
             &super::status_body(&[("status", "deleted")]),
         )),
-        Err(DismissError::NoUnit) => Err(ApiError::not_found("unit of work not found")),
-        Err(DismissError::NotOnWorkbench) => Err(ApiError::conflict(NOT_ON_WORKBENCH)),
-        Err(err @ DismissError::SandboxHeld) => Err(ApiError::conflict(err.to_string())),
+        Err(DeleteError::NoUnit) => Err(ApiError::not_found("unit of work not found")),
+        Err(DeleteError::NotOnWorkbench) => Err(ApiError::conflict(NOT_ON_WORKBENCH)),
+        Err(err @ DeleteError::SandboxHeld) => Err(ApiError::conflict(err.to_string())),
         Err(err) => Err(ApiError::internal("failed to delete the worker", &err)),
     }
 }

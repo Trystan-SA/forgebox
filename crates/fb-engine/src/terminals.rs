@@ -157,12 +157,22 @@ impl Terminals {
             return Ok(true);
         }
         let connected = match sign_in_file(agent) {
-            Some(file) => {
-                self.sandbox
-                    .exec(&session.sandbox_id, &format!("test -s {file}"))
-                    .await?
-                    .success
-            }
+            Some(file) => match self
+                .sandbox
+                .exec(&session.sandbox_id, &format!("test -s {file}"))
+                .await
+            {
+                Ok(done) => done.success,
+                Err(err) => {
+                    tracing::warn!(
+                        session = %session.id,
+                        agent = %agent,
+                        error = %err,
+                        "terminals: the sign-in of the agent cannot be read, counted as not connected"
+                    );
+                    false
+                }
+            },
             None => self
                 .connections
                 .token(agent, &session.created_by)
@@ -288,6 +298,10 @@ impl Terminals {
             .await
             .remove(session_id)
             .unwrap_or_default();
+        self.signed_in
+            .lock()
+            .await
+            .retain(|(session, _), ()| session != session_id);
         for entry in entries {
             if entry.commands.send(Command::Close).await.is_err() {
                 tracing::debug!(session = %session_id, terminal = %entry.id, "terminal: already ended when closed");
@@ -882,6 +896,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closing_a_session_forgets_its_sign_ins() {
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_exec()
+            .times(2)
+            .returning(|_, _| Ok(exec_of(true)));
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(MockConnections::new()))
+            .with_agents(vec![Agent::Claude]);
+        let ready = claude_session();
+
+        terminals.offered(&ready).await.unwrap();
+        terminals.offered(&ready).await.unwrap();
+        terminals.close_all(&ready.id).await;
+        terminals.offered(&ready).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn copilot_is_not_connected_without_a_github_connection() {
         let mut connections = MockConnections::new();
         connections.expect_token().returning(|_, _| Ok(None));
@@ -917,7 +948,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sandbox_that_cannot_be_asked_is_an_error_not_a_guess() {
+    async fn a_sign_in_that_cannot_be_read_is_not_connected_and_does_not_fail_the_list() {
         let mut sandbox = MockSandbox::new();
         sandbox
             .expect_exec()
@@ -925,9 +956,11 @@ mod tests {
         let terminals = Terminals::new(Arc::new(sandbox), Arc::new(MockConnections::new()))
             .with_agents(vec![Agent::Claude]);
 
-        let err = terminals.offered(&claude_session()).await.unwrap_err();
+        let offered = terminals.offered(&claude_session()).await.unwrap();
 
-        assert!(err.to_string().contains("docker is down"), "{err}");
+        assert_eq!(offered[0].kind, Kind::Shell);
+        assert_eq!(offered[1].kind, Kind::Agent(Agent::Claude));
+        assert!(!offered[1].connected);
     }
 
     #[tokio::test]

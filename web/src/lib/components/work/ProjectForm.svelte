@@ -17,12 +17,14 @@
 		pollGitHubDevice,
 		startGitHubDevice
 	} from '#lib/api/client';
+	import RepositoryPicker from '#lib/components/work/RepositoryPicker.svelte';
 	import { addProject, projectStore } from '#lib/stores/projects.svelte';
 	import type { Wait } from '#lib/work/device';
 	import { afterAnswer, afterFailure, expiryMinutes, pollDelay } from '#lib/work/device';
 	import {
 		STATE_KEY,
 		addable,
+		installLinks,
 		manifest,
 		randomHex,
 		registrationUrl,
@@ -58,6 +60,7 @@
 	const personal = $derived(registrationUrl('', ticket.state));
 	const registration = $derived(registrationUrl(owner, ticket.state));
 	const choices = $derived(addable(repositories, projectStore.projects));
+	const links = $derived(installLinks(shared, apps));
 
 	$effect(() => {
 		if (!choices.some((repo) => repo.repository === repository)) {
@@ -175,8 +178,12 @@
 			<ul class="project-form__connections">
 				{#each connections as connection (connection.id)}
 					<li>
-						Connected as <strong>{connection.login}</strong>
-						<button type="button" class="project-form__link" onclick={() => disconnect(connection.id)}>
+						<span class="project-form__avatar" aria-hidden="true">{connection.login.charAt(0).toUpperCase()}</span>
+						<span class="project-form__who">
+							<strong>{connection.login}</strong>
+							<span>Connected to GitHub</span>
+						</span>
+						<button type="button" class="btn-ghost project-form__small" onclick={() => disconnect(connection.id)}>
 							Disconnect
 						</button>
 					</li>
@@ -188,11 +195,7 @@
 			<form class="project-form__add" onsubmit={add}>
 				<div class="project-form__field">
 					<label for="project-repository">Git repository</label>
-					<select id="project-repository" bind:value={repository}>
-						{#each choices as repo (repo.repository)}
-							<option value={repo.repository}>{repo.name}{repo.private ? ' · private' : ''}</option>
-						{/each}
-					</select>
+					<RepositoryPicker id="project-repository" {choices} bind:value={repository} links={connections.length > 0 ? links : []} />
 					<p class="project-form__hint">Only the repositories ForgeBox has access to on GitHub are listed.</p>
 				</div>
 
@@ -207,19 +210,9 @@
 				No repository to add. ForgeBox only sees the repositories you gave it access to on GitHub:
 				choose which ones below.
 			</p>
-		{/if}
-
-		{#if shared?.available && connections.length > 0}
 			<div class="project-form__accounts">
-				<a href={shared.install_url}>Choose repositories on GitHub</a>
-			</div>
-		{/if}
-
-		{#if apps.length > 0}
-			<div class="project-form__accounts">
-				<span>Choose repositories on GitHub for</span>
-				{#each apps as app (app.id)}
-					<a href={app.install_url}>{app.owner}</a>
+				{#each links as link (link.href)}
+					<a class="btn-secondary" href={link.href}>{link.label}</a>
 				{/each}
 			</div>
 		{/if}
@@ -281,22 +274,27 @@
 
 <style lang="scss">
 	.project-form {
+		@include card;
 		display: flex;
 		flex-direction: column;
-		gap: $space-4;
+		gap: $space-5;
+		width: 100%;
+		padding: $space-6;
 		font-size: $text-sm;
+		line-height: $leading-normal;
 		color: $neutral-500;
+		text-align: left;
 
 		&__add {
 			display: flex;
 			flex-direction: column;
-			gap: $space-4;
+			gap: $space-5;
 		}
 
 		&__field {
 			display: flex;
 			flex-direction: column;
-			gap: $space-1;
+			gap: $space-2;
 
 			label {
 				font-size: $text-sm;
@@ -304,8 +302,7 @@
 				color: $neutral-700;
 			}
 
-			input,
-			select {
+			input {
 				@include input-base;
 			}
 		}
@@ -334,19 +331,49 @@
 		&__connections {
 			display: flex;
 			flex-direction: column;
-			gap: $space-1;
+			gap: $space-3;
+			padding-bottom: $space-5;
+			border-bottom: 1px solid $neutral-200;
 			list-style: none;
 
 			li {
 				display: flex;
-				flex-wrap: wrap;
-				align-items: baseline;
-				gap: $space-2;
+				align-items: center;
+				gap: $space-3;
 			}
+		}
+
+		&__avatar {
+			@include flex-center;
+			width: 2.25rem;
+			height: 2.25rem;
+			flex-shrink: 0;
+			font-weight: $font-semibold;
+			color: $primary-600;
+			background: $primary-100;
+			border-radius: $radius-full;
+		}
+
+		&__who {
+			display: flex;
+			flex: 1;
+			flex-direction: column;
+			min-width: 0;
 
 			strong {
-				color: $neutral-700;
+				font-weight: $font-semibold;
+				color: $neutral-900;
+				@include truncate;
 			}
+
+			span {
+				font-size: $text-xs;
+			}
+		}
+
+		&__small {
+			padding: $space-1 $space-3;
+			font-size: $text-xs;
 		}
 
 		&__hint {
@@ -355,7 +382,7 @@
 		}
 
 		&__link {
-			align-self: flex-start;
+			align-self: center;
 			font-size: $text-sm;
 			font-weight: $font-medium;
 			color: $primary-600;
@@ -372,12 +399,11 @@
 
 		&__accounts {
 			display: flex;
-			flex-wrap: wrap;
-			gap: $space-1 $space-3;
+			flex-direction: column;
+			gap: $space-2;
 
 			a {
-				font-weight: $font-medium;
-				color: $primary-600;
+				text-decoration: none;
 			}
 		}
 	}

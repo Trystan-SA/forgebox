@@ -31,7 +31,7 @@
 	{#if error}
 		<div class="github__failed">
 			<p>{error}</p>
-			<a href="/projects/new" class="btn-primary">Add project</a>
+			<a href="/settings?tab=projects" class="btn-primary">Add project</a>
 		</div>
 	{:else}
 		<p>Connecting</p>

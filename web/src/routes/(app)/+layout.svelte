@@ -1,16 +1,18 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { afterNavigate } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import Gate from '#lib/components/Gate.svelte';
 	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
 	import Sidebar from '#lib/components/Sidebar.svelte';
+	import StatusBar from '#lib/components/StatusBar.svelte';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import { userRole } from '#lib/stores/auth';
 	import { projectStore, loadProjects } from '#lib/stores/projects.svelte';
 	import { canAddProject } from '#lib/work/projects';
-	import { providersStore, loadProviders } from '#lib/stores/providers.svelte';
+	import { rememberLocation } from '#lib/work/settingsReturn';
+	import { loadProviders } from '#lib/stores/providers.svelte';
 	import type { Snippet } from 'svelte';
 
 	interface Props {
@@ -20,6 +22,7 @@
 	let { children }: Props = $props();
 
 	const isWorkbench = $derived(page.url.pathname.startsWith('/workbench'));
+	const isSettings = $derived(page.url.pathname.startsWith('/settings'));
 	const isEditor = $derived(
 		/^\/automations\/[^/]+$/.test(page.url.pathname) ||
 		/^\/apps\/new$/.test(page.url.pathname) ||
@@ -29,9 +32,12 @@
 	const isFlush = $derived(
 		/^\/agents\/[^/]+\/brain$/.test(page.url.pathname)
 	);
+	afterNavigate((nav) => {
+		if (nav.to) rememberLocation(nav.to.url);
+	});
+
 	let sidebarCollapsed = $state(false);
 	let projectsError = $state<string | null>(null);
-	const hasProviders = $derived(!providersStore.loaded || providersStore.providers.length > 0);
 
 	$effect(() => {
 		if (isEditor) sidebarCollapsed = true;
@@ -71,14 +77,6 @@
 			]
 		}
 	]);
-
-	const settingsLink = $derived({
-		name: 'Settings',
-		href: '/settings',
-		icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z',
-		warning: !hasProviders,
-		warningLabel: 'No providers configured'
-	});
 </script>
 
 <div class="layout">
@@ -91,7 +89,7 @@
 	{:else if !projectStore.selectedId}
 		<Gate title="No project yet">
 			{#if canAddProject($userRole)}
-				<ProjectForm onadded={() => page.url.pathname === '/projects/new' && goto('/factory')} />
+				<ProjectForm />
 			{:else}
 				<p>
 					A project is a GitHub repository ForgeBox works on. An administrator or a manager must add
@@ -100,10 +98,12 @@
 			{/if}
 		</Gate>
 	{:else}
-		<TopBar />
+		{#if !isSettings}
+			<TopBar />
+		{/if}
 		<div class="layout__body">
-			{#if !isWorkbench}
-				<Sidebar groups={navGroups} footerLink={settingsLink} brand={false} bind:collapsed={sidebarCollapsed} />
+			{#if !isWorkbench && !isSettings}
+				<Sidebar groups={navGroups} brand={false} bind:collapsed={sidebarCollapsed} />
 			{/if}
 			<div class="layout__main">
 				<main class="layout__content" class:layout__content--fullscreen={isFullscreen} class:layout__content--flush={isFlush}>
@@ -113,6 +113,7 @@
 				</main>
 			</div>
 		</div>
+		<StatusBar />
 	{/if}
 </div>
 

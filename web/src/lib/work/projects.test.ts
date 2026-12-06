@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Project } from '#lib/api/types';
 import type { UserRole } from '#lib/api/types';
-import { canAddProject, pickProject } from './projects';
+import { canAddProject, pickProject, repositoryLabel } from './projects';
 
 function project(id: string): Project {
 	return {
@@ -38,5 +38,19 @@ describe('canAddProject', () => {
 		['a role never seen', 'owner' as UserRole, false]
 	])('is %s -> %s', (_name, role, expected) => {
 		expect(canAddProject(role)).toBe(expected);
+	});
+});
+
+describe('repositoryLabel', () => {
+	it.each([
+		['https://github.com/acme/billing.git', 'acme/billing'],
+		['https://github.com/acme/billing', 'acme/billing'],
+		['https://github.com/acme/billing/', 'acme/billing'],
+		['git@github.com:acme/billing.git', 'acme/billing'],
+		['ssh://git@example.com/team/sub/app.git', 'sub/app'],
+		['billing', 'billing'],
+		['', '']
+	])('labels %s as %s', (address, expected) => {
+		expect(repositoryLabel(address)).toBe(expected);
 	});
 });

@@ -5,7 +5,7 @@ use sqlx::postgres::PgRow;
 use crate::error::{Error, Result};
 use crate::rows::{get, opt_time, trusted};
 use crate::store::PgStore;
-use crate::workbench::{Change, Outcome, Session, Start, Store};
+use crate::workbench::{Change, Dismissal, Outcome, Session, Start, Store};
 
 const COLUMNS: &str = "id, unit_id, agent, state, step, reason, sandbox_id, preview_port, \
      created_by, created_at, updated_at, ended_at";
@@ -221,5 +221,47 @@ impl Store for PgStore {
             .iter()
             .map(session)
             .collect()
+    }
+
+    async fn dismiss_unit(&self, unit_id: &str, user_id: &str) -> Result<Dismissal> {
+        const C: &str = "dismiss unit of work";
+        let mut tx = self.pool.begin().await.map_err(Error::query(C))?;
+        let unit = sqlx::query("SELECT place, holder FROM units_of_work WHERE id = $1 FOR UPDATE")
+            .bind(unit_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(Error::query(C))?;
+        let Some(unit) = unit else {
+            return Ok(Dismissal::Missing);
+        };
+        let place: String = get(&unit, "place", C)?;
+        let holder: String = get(&unit, "holder", C)?;
+        if place != "workbench" || holder != user_id {
+            return Ok(Dismissal::NotOnWorkbench);
+        }
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM workbench_sessions WHERE unit_id = $1 AND sandbox_id <> ''
+             )",
+        )
+        .bind(unit_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(Error::query(C))?;
+        if held {
+            return Ok(Dismissal::SandboxHeld);
+        }
+        sqlx::query("DELETE FROM workbench_sessions WHERE unit_id = $1")
+            .bind(unit_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::query(C))?;
+        sqlx::query("DELETE FROM units_of_work WHERE id = $1")
+            .bind(unit_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::query(C))?;
+        tx.commit().await.map_err(Error::query(C))?;
+        Ok(Dismissal::Dismissed)
     }
 }

@@ -944,8 +944,15 @@ pub struct FakeWorkbench {
     pub sessions: Mutex<Vec<fb_storage::workbench::Session>>,
     pub start_error: Mutex<Option<fb_engine::workbench::StartError>>,
     pub started: Mutex<Vec<(String, String, fb_workbench::Agent)>>,
+    pub dismissed: Mutex<Vec<String>>,
+    pub dismiss_error: Mutex<Option<fb_engine::workbench::DismissError>>,
     pub address: Mutex<Option<std::net::SocketAddr>>,
     pub replay: Mutex<Vec<u8>>,
+    pub boot_log: Mutex<String>,
+    pub terminals: Mutex<Vec<fb_engine::terminals::Info>>,
+    pub offered: Mutex<Vec<fb_engine::terminals::Offered>>,
+    pub opened: Mutex<Vec<fb_workbench::Kind>>,
+    pub open_error: Mutex<Option<fb_engine::terminals::AttachError>>,
     pub output: tokio::sync::broadcast::Sender<fb_engine::terminals::Output>,
     pub commands: Mutex<Option<mpsc::Receiver<fb_engine::terminals::Command>>>,
 }
@@ -956,8 +963,28 @@ impl Default for FakeWorkbench {
             sessions: Mutex::default(),
             start_error: Mutex::default(),
             started: Mutex::default(),
+            dismissed: Mutex::default(),
+            dismiss_error: Mutex::default(),
             address: Mutex::default(),
             replay: Mutex::default(),
+            boot_log: Mutex::default(),
+            terminals: Mutex::default(),
+            offered: Mutex::new(vec![
+                fb_engine::terminals::Offered {
+                    kind: fb_workbench::Kind::Shell,
+                    connected: true,
+                },
+                fb_engine::terminals::Offered {
+                    kind: fb_workbench::Kind::Agent(fb_workbench::Agent::Copilot),
+                    connected: true,
+                },
+                fb_engine::terminals::Offered {
+                    kind: fb_workbench::Kind::Agent(fb_workbench::Agent::Claude),
+                    connected: false,
+                },
+            ]),
+            opened: Mutex::default(),
+            open_error: Mutex::default(),
             output: tokio::sync::broadcast::channel(16).0,
             commands: Mutex::default(),
         }
@@ -991,6 +1018,18 @@ impl WorkbenchApi for FakeWorkbench {
             fb_storage::workbench::Session::starting("s-new", unit_id, agent, user_id, Utc::now());
         self.sessions.lock().unwrap().push(session.clone());
         Ok(session)
+    }
+
+    async fn dismiss(
+        &self,
+        unit_id: &str,
+        _user_id: &str,
+    ) -> Result<(), fb_engine::workbench::DismissError> {
+        if let Some(err) = self.dismiss_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        self.dismissed.lock().unwrap().push(unit_id.to_owned());
+        Ok(())
     }
 
     async fn stop(
@@ -1035,11 +1074,58 @@ impl WorkbenchApi for FakeWorkbench {
             .cloned())
     }
 
+    fn boot_log(&self, _session_id: &str) -> String {
+        self.boot_log.lock().unwrap().clone()
+    }
+
+    async fn terminals(&self, _session_id: &str) -> Vec<fb_engine::terminals::Info> {
+        self.terminals.lock().unwrap().clone()
+    }
+
+    async fn offered(
+        &self,
+        _session: &fb_storage::workbench::Session,
+    ) -> Result<Vec<fb_engine::terminals::Offered>, fb_engine::terminals::AttachError> {
+        Ok(self.offered.lock().unwrap().clone())
+    }
+
+    async fn open_terminal(
+        &self,
+        _session: &fb_storage::workbench::Session,
+        kind: fb_workbench::Kind,
+    ) -> Result<fb_engine::terminals::Info, fb_engine::terminals::AttachError> {
+        if let Some(err) = self.open_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        self.opened.lock().unwrap().push(kind);
+        let info = fb_engine::terminals::Info {
+            id: format!("t{}", self.opened.lock().unwrap().len()),
+            kind,
+            activity: fb_workbench::Activity::Waiting,
+        };
+        self.terminals.lock().unwrap().push(info.clone());
+        Ok(info)
+    }
+
+    async fn close_terminal(&self, _session_id: &str, terminal_id: &str) -> bool {
+        let mut terminals = self.terminals.lock().unwrap();
+        let before = terminals.len();
+        terminals.retain(|t| t.id != terminal_id);
+        terminals.len() != before
+    }
+
     async fn attach(
         &self,
         session: &fb_storage::workbench::Session,
+        terminal_id: &str,
     ) -> Result<fb_engine::terminals::Attachment, fb_engine::terminals::AttachError> {
-        if session.state != fb_workbench::State::Ready {
+        let known = self
+            .terminals
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == terminal_id);
+        if session.state != fb_workbench::State::Ready || !known {
             return Err(fb_engine::terminals::AttachError::NotAvailable);
         }
         let (control, commands) = fb_engine::terminals::Control::detached();

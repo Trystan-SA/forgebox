@@ -1,6 +1,6 @@
 apiVersion: v2
 name: forgebox
-description: ForgeBox — Run AI tasks inside Firecracker microVMs
+description: ForgeBox — Run AI automation in sandboxes
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
@@ -12,7 +12,7 @@ maintainers:
     url: https://github.com/forgebox/forgebox
 keywords:
   - ai
-  - firecracker
-  - microvm
+  - docker
+  - sandbox
   - llm
   - agent

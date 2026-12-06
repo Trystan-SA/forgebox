@@ -4,21 +4,10 @@
 FROM rust:1-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl git jq strace iproute2 iptables musl-tools cmake \
+        curl docker.io git jq strace iproute2 iptables cmake \
     && rm -rf /var/lib/apt/lists/* \
-    && rustup target add x86_64-unknown-linux-musl \
     && rustup component add clippy rustfmt \
     && cargo install --locked watchexec-cli
-
-# Install Firecracker (needed for local VM tests)
-ARG FIRECRACKER_VERSION=1.7.0
-RUN ARCH=$(uname -m) && \
-    curl -fsSL "https://github.com/firecracker-microvm/firecracker/releases/download/v${FIRECRACKER_VERSION}/firecracker-v${FIRECRACKER_VERSION}-${ARCH}.tgz" \
-    | tar -xz -C /tmp && \
-    mv /tmp/release-v${FIRECRACKER_VERSION}-${ARCH}/firecracker-v${FIRECRACKER_VERSION}-${ARCH} /usr/local/bin/firecracker && \
-    mv /tmp/release-v${FIRECRACKER_VERSION}-${ARCH}/jailer-v${FIRECRACKER_VERSION}-${ARCH} /usr/local/bin/jailer && \
-    chmod +x /usr/local/bin/firecracker /usr/local/bin/jailer && \
-    rm -rf /tmp/release-*
 
 WORKDIR /app
 COPY . .

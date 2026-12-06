@@ -452,7 +452,27 @@ export interface CreateFactoryRequest {
 	lines: string[];
 }
 
-export type WorkbenchAgent = 'copilot';
+export type WorkbenchAgent = 'copilot' | 'claude';
+
+export type WorkbenchTerminalKind = 'shell' | WorkbenchAgent;
+
+export type WorkbenchActivity = 'working' | 'waiting';
+
+export interface WorkbenchTerminal {
+	id: string;
+	kind: WorkbenchTerminalKind;
+	activity: WorkbenchActivity;
+}
+
+export interface WorkbenchKind {
+	kind: WorkbenchTerminalKind;
+	connected: boolean;
+}
+
+export interface WorkbenchTerminals {
+	terminals: WorkbenchTerminal[];
+	kinds: WorkbenchKind[];
+}
 
 export type WorkbenchSessionState =
 	| 'starting'
@@ -475,6 +495,7 @@ export interface WorkbenchSession {
 	sandbox_id: string;
 	preview_port: number | null;
 	preview_url: string;
+	log: string;
 	created_by: string;
 	created_at: string;
 	updated_at: string;

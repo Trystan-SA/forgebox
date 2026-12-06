@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { currentUser } from '#lib/stores/auth';
+	import { currentUser, userRole } from '#lib/stores/auth';
 	import { signOut } from '#lib/stores/session';
+	import { GITHUB_NOT_LOADED, githubStore, refreshGitHub } from '#lib/stores/github.svelte';
+	import { githubNotice } from '#lib/work/githubStatus';
 	import { accountName } from '#lib/work/account';
 	import { PROVIDERS_NOT_LOADED, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
 	import { socketStore } from '#lib/stores/socket.svelte';
@@ -28,6 +30,14 @@
 		event.preventDefault();
 		goto(closeTarget());
 	}
+
+	const notice = $derived(
+		githubNotice($userRole, {
+			loaded: githubStore.loaded,
+			error: githubStore.error,
+			connections: githubStore.connections.length
+		})
+	);
 
 	const hasProviders = $derived(!providersStore.loaded || providersStore.providers.length > 0);
 </script>
@@ -84,6 +94,19 @@
 				>
 					Retry
 				</button>
+			</span>
+		{/if}
+		{#if notice === 'not-loaded'}
+			<span class="statusbar__problem" role="alert">
+				<span class="statusbar__problem-text" title={githubStore.error}>{GITHUB_NOT_LOADED}</span>
+				<button type="button" class="statusbar__retry" disabled={githubStore.loading} onclick={() => refreshGitHub()}>
+					Retry
+				</button>
+			</span>
+		{:else if notice === 'connect'}
+			<span class="statusbar__problem" role="status">
+				<span class="statusbar__problem-text">GitHub not connected</span>
+				<a class="statusbar__retry" href="/settings?tab=github">Connect</a>
 			</span>
 		{/if}
 		<span class="statusbar__pulse" class:statusbar__pulse--off={!socketStore.connected}></span>
@@ -212,6 +235,7 @@
 
 		&__retry {
 			flex-shrink: 0;
+			text-decoration: none;
 			padding: 2px $space-2;
 			font: inherit;
 			font-weight: $font-medium;

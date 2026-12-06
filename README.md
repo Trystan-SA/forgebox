@@ -4,17 +4,20 @@
 > commands, and deployment layout may change without notice, and there is no
 > stable release yet. Not ready for production use.
 
-Open-source AI automation platform. Runs AI-generated tasks inside Firecracker
-microVMs so non-technical users in organizations can safely trigger AI automation
-without risk to host infrastructure.
+Open-source AI automation platform. Runs AI-generated tasks in hardened
+Docker containers so non-technical users in organizations can safely trigger AI
+automation. A container shares the host kernel and is not a virtual machine:
+install ForgeBox on a Linux VM that can be lost without harm.
 
 ![Automation editor — canvas with triggers, AI step, tool, and switch nodes](specs/images/automation-editor.png)
 
 ## Why ForgeBox
 
-- **Safe by default**, every LLM-invoked tool runs inside an isolated Firecracker
-  microVM. No tool execution on the host, ever.
-- **No network unless granted**, VMs have no internet access unless the task
+- **Safe by default**, every LLM-invoked tool is to run inside a hardened Docker
+  container (non-root, no capabilities, no Docker socket). Workbench sessions do
+  today; the engine's tool calls still run on the host in development mode, a
+  recorded gap (specs/10.0.0-security-model.md).
+- **No network unless granted**, containers have no internet access unless the task
   definition explicitly allowlists specific domains.
 - **Pluggable** providers (OpenAI, Anthropic, ...), channels (Slack, webhook,
   email), tools, and storage backends are all plugins behind stable SDK interfaces.
@@ -57,12 +60,12 @@ Open http://localhost:3000. The first-time setup page asks for `FORGEBOX_FIRST_P
 
 ```bash
 make build            # Compile all binaries to ./bin/
-make build-agent      # Build the in-VM guest agent (statically linked)
+make build-agent      # Build the sandbox agent (statically linked)
 make dev              # Backend (watch) + dashboard (npm run dev) + Postgres in Docker
 make test             # Unit tests
 make test-integration # Integration tests (requires PostgreSQL)
 make lint             # rustfmt + clippy
-make rootfs           # Build the default microVM rootfs image
+make workbench-image  # Build the workbench container image
 ```
 
 ## Repository Layout
@@ -73,7 +76,6 @@ internal/             # Private application code
 pkg/                  # Public libraries — plugin SDK, API client, permissions
 plugins/              # Built-in providers, channels, tools, storage backends
 web/                  # Admin dashboard (SvelteKit, embedded in gateway binary)
-rootfs/               # Dockerfiles and scripts for microVM root filesystems
 deploy/               # Docker Compose, Kubernetes, Terraform manifests
 test/e2e/             # End-to-end test suites
 specs/                # Specs and documentation (architecture, security, plugins)
@@ -81,7 +83,7 @@ specs/                # Specs and documentation (architecture, security, plugins
 
 ## Architecture Principles
 
-1. VM isolation is mandatory — no tool execution on the host.
+1. Container isolation is mandatory — no tool execution on the host (a gap is recorded for the engine's `local` mode).
 2. The gateway is the only ingress path.
 3. Deny-by-default networking and permissions; grants are explicit and additive.
 4. Structured JSON logging via `slog` for audit trail and observability.

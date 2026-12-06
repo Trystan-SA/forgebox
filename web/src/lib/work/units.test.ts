@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import type { Factory, Handoff, Unit, UnitState } from '#lib/api/types';
-import { canReject, canTake, lastTake, needsPerson, origin, stateLabel, stations } from './units';
+import {
+	canReject,
+	canTake,
+	lastTake,
+	needsPerson,
+	origin,
+	stateLabel,
+	stations,
+	nextWorkerName,
+	unitAfterRemoval
+} from './units';
 
 function unit(patch: Partial<Unit>): Unit {
 	return {
@@ -166,5 +176,37 @@ describe('origin', () => {
 		[handoff({ state: '', line_id: 'a1' }), 'Development']
 	])('%#', (take, expected) => {
 		expect(origin(take, [factory])).toBe(expected);
+	});
+});
+
+describe('nextWorkerName', () => {
+	it.each([
+		[[], 'Worker 1'],
+		[['Worker 1'], 'Worker 2'],
+		[['Worker 1', 'Worker 2'], 'Worker 3'],
+		[['Worker 2'], 'Worker 3'],
+		[['Worker 1', 'Worker 7', 'Fix cart'], 'Worker 8'],
+		[['worker 4', 'Worker x', 'Worker 03'], 'Worker 4'],
+		[['Fix cart'], 'Worker 1']
+	])('%j gives %s', (titles, expected) => {
+		expect(nextWorkerName(titles.map((title) => unit({ title })))).toBe(expected);
+	});
+});
+
+describe('unitAfterRemoval', () => {
+	const ids = (...names: string[]) => names.map((id) => unit({ id }));
+
+	it.each([
+		['keeps another selection', ids('a', 'b', 'c'), 'b', 'c', 'c'],
+		['moves to the one below', ids('a', 'b', 'c'), 'b', 'b', 'c'],
+		['moves up from the last', ids('a', 'b', 'c'), 'c', 'c', 'b'],
+		['leaves none when it was the only one', ids('a'), 'a', 'a', null],
+		['leaves none when nothing was selected and the list is empty', ids('a'), 'a', null, null]
+	])('%s', (_name, units, removed, selected, expected) => {
+		expect(unitAfterRemoval(units, removed, selected)).toBe(expected);
+	});
+
+	it('keeps no selection when none was made and others remain', () => {
+		expect(unitAfterRemoval(ids('a', 'b'), 'a', null)).toBeNull();
 	});
 });

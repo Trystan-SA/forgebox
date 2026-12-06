@@ -8,6 +8,7 @@ use fb_workbench::{Checked, Checkout, Error, Root, Token};
 use tokio::process::Command;
 
 const GITHUB: &str = "https://github.com/";
+const REFUSED_TOKEN: &str = "GitHub refused the token of the connection (revoked or expired): forget the connection and connect again";
 
 #[derive(Debug, Clone)]
 pub struct GitCheckout {
@@ -24,6 +25,7 @@ impl Default for GitCheckout {
 pub fn clone_args(repository: &str, dir: &Path) -> Vec<String> {
     vec![
         "clone".into(),
+        "--progress".into(),
         "--".into(),
         repository.into(),
         dir.display().to_string(),
@@ -46,6 +48,26 @@ pub fn auth_environment(repository: &str, token: &Token) -> Vec<(String, String)
         ));
     }
     env
+}
+
+fn explain_failure(repository: &str, stderr: &str) -> String {
+    let refused = repository.starts_with(GITHUB)
+        && (stderr.contains("could not read Username") || stderr.contains("Authentication failed"));
+    if refused {
+        format!("{REFUSED_TOKEN}. git said: {stderr}")
+    } else {
+        stderr.to_owned()
+    }
+}
+
+#[must_use]
+pub fn progress_lines(stderr: &str) -> String {
+    stderr
+        .lines()
+        .map(|line| line.rsplit('\r').next().unwrap_or(line).trim_end())
+        .filter(|line| !line.is_empty() && !line.starts_with("Cloning into"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn on_path(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
@@ -98,12 +120,16 @@ impl Checkout for GitCheckout {
                 stderr
             };
             return Err(Error::Backend(format!(
-                "{} clone failed ({}): {stderr}",
-                self.git, out.status
+                "{} clone failed ({}): {}",
+                self.git,
+                out.status,
+                explain_failure(repository, stderr)
             )));
         }
         let root = read_root(dir.path()).await?;
-        Ok(Checked::new(dir, root))
+        let mut checked = Checked::new(dir, root);
+        checked.log = progress_lines(&String::from_utf8_lossy(&out.stderr));
+        Ok(checked)
     }
 }
 
@@ -116,7 +142,10 @@ mod tests {
     #[test]
     fn the_address_comes_after_a_double_dash_so_it_cannot_be_an_option() {
         let args = clone_args("--upload-pack=evil", &PathBuf::from("/tmp/x"));
-        assert_eq!(args, ["clone", "--", "--upload-pack=evil", "/tmp/x"]);
+        assert_eq!(
+            args,
+            ["clone", "--progress", "--", "--upload-pack=evil", "/tmp/x"]
+        );
     }
 
     #[test]
@@ -167,6 +196,51 @@ mod tests {
                     .any(|(k, v)| k == "GIT_TERMINAL_PROMPT" && v == "0")
             );
         }
+    }
+
+    #[rstest::rstest]
+    #[case::git_2_39(
+        "https://github.com/acme/shop.git",
+        "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        true
+    )]
+    #[case::git_2_47(
+        "https://github.com/acme/shop.git",
+        "fatal: Authentication failed for 'https://github.com/acme/shop.git/'",
+        true
+    )]
+    #[case::not_found(
+        "https://github.com/acme/shop.git",
+        "fatal: repository not found",
+        false
+    )]
+    #[case::another_host(
+        "https://gitlab.example.com/acme/shop.git",
+        "fatal: could not read Username for 'https://gitlab.example.com'",
+        false
+    )]
+    fn a_token_that_github_refuses_is_named_as_the_cause(
+        #[case] repository: &str,
+        #[case] stderr: &str,
+        #[case] named: bool,
+    ) {
+        let explained = explain_failure(repository, stderr);
+        assert_eq!(explained.contains(REFUSED_TOKEN), named, "{explained}");
+        assert!(explained.contains(stderr), "{explained}");
+    }
+
+    #[rstest::rstest]
+    #[case::overwritten_percentages(
+        "Cloning into '/tmp/.tmpX'...\nReceiving objects:  10%\rReceiving objects: 100%\rReceiving objects: 100% (5/5), done.\n",
+        "Receiving objects: 100% (5/5), done."
+    )]
+    #[case::several_lines(
+        "remote: Counting objects: 5\nremote: Total 5\n",
+        "remote: Counting objects: 5\nremote: Total 5"
+    )]
+    #[case::nothing("Cloning into 'x'...\n", "")]
+    fn git_progress_keeps_what_is_readable(#[case] stderr: &str, #[case] expected: &str) {
+        assert_eq!(progress_lines(stderr), expected);
     }
 
     #[tokio::test]

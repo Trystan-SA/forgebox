@@ -1,0 +1,116 @@
+import { describe, it, expect } from 'vitest';
+import type { WorkbenchKind, WorkbenchTerminal } from '#lib/api/types';
+import {
+	TERMINALS_POLL_MS,
+	activityLabel,
+	chosenTerminal,
+	defaultKind,
+	kindLabel,
+	needsDefault,
+	signInNotice,
+	terminalNames,
+	terminalsPollDelay
+} from './terminals';
+
+function terminal(id: string, patch: Partial<WorkbenchTerminal> = {}): WorkbenchTerminal {
+	return { id, kind: 'shell', activity: 'waiting', ...patch };
+}
+
+function kinds(...pairs: [WorkbenchKind['kind'], boolean][]): WorkbenchKind[] {
+	return pairs.map(([kind, connected]) => ({ kind, connected }));
+}
+
+describe('kindLabel', () => {
+	it.each([
+		['shell', 'Shell'],
+		['copilot', 'Copilot'],
+		['claude', 'Claude']
+	] as const)('%s is %s', (kind, label) => {
+		expect(kindLabel(kind)).toBe(label);
+	});
+});
+
+describe('activityLabel', () => {
+	it.each([
+		['working', 'Working'],
+		['waiting', 'Waiting for you']
+	] as const)('%s is %s', (activity, label) => {
+		expect(activityLabel(activity)).toBe(label);
+	});
+});
+
+describe('chosenTerminal', () => {
+	const list = [terminal('a'), terminal('b')];
+
+	it.each([
+		['b', 'b'],
+		['gone', 'a'],
+		[null, 'a']
+	])('wanted %s is %s', (wanted, expected) => {
+		expect(chosenTerminal(list, wanted)?.id).toBe(expected);
+	});
+
+	it('is nothing without a terminal', () => {
+		expect(chosenTerminal([], 'a')).toBeNull();
+	});
+});
+
+describe('defaultKind', () => {
+	it.each([
+		[kinds(['shell', true], ['copilot', true], ['claude', false]), 'copilot'],
+		[kinds(['shell', true], ['claude', false]), 'claude'],
+		[kinds(['shell', true]), 'shell'],
+		[[], 'shell']
+	])('%j opens %s', (offered, expected) => {
+		expect(defaultKind(offered)).toBe(expected);
+	});
+});
+
+describe('signInNotice', () => {
+	const offered = kinds(['shell', true], ['copilot', false], ['claude', false]);
+
+	it.each([
+		['claude', 'Sign in with your Claude subscription: type /login in this terminal.'],
+		['copilot', 'Connect GitHub in Settings, under GitHub.'],
+		['shell', null]
+	] as const)('%s says %s when it is not connected', (kind, expected) => {
+		expect(signInNotice(offered, kind)).toBe(expected);
+	});
+
+	it('says nothing once the kind is connected or unknown', () => {
+		expect(signInNotice(kinds(['claude', true]), 'claude')).toBeNull();
+		expect(signInNotice([], 'claude')).toBeNull();
+	});
+});
+
+describe('needsDefault', () => {
+	it.each([
+		[[], true],
+		[[terminal('a')], false]
+	])('%j is %s', (list, expected) => {
+		expect(needsDefault(list)).toBe(expected);
+	});
+});
+
+describe('terminalsPollDelay', () => {
+	it('polls only while the session is ready', () => {
+		expect(terminalsPollDelay(true)).toBe(TERMINALS_POLL_MS);
+		expect(terminalsPollDelay(false)).toBeNull();
+	});
+});
+
+describe('terminalNames', () => {
+	it('numbers the kinds that repeat, in order', () => {
+		const list = [
+			terminal('a', { kind: 'copilot' }),
+			terminal('b'),
+			terminal('c', { kind: 'copilot' }),
+			terminal('d', { kind: 'copilot' })
+		];
+		expect(terminalNames(list)).toEqual({ a: 'Copilot 1', b: 'Shell', c: 'Copilot 2', d: 'Copilot 3' });
+	});
+
+	it('is empty without a terminal', () => {
+		expect(terminalNames([])).toEqual({});
+	});
+});

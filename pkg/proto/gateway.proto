@@ -12,7 +12,7 @@ import "google/protobuf/empty.proto";
 // and discovery of available providers and tools.
 service ForgeBoxGateway {
   // CreateTask creates a new AI task and streams events as it executes
-  // inside a Firecracker microVM.
+  // inside a sandbox.
   rpc CreateTask(CreateTaskRequest) returns (stream TaskEvent);
 
   // GetTask retrieves the current state of a task by ID.
@@ -52,7 +52,7 @@ enum TaskStatus {
   TASK_STATUS_TIMED_OUT   = 6;
 }
 
-// Task represents a single unit of AI work executed inside a microVM.
+// Task represents a single unit of AI work executed inside a sandbox.
 message Task {
   string id                                = 1;
   TaskStatus status                        = 2;
@@ -128,9 +128,9 @@ message CreateTaskRequest {
   // timeout in seconds; 0 means use the server default.
   int32 timeout         = 5;
   bool network_access   = 6;
-  // memory_mb is the VM memory allocation in megabytes.
+  // memory_mb is the sandbox memory allocation in megabytes.
   int32 memory_mb       = 7;
-  // vcpus is the number of virtual CPUs for the VM.
+  // vcpus is the number of virtual CPUs for the sandbox.
   int32 vcpus           = 8;
   // session_id to continue an existing session; empty creates a new one.
   string session_id     = 9;

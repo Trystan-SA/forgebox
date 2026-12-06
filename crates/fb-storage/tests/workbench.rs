@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, SubsecRound, Utc};
 use fb_sdk::{AutomationRecord, AutomationStore};
-use fb_storage::workbench::{Change, Outcome, Session, Start, Store};
+use fb_storage::workbench::{Change, Dismissal, Outcome, Session, Start, Store};
 use fb_storage::{
     Addition, Factory, FactoryStore, Line, MIGRATIONS, Move, PgStore, Place, Project, ProjectStore,
     Unit, UnitStore,
@@ -542,5 +542,124 @@ async fn advance_only_takes_the_next_step() {
     assert_eq!(
         s.get_session(&first.id).await.unwrap().unwrap().state,
         State::Starting
+    );
+}
+
+#[tokio::test]
+async fn dismissing_a_unit_deletes_it_with_its_ended_sessions_and_handoffs() {
+    let s = store().await;
+    let unit = opened(&s, "ana").await;
+    let first = started(&s, &unit, "ana").await;
+    done(
+        s.end_session(&first.id, State::Stopped, None, "")
+            .await
+            .unwrap(),
+    );
+    done(s.release_sandbox(&first.id).await.unwrap());
+    let second = started(&s, &unit, "ana").await;
+    done(
+        s.end_session(&second.id, State::Failed, Some(Step::Boot), "no capacity")
+            .await
+            .unwrap(),
+    );
+
+    assert_eq!(
+        s.dismiss_unit(&unit.id, "ana").await.unwrap(),
+        Dismissal::Dismissed
+    );
+
+    assert_eq!(s.get_unit(&unit.id).await.unwrap(), None);
+    assert_eq!(s.get_session(&first.id).await.unwrap(), None);
+    assert_eq!(s.get_session(&second.id).await.unwrap(), None);
+    assert_eq!(s.session_of_unit(&unit.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn dismissing_a_unit_that_holds_a_sandbox_is_refused_and_deletes_nothing() {
+    let s = store().await;
+    let unit = opened(&s, "ana").await;
+    let live = started(&s, &unit, "ana").await;
+    let mut change = Change::to(State::Cloning);
+    change.sandbox_id = Some("box-1".into());
+    done(
+        s.advance_session(&live.id, State::Starting, &change)
+            .await
+            .unwrap(),
+    );
+
+    assert_eq!(
+        s.dismiss_unit(&unit.id, "ana").await.unwrap(),
+        Dismissal::SandboxHeld
+    );
+
+    assert!(s.get_unit(&unit.id).await.unwrap().is_some());
+    assert!(s.get_session(&live.id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn only_the_holder_dismisses_a_unit_on_the_workbench() {
+    let s = store().await;
+    let unit = opened(&s, "ana").await;
+    started(&s, &unit, "ana").await;
+
+    assert_eq!(
+        s.dismiss_unit(&unit.id, "bob").await.unwrap(),
+        Dismissal::NotOnWorkbench
+    );
+    assert_eq!(
+        s.dismiss_unit("unit-nobody-knows", "ana").await.unwrap(),
+        Dismissal::Missing
+    );
+    assert!(s.get_unit(&unit.id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_unit_in_a_factory_is_not_dismissed() {
+    let s = store().await;
+    let unit = opened(&s, "ana").await;
+    let factory = {
+        let project_id = unit.project_id.clone();
+        let automation_id = id("auto");
+        s.create_automation(&AutomationRecord {
+            id: automation_id.clone(),
+            name: "Build".into(),
+            created_by: "ana".into(),
+            sharing: "personal".into(),
+            trigger: "{}".into(),
+            nodes: "[]".into(),
+            edges: "[]".into(),
+            enabled: true,
+            created_at: now(),
+            updated_at: now(),
+            ..AutomationRecord::default()
+        })
+        .await
+        .unwrap();
+        let factory = Factory {
+            id: id("factory"),
+            project_id,
+            name: "Product factory".into(),
+            lines: vec![Line {
+                automation_id,
+                name: "Build".into(),
+            }],
+            created_by: "ana".into(),
+            created_at: now(),
+            updated_at: now(),
+        };
+        s.create_factory(&factory).await.unwrap();
+        factory
+    };
+    let line = factory.lines[0].automation_id.clone();
+    assert!(matches!(
+        s.send_unit(&unit.id, "ana", &factory.id, &line)
+            .await
+            .unwrap(),
+        Move::Moved(_)
+    ));
+
+    assert_eq!(
+        s.dismiss_unit(&unit.id, "ana").await.unwrap(),
+        Dismissal::NotOnWorkbench
     );
 }

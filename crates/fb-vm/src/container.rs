@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use fb_workbench::{Error, Exec, Sandbox, SandboxSpec, Terminal, TerminalSize};
+use fb_workbench::{AgentHome, Error, Exec, Sandbox, SandboxSpec, Terminal, TerminalSize};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
@@ -67,8 +67,11 @@ fn strings(args: &[&str]) -> Vec<String> {
 }
 
 #[must_use]
-pub fn run_args(name: &str, image: &str, limits: &Container) -> Vec<String> {
+pub fn run_args(name: &str, image: &str, limits: &Container, homes: &[AgentHome]) -> Vec<String> {
     let mut args = strings(&["run", "-d", "--init", "--name", name]);
+    for home in homes {
+        args.extend(strings(&["-v", &format!("{}:{}", home.volume, home.path)]));
+    }
     args.extend(strings(&[
         "--cap-drop",
         "ALL",
@@ -321,7 +324,8 @@ impl Sandbox for Container {
     async fn create(&self, spec: &SandboxSpec) -> Result<String, Error> {
         let name = format!("fb-wb-{}", Uuid::new_v4().simple());
         let cleanup = Cleanup::new(&self.docker, &name);
-        self.docker_ok(&run_args(&name, &spec.image, self)).await?;
+        self.docker_ok(&run_args(&name, &spec.image, self, &spec.agent_homes))
+            .await?;
         let configured = async {
             self.as_root(&name, &network_base()).await?;
             self.allow(&name, &spec.domains).await
@@ -468,8 +472,31 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_home_is_a_named_volume_mounted_in_the_home_of_the_user() {
+        let homes = [AgentHome {
+            volume: "forgebox-claude-abc".into(),
+            path: "/home/forge/.claude".into(),
+        }];
+        let args = run_args("fb-wb-1", "img:1", &Container::default(), &homes);
+        let mounts: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-v")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(mounts, ["forgebox-claude-abc:/home/forge/.claude"]);
+        let image = args.iter().position(|a| a == "img:1").unwrap();
+        let mount = args.iter().position(|a| a == "-v").unwrap();
+        assert!(mount < image, "mounts come before the image: {args:?}");
+        assert!(
+            run_args("fb-wb-1", "img:1", &Container::default(), &[])
+                .iter()
+                .all(|a| a != "-v")
+        );
+    }
+
+    #[test]
     fn run_starts_a_labelled_limited_init_container_that_sleeps() {
-        let args = run_args("fb-wb-1", "img:1", &Container::default());
+        let args = run_args("fb-wb-1", "img:1", &Container::default(), &[]);
         assert_eq!(args[0], "run");
         for needed in [
             "-d",
@@ -774,6 +801,7 @@ mod tests {
             .create(&SandboxSpec {
                 image: "img".into(),
                 domains: Vec::new(),
+                agent_homes: Vec::new(),
             })
             .await;
         assert!(created.is_err());
@@ -805,6 +833,7 @@ mod tests {
             .create(&SandboxSpec {
                 image: "img".into(),
                 domains: Vec::new(),
+                agent_homes: Vec::new(),
             })
             .await
             .unwrap_err()
@@ -860,6 +889,7 @@ mod tests {
             .create(&SandboxSpec {
                 image: "img".into(),
                 domains: Vec::new(),
+                agent_homes: Vec::new(),
             })
             .await;
         assert!(created.is_err());

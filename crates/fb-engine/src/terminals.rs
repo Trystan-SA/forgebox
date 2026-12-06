@@ -2,12 +2,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fb_storage::workbench::Session;
-use fb_workbench::{Connections, Sandbox, State, Terminal, TerminalSize};
+use fb_workbench::{
+    Activity, Agent, Connections, Kind, Sandbox, State, Terminal, TerminalSize, sign_in_file,
+};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use crate::bootlog::BootLog;
 
 pub const REPLAY: usize = 64 * 1024;
 const COMMANDS: usize = 64;
 const BROADCAST: usize = 256;
+const CLOSED: i32 = -1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
@@ -17,8 +24,10 @@ pub enum Output {
 
 pub enum Command {
     Attach(oneshot::Sender<Attachment>),
+    Status(oneshot::Sender<Activity>),
     Input(Vec<u8>),
     Resize(TerminalSize),
+    Close,
 }
 
 #[derive(Clone)]
@@ -52,6 +61,19 @@ pub struct Attachment {
     pub control: Control,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Info {
+    pub id: String,
+    pub kind: Kind,
+    pub activity: Activity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Offered {
+    pub kind: Kind,
+    pub connected: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AttachError {
     #[error("terminal not available")]
@@ -62,12 +84,22 @@ pub enum AttachError {
     Backend(#[from] fb_workbench::Error),
 }
 
-type Live = Arc<Mutex<HashMap<String, mpsc::Sender<Command>>>>;
+#[derive(Clone)]
+struct Entry {
+    id: String,
+    kind: Kind,
+    commands: mpsc::Sender<Command>,
+}
+
+type Live = Arc<Mutex<HashMap<String, Vec<Entry>>>>;
 
 pub struct Terminals {
     sandbox: Arc<dyn Sandbox>,
     connections: Arc<dyn Connections>,
     live: Live,
+    boot_log: Arc<BootLog>,
+    agents: Vec<Agent>,
+    signed_in: Arc<Mutex<HashMap<(String, Agent), ()>>>,
 }
 
 impl Terminals {
@@ -77,48 +109,210 @@ impl Terminals {
             sandbox,
             connections,
             live: Live::default(),
+            boot_log: Arc::new(BootLog::new()),
+            agents: vec![Agent::Copilot],
+            signed_in: Arc::default(),
         }
     }
 
-    pub async fn attach(&self, session: &Session) -> Result<Attachment, AttachError> {
+    #[must_use]
+    pub fn with_agents(mut self, agents: Vec<Agent>) -> Self {
+        self.agents = agents;
+        self
+    }
+
+    pub async fn offered(&self, session: &Session) -> Result<Vec<Offered>, AttachError> {
+        let mut offered = vec![Offered {
+            kind: Kind::Shell,
+            connected: true,
+        }];
+        for agent in &self.agents {
+            offered.push(Offered {
+                kind: Kind::Agent(*agent),
+                connected: self.connected(session, *agent).await?,
+            });
+        }
+        Ok(offered)
+    }
+
+    async fn token_env(
+        &self,
+        agent: Agent,
+        user: &str,
+    ) -> Result<Vec<(String, String)>, AttachError> {
+        let Some(variable) = agent.token_variable() else {
+            return Ok(Vec::new());
+        };
+        let token = self
+            .connections
+            .token(agent, user)
+            .await?
+            .ok_or(AttachError::NoConnection)?;
+        Ok(vec![(variable.to_owned(), token.expose().to_owned())])
+    }
+
+    async fn connected(&self, session: &Session, agent: Agent) -> Result<bool, AttachError> {
+        let key = (session.id.clone(), agent);
+        if self.signed_in.lock().await.contains_key(&key) {
+            return Ok(true);
+        }
+        let connected = match sign_in_file(agent) {
+            Some(file) => {
+                self.sandbox
+                    .exec(&session.sandbox_id, &format!("test -s {file}"))
+                    .await?
+                    .success
+            }
+            None => self
+                .connections
+                .token(agent, &session.created_by)
+                .await?
+                .is_some(),
+        };
+        if connected {
+            self.signed_in.lock().await.insert(key, ());
+        }
+        Ok(connected)
+    }
+
+    #[must_use]
+    pub fn with_boot_log(mut self, boot_log: Arc<BootLog>) -> Self {
+        self.boot_log = boot_log;
+        self
+    }
+
+    pub async fn open(&self, session: &Session, kind: Kind) -> Result<Info, AttachError> {
         if session.state != State::Ready || session.sandbox_id.is_empty() {
             return Err(AttachError::NotAvailable);
         }
-        let mut live = self.live.lock().await;
-        if let Some(commands) = live.get(&session.id) {
-            if let Some(attachment) = request(commands).await {
-                return Ok(attachment);
-            }
-            live.remove(&session.id);
-        }
-        let token = self
-            .connections
-            .token(session.agent, &session.created_by)
-            .await?
-            .ok_or(AttachError::NoConnection)?;
-        let env = [(
-            session.agent.token_variable().to_owned(),
-            token.expose().to_owned(),
-        )];
+        let env = match kind.agent() {
+            Some(agent) => self.token_env(agent, &session.created_by).await?,
+            None => Vec::new(),
+        };
         let terminal = self
             .sandbox
             .open_terminal(
                 &session.sandbox_id,
-                session.agent.command(),
+                &kind.command(),
                 &env,
                 TerminalSize::default(),
             )
             .await?;
+        let id = Uuid::new_v4().to_string();
         let (commands, inbox) = mpsc::channel(COMMANDS);
+        let mut live = self.live.lock().await;
+        let first = live.get(&session.id).is_none_or(Vec::is_empty);
+        let seed = if first {
+            self.boot_log.for_terminal(&session.id)
+        } else {
+            Vec::new()
+        };
+        live.entry(session.id.clone()).or_default().push(Entry {
+            id: id.clone(),
+            kind,
+            commands: commands.clone(),
+        });
         tokio::spawn(run(
-            session.id.clone(),
+            Running {
+                session_id: session.id.clone(),
+                terminal_id: id.clone(),
+            },
             terminal,
             inbox,
-            commands.clone(),
+            commands,
             Arc::clone(&self.live),
+            seed,
         ));
-        live.insert(session.id.clone(), commands.clone());
+        Ok(Info {
+            id,
+            kind,
+            activity: Activity::Waiting,
+        })
+    }
+
+    pub async fn list(&self, session_id: &str) -> Vec<Info> {
+        let entries = self
+            .live
+            .lock()
+            .await
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut infos = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let (reply, answer) = oneshot::channel();
+            if entry.commands.send(Command::Status(reply)).await.is_err() {
+                continue;
+            }
+            if let Ok(activity) = answer.await {
+                infos.push(Info {
+                    id: entry.id,
+                    kind: entry.kind,
+                    activity,
+                });
+            }
+        }
+        infos
+    }
+
+    pub async fn attach(
+        &self,
+        session: &Session,
+        terminal_id: &str,
+    ) -> Result<Attachment, AttachError> {
+        if session.state != State::Ready || session.sandbox_id.is_empty() {
+            return Err(AttachError::NotAvailable);
+        }
+        let commands = self
+            .entry(&session.id, terminal_id)
+            .await
+            .ok_or(AttachError::NotAvailable)?;
         request(&commands).await.ok_or(AttachError::NotAvailable)
+    }
+
+    pub async fn close(&self, session_id: &str, terminal_id: &str) -> bool {
+        let Some(commands) = self.entry(session_id, terminal_id).await else {
+            return false;
+        };
+        forget(&self.live, session_id, terminal_id).await;
+        if commands.send(Command::Close).await.is_err() {
+            tracing::debug!(session = %session_id, terminal = %terminal_id, "terminal: already ended when closed");
+        }
+        true
+    }
+
+    pub async fn close_all(&self, session_id: &str) {
+        let entries = self
+            .live
+            .lock()
+            .await
+            .remove(session_id)
+            .unwrap_or_default();
+        for entry in entries {
+            if entry.commands.send(Command::Close).await.is_err() {
+                tracing::debug!(session = %session_id, terminal = %entry.id, "terminal: already ended when closed");
+            }
+        }
+    }
+
+    async fn entry(&self, session_id: &str, terminal_id: &str) -> Option<mpsc::Sender<Command>> {
+        self.live
+            .lock()
+            .await
+            .get(session_id)?
+            .iter()
+            .find(|entry| entry.id == terminal_id)
+            .map(|entry| entry.commands.clone())
+    }
+}
+
+async fn forget(live: &Live, session_id: &str, terminal_id: &str) {
+    let mut held = live.lock().await;
+    if let Some(entries) = held.get_mut(session_id) {
+        entries.retain(|entry| entry.id != terminal_id);
+        if entries.is_empty() {
+            held.remove(session_id);
+        }
     }
 }
 
@@ -135,27 +329,41 @@ fn remember(replay: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-async fn run(
+struct Running {
     session_id: String,
+    terminal_id: String,
+}
+
+async fn run(
+    running: Running,
     mut terminal: Box<dyn Terminal>,
     mut inbox: mpsc::Receiver<Command>,
     commands: mpsc::Sender<Command>,
     live: Live,
+    seed: Vec<u8>,
 ) {
+    let Running {
+        session_id,
+        terminal_id,
+    } = running;
     let (output, _) = broadcast::channel(BROADCAST);
     let mut replay = Vec::new();
+    remember(&mut replay, &seed);
+    let mut last_output: Option<Instant> = None;
+    let mut closed = false;
     loop {
         tokio::select! {
             read = terminal.read() => match read {
                 Ok(Some(bytes)) => {
+                    last_output = Some(Instant::now());
                     remember(&mut replay, &bytes);
                     if output.send(Output::Data(bytes)).is_err() {
-                        tracing::trace!(session = %session_id, "terminal: no client attached, output kept for the replay");
+                        tracing::trace!(session = %session_id, terminal = %terminal_id, "terminal: no client attached, output kept for the replay");
                     }
                 }
                 Ok(None) => break,
                 Err(err) => {
-                    tracing::warn!(session = %session_id, error = %err, "terminal: read failed, closing the terminal");
+                    tracing::warn!(session = %session_id, terminal = %terminal_id, error = %err, "terminal: read failed, closing the terminal");
                     break;
                 }
             },
@@ -167,42 +375,49 @@ async fn run(
                         control: Control { commands: commands.clone() },
                     };
                     if reply.send(attachment).is_err() {
-                        tracing::debug!(session = %session_id, "terminal: the client gave up attaching");
+                        tracing::debug!(session = %session_id, terminal = %terminal_id, "terminal: the client gave up attaching");
+                    }
+                }
+                Some(Command::Status(reply)) => {
+                    let activity = Activity::of(last_output.map(|at| at.elapsed()));
+                    if reply.send(activity).is_err() {
+                        tracing::debug!(session = %session_id, terminal = %terminal_id, "terminal: the status was not wanted any more");
                     }
                 }
                 Some(Command::Input(bytes)) => {
                     if let Err(err) = terminal.write(&bytes).await {
-                        tracing::warn!(session = %session_id, error = %err, "terminal: write failed");
+                        tracing::warn!(session = %session_id, terminal = %terminal_id, error = %err, "terminal: write failed");
                     }
                 }
                 Some(Command::Resize(size)) => {
                     if let Err(err) = terminal.resize(size).await {
-                        tracing::warn!(session = %session_id, error = %err, "terminal: resize failed");
+                        tracing::warn!(session = %session_id, terminal = %terminal_id, error = %err, "terminal: resize failed");
                     }
+                }
+                Some(Command::Close) => {
+                    closed = true;
+                    break;
                 }
                 None => break,
             },
         }
     }
     drop(inbox);
-    let code = match terminal.wait().await {
-        Ok(code) => code,
-        Err(err) => {
-            tracing::warn!(session = %session_id, error = %err, "terminal: exit status unknown, reporting -1");
-            -1
+    let code = if closed {
+        drop(terminal);
+        CLOSED
+    } else {
+        match terminal.wait().await {
+            Ok(code) => code,
+            Err(err) => {
+                tracing::warn!(session = %session_id, terminal = %terminal_id, error = %err, "terminal: exit status unknown, reporting -1");
+                CLOSED
+            }
         }
     };
-    {
-        let mut held = live.lock().await;
-        if held
-            .get(&session_id)
-            .is_some_and(|sender| sender.same_channel(&commands))
-        {
-            held.remove(&session_id);
-        }
-    }
+    forget(&live, &session_id, &terminal_id).await;
     if output.send(Output::Exit(code)).is_err() {
-        tracing::debug!(session = %session_id, code, "terminal: ended with no client attached");
+        tracing::debug!(session = %session_id, terminal = %terminal_id, code, "terminal: ended with no client attached");
     }
 }
 
@@ -213,7 +428,9 @@ mod tests {
 
     use async_trait::async_trait;
     use chrono::{DateTime, Utc};
-    use fb_workbench::{Agent, Error as WbError, MockConnections, MockSandbox, Terminal, Token};
+    use fb_workbench::{
+        Activity, Agent, Error as WbError, Kind, MockConnections, MockSandbox, Terminal, Token,
+    };
 
     use super::*;
 
@@ -290,7 +507,7 @@ mod tests {
             .expect_open_terminal()
             .withf(|id, command, env, size| {
                 id == "box-1"
-                    && command == "copilot"
+                    && command == "copilot; exec bash -l"
                     && env == [("GH_TOKEN".to_owned(), "gho_secret".to_owned())]
                     && *size == TerminalSize::default()
             })
@@ -318,43 +535,99 @@ mod tests {
         panic!("condition not reached");
     }
 
-    #[tokio::test]
-    async fn a_terminal_that_ends_leaves_the_entry_of_a_newer_terminal_in_place() {
-        let (rig, fake) = rig(0);
-        let live: Live = Arc::default();
-        let (older, inbox) = mpsc::channel(COMMANDS);
-        let (newer, _newer_inbox) = mpsc::channel::<Command>(COMMANDS);
-        live.lock().await.insert("s1".into(), newer.clone());
-        drop(rig);
-        run("s1".into(), Box::new(fake), inbox, older, Arc::clone(&live)).await;
-        let held = live.lock().await;
-        assert!(
-            held.get("s1")
-                .is_some_and(|sender| sender.same_channel(&newer))
-        );
+    const AGENT: Kind = Kind::Agent(Agent::Copilot);
+
+    fn terminals_with(fakes: Vec<Fake>) -> Terminals {
+        let mut sandbox = MockSandbox::new();
+        opening(&mut sandbox, fakes);
+        Terminals::new(Arc::new(sandbox), Arc::new(connected()))
+    }
+
+    async fn opened(terminals: &Terminals, session: &Session) -> (Info, Attachment) {
+        let info = terminals.open(session, AGENT).await.unwrap();
+        let attachment = terminals.attach(session, &info.id).await.unwrap();
+        (info, attachment)
     }
 
     #[tokio::test]
-    async fn a_terminal_that_ends_removes_its_own_entry() {
+    async fn an_opened_terminal_is_listed_with_its_kind() {
+        let (_rig, fake) = rig(0);
+        let terminals = terminals_with(vec![fake]);
+        let ready = session(State::Ready, "box-1");
+
+        let info = terminals.open(&ready, AGENT).await.unwrap();
+
+        assert_eq!(info.kind, AGENT);
+        assert_eq!(terminals.list("s1").await, vec![info]);
+        assert!(terminals.list("other").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_shell_opens_without_a_connection_and_without_a_token() {
+        let (_rig, fake) = rig(0);
+        let fakes = StdMutex::new(vec![fake]);
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_open_terminal()
+            .withf(|id, command, env, _| id == "box-1" && command == "bash -l" && env.is_empty())
+            .returning(move |_, _, _, _| Ok(Box::new(fakes.lock().unwrap().remove(0))));
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(MockConnections::new()));
+
+        let info = terminals
+            .open(&session(State::Ready, "box-1"), Kind::Shell)
+            .await
+            .unwrap();
+
+        assert_eq!(info.kind, Kind::Shell);
+    }
+
+    #[tokio::test]
+    async fn terminals_of_one_session_are_listed_in_the_order_they_were_opened() {
+        let (_a, first) = rig(0);
+        let (_b, second) = rig(0);
+        let terminals = terminals_with(vec![first, second]);
+        let ready = session(State::Ready, "box-1");
+
+        let one = terminals.open(&ready, AGENT).await.unwrap();
+        let two = terminals.open(&ready, AGENT).await.unwrap();
+
+        let ids: Vec<_> = terminals
+            .list("s1")
+            .await
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, vec![one.id, two.id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_is_working_while_it_prints_and_waiting_once_it_is_quiet() {
         let (rig, fake) = rig(0);
-        let live: Live = Arc::default();
-        let (own, inbox) = mpsc::channel(COMMANDS);
-        live.lock().await.insert("s1".into(), own.clone());
-        drop(rig);
-        run("s1".into(), Box::new(fake), inbox, own, Arc::clone(&live)).await;
-        assert!(live.lock().await.get("s1").is_none());
+        let terminals = terminals_with(vec![fake]);
+        let ready = session(State::Ready, "box-1");
+        let (info, mut attachment) = opened(&terminals, &ready).await;
+        assert_eq!(terminals.list("s1").await[0].activity, Activity::Waiting);
+
+        rig.emit.send(b"thinking".to_vec()).unwrap();
+        next_data(&mut attachment.output).await;
+        assert_eq!(terminals.list("s1").await[0].activity, Activity::Working);
+
+        tokio::time::advance(Duration::from_millis(1900)).await;
+        assert_eq!(terminals.list("s1").await[0].activity, Activity::Working);
+
+        tokio::time::advance(Duration::from_millis(200)).await;
+        let listed = terminals.list("s1").await;
+        assert_eq!(listed[0].id, info.id);
+        assert_eq!(listed[0].activity, Activity::Waiting);
     }
 
     #[tokio::test]
     async fn two_clients_share_one_pty_and_both_see_its_output() {
         let (rig, fake) = rig(0);
-        let mut sandbox = MockSandbox::new();
-        opening(&mut sandbox, vec![fake]);
-        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connected()));
+        let terminals = terminals_with(vec![fake]);
         let ready = session(State::Ready, "box-1");
-
-        let mut first = terminals.attach(&ready).await.unwrap();
-        let mut second = terminals.attach(&ready).await.unwrap();
+        let (info, mut first) = opened(&terminals, &ready).await;
+        let mut second = terminals.attach(&ready, &info.id).await.unwrap();
         rig.emit.send(b"hello".to_vec()).unwrap();
 
         assert_eq!(next_data(&mut first.output).await, b"hello");
@@ -363,19 +636,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_first_terminal_of_a_session_opens_with_the_log_of_the_start() {
+        let (_a, first) = rig(0);
+        let (_b, second) = rig(0);
+        let mut sandbox = MockSandbox::new();
+        opening(&mut sandbox, vec![first, second]);
+        let boot_log = Arc::new(BootLog::new());
+        boot_log.line("s1", "▸ Boot: creating the sandbox", &[]);
+        boot_log.line("s1", "✓ Ready", &[]);
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connected()))
+            .with_boot_log(Arc::clone(&boot_log));
+        let ready = session(State::Ready, "box-1");
+
+        let (_, one) = opened(&terminals, &ready).await;
+        let (_, two) = opened(&terminals, &ready).await;
+
+        assert_eq!(
+            one.replay,
+            "▸ Boot: creating the sandbox\r\n✓ Ready\r\n".as_bytes()
+        );
+        assert!(two.replay.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_new_client_receives_what_was_printed_before_it_came() {
         let (rig, fake) = rig(0);
-        let mut sandbox = MockSandbox::new();
-        opening(&mut sandbox, vec![fake]);
-        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connected()));
+        let terminals = terminals_with(vec![fake]);
         let ready = session(State::Ready, "box-1");
-        let mut first = terminals.attach(&ready).await.unwrap();
+        let (info, mut first) = opened(&terminals, &ready).await;
         rig.emit.send(b"one ".to_vec()).unwrap();
         rig.emit.send(b"two".to_vec()).unwrap();
         next_data(&mut first.output).await;
         next_data(&mut first.output).await;
 
-        let late = terminals.attach(&ready).await.unwrap();
+        let late = terminals.attach(&ready, &info.id).await.unwrap();
 
         assert_eq!(late.replay, b"one two");
     }
@@ -383,11 +677,9 @@ mod tests {
     #[tokio::test]
     async fn the_replay_keeps_only_the_last_64_kib() {
         let (rig, fake) = rig(0);
-        let mut sandbox = MockSandbox::new();
-        opening(&mut sandbox, vec![fake]);
-        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connected()));
+        let terminals = terminals_with(vec![fake]);
         let ready = session(State::Ready, "box-1");
-        let mut first = terminals.attach(&ready).await.unwrap();
+        let (info, mut first) = opened(&terminals, &ready).await;
         let chunk = vec![b'a'; 40 * 1024];
         rig.emit.send(chunk.clone()).unwrap();
         rig.emit.send(chunk).unwrap();
@@ -396,7 +688,7 @@ mod tests {
             next_data(&mut first.output).await;
         }
 
-        let late = terminals.attach(&ready).await.unwrap();
+        let late = terminals.attach(&ready, &info.id).await.unwrap();
 
         assert_eq!(late.replay.len(), REPLAY);
         assert!(late.replay.ends_with(b"aaaEND"));
@@ -405,13 +697,8 @@ mod tests {
     #[tokio::test]
     async fn input_and_resize_reach_the_pty() {
         let (rig, fake) = rig(0);
-        let mut sandbox = MockSandbox::new();
-        opening(&mut sandbox, vec![fake]);
-        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connected()));
-        let attachment = terminals
-            .attach(&session(State::Ready, "box-1"))
-            .await
-            .unwrap();
+        let terminals = terminals_with(vec![fake]);
+        let (_, attachment) = opened(&terminals, &session(State::Ready, "box-1")).await;
 
         attachment.control.input(b"ls\n".to_vec()).await;
         attachment
@@ -434,25 +721,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn when_the_agent_exits_clients_are_told_and_the_next_attach_starts_it_again() {
+    async fn a_terminal_that_ends_tells_its_clients_and_leaves_the_list() {
         let (rig, fake) = rig(7);
-        let (_second_rig, second) = rig_again();
-        let mut sandbox = MockSandbox::new();
-        opening(&mut sandbox, vec![fake, second]);
-        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connected()));
+        let terminals = terminals_with(vec![fake]);
         let ready = session(State::Ready, "box-1");
-        let mut attachment = terminals.attach(&ready).await.unwrap();
+        let (info, mut attachment) = opened(&terminals, &ready).await;
 
         drop(rig.emit);
 
         let got = tokio::time::timeout(Duration::from_secs(2), attachment.output.recv()).await;
         assert_eq!(got.unwrap().unwrap(), Output::Exit(7));
-        let again = terminals.attach(&ready).await.unwrap();
-        assert!(again.replay.is_empty());
+        assert!(terminals.list("s1").await.is_empty());
+        assert!(matches!(
+            terminals.attach(&ready, &info.id).await,
+            Err(AttachError::NotAvailable)
+        ));
     }
 
-    fn rig_again() -> (Rig, Fake) {
-        rig(0)
+    #[tokio::test]
+    async fn a_closed_terminal_leaves_the_list_and_the_others_stay() {
+        let (_a, first) = rig(0);
+        let (_b, second) = rig(0);
+        let terminals = terminals_with(vec![first, second]);
+        let ready = session(State::Ready, "box-1");
+        let (one, mut attached) = opened(&terminals, &ready).await;
+        let two = terminals.open(&ready, AGENT).await.unwrap();
+
+        assert!(terminals.close("s1", &one.id).await);
+
+        let got = tokio::time::timeout(Duration::from_secs(2), attached.output.recv()).await;
+        assert_eq!(got.unwrap().unwrap(), Output::Exit(-1));
+        assert_eq!(terminals.list("s1").await, vec![two]);
+        assert!(!terminals.close("s1", &one.id).await);
+    }
+
+    #[tokio::test]
+    async fn closing_all_the_terminals_of_a_session_empties_its_list() {
+        let (_a, first) = rig(0);
+        let (_b, second) = rig(0);
+        let terminals = terminals_with(vec![first, second]);
+        let ready = session(State::Ready, "box-1");
+        terminals.open(&ready, AGENT).await.unwrap();
+        terminals.open(&ready, AGENT).await.unwrap();
+
+        terminals.close_all("s1").await;
+
+        assert!(terminals.list("s1").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_of_another_session_cannot_be_attached() {
+        let (_rig, fake) = rig(0);
+        let terminals = terminals_with(vec![fake]);
+        let info = terminals
+            .open(&session(State::Ready, "box-1"), AGENT)
+            .await
+            .unwrap();
+        let mut other = session(State::Ready, "box-2");
+        other.id = "s2".into();
+
+        assert!(matches!(
+            terminals.attach(&other, &info.id).await,
+            Err(AttachError::NotAvailable)
+        ));
+        assert!(!terminals.close("s2", &info.id).await);
     }
 
     #[tokio::test]
@@ -467,7 +799,15 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    terminals.attach(&session).await,
+                    terminals.open(&session, AGENT).await,
+                    Err(AttachError::NotAvailable)
+                ),
+                "{:?}",
+                session.state
+            );
+            assert!(
+                matches!(
+                    terminals.attach(&session, "t").await,
                     Err(AttachError::NotAvailable)
                 ),
                 "{:?}",
@@ -476,13 +816,127 @@ mod tests {
         }
     }
 
+    fn claude_session() -> Session {
+        session(State::Ready, "box-1")
+    }
+
     #[tokio::test]
-    async fn without_a_connection_there_is_no_terminal() {
+    async fn claude_opens_without_a_token_and_signs_in_by_itself() {
+        let (_rig, fake) = rig(0);
+        let fakes = StdMutex::new(vec![fake]);
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_open_terminal()
+            .withf(|id, command, env, _| {
+                id == "box-1" && command == "claude; exec bash -l" && env.is_empty()
+            })
+            .returning(move |_, _, _, _| Ok(Box::new(fakes.lock().unwrap().remove(0))));
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(MockConnections::new()));
+
+        let info = terminals
+            .open(&claude_session(), Kind::Agent(Agent::Claude))
+            .await
+            .unwrap();
+
+        assert_eq!(info.kind, Kind::Agent(Agent::Claude));
+    }
+
+    fn exec_of(success: bool) -> fb_workbench::Exec {
+        fb_workbench::Exec {
+            success,
+            output: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_kinds_offered_say_which_agent_is_connected() {
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_exec()
+            .withf(|id, command| {
+                id == "box-1" && command == "test -s /home/forge/.claude/.credentials.json"
+            })
+            .returning(|_, _| Ok(exec_of(false)));
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connected()))
+            .with_agents(vec![Agent::Copilot, Agent::Claude]);
+
+        let offered = terminals.offered(&claude_session()).await.unwrap();
+
+        assert_eq!(
+            offered,
+            vec![
+                Offered {
+                    kind: Kind::Shell,
+                    connected: true
+                },
+                Offered {
+                    kind: Kind::Agent(Agent::Copilot),
+                    connected: true
+                },
+                Offered {
+                    kind: Kind::Agent(Agent::Claude),
+                    connected: false
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn copilot_is_not_connected_without_a_github_connection() {
+        let mut connections = MockConnections::new();
+        connections.expect_token().returning(|_, _| Ok(None));
+        let terminals = Terminals::new(Arc::new(MockSandbox::new()), Arc::new(connections));
+
+        let offered = terminals.offered(&claude_session()).await.unwrap();
+
+        assert_eq!(offered[1].kind, Kind::Agent(Agent::Copilot));
+        assert!(!offered[1].connected);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_found_once_is_not_looked_for_again_and_a_missing_one_is() {
+        let mut sandbox = MockSandbox::new();
+        let mut answers = vec![false, true].into_iter();
+        sandbox
+            .expect_exec()
+            .times(2)
+            .returning(move |_, _| Ok(exec_of(answers.next().unwrap())));
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(MockConnections::new()))
+            .with_agents(vec![Agent::Claude]);
+        let ready = claude_session();
+
+        let states: Vec<bool> = {
+            let mut states = Vec::new();
+            for _ in 0..4 {
+                states.push(terminals.offered(&ready).await.unwrap()[1].connected);
+            }
+            states
+        };
+
+        assert_eq!(states, [false, true, true, true]);
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_that_cannot_be_asked_is_an_error_not_a_guess() {
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_exec()
+            .returning(|_, _| Err(WbError::Backend("docker is down".into())));
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(MockConnections::new()))
+            .with_agents(vec![Agent::Claude]);
+
+        let err = terminals.offered(&claude_session()).await.unwrap_err();
+
+        assert!(err.to_string().contains("docker is down"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_a_connection_has_no_terminal() {
         let mut connections = MockConnections::new();
         connections.expect_token().returning(|_, _| Ok(None));
         let terminals = Terminals::new(Arc::new(MockSandbox::new()), Arc::new(connections));
         assert!(matches!(
-            terminals.attach(&session(State::Ready, "box-1")).await,
+            terminals.open(&session(State::Ready, "box-1"), AGENT).await,
             Err(AttachError::NoConnection)
         ));
     }

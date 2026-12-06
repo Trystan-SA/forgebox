@@ -23,43 +23,25 @@ server:
   # Enable pprof profiling endpoints on the HTTP server.
   pprof: false
 
-# -- Virtual Machine defaults --------------------------------------------------
+# -- Tool execution -----------------------------------------------------------
 vm:
-  # Mode: "local" for dev (runs tools in-process), "firecracker" for production.
+  # Only "local" exists: tool calls of the engine run in the forgebox process.
   mode: local
+  default_memory_mb: 512
+  default_vcpus: 2
+  default_timeout: "5m"
+  network_access: false
 
-  # Number of vCPUs per microVM.
-  cpus: 2
-
-  # Memory in megabytes per microVM.
-  memory_mb: 512
-
-  # Root disk size in megabytes.
-  disk_size_mb: 2048
-
-  # Path to the Linux kernel image used by Firecracker.
-  kernel_image: "/var/lib/forgebox/vmlinux"
-
-  # Path to the base rootfs ext4 image.
-  rootfs_image: "/var/lib/forgebox/rootfs.ext4"
-
-  # Network mode: tap | none
-  network_mode: "tap"
-
-  # Bridge interface name (used when network_mode is tap).
-  bridge: "fbr0"
-
-  # Maximum number of VMs that can run concurrently.
-  max_concurrent: 10
-
-  # Idle timeout before a VM is stopped.
-  idle_timeout: "5m"
-
-  # Path to the Firecracker binary.
-  firecracker_bin: "/usr/local/bin/firecracker"
-
-  # Path to the jailer binary (optional, enables sandboxing).
-  jailer_bin: "/usr/local/bin/jailer"
+# -- Workbench ----------------------------------------------------------------
+workbench:
+  # container: one hardened Docker container per session (needs Docker on the
+  # worker). none: no workbench.
+  backend: container
+  image: "forgebox/workbench:latest"
+  # Agent CLIs offered in a session, besides the shell. The image must hold
+  # them: make workbench-image AGENTS="copilot claude".
+  agents: [copilot, claude]
+  allowed_domains: []
 
 # -- AI Providers --------------------------------------------------------------
 providers:

@@ -36,7 +36,7 @@ If `/specs/` is missing a relevant chapter, create it.
 
 ## Overview
 
-Open-source AI automation platform in Rust. Runs AI-generated tasks inside Firecracker microVMs so non-technical users can trigger automation safely. Cargo workspace, plugin system for providers / tools / channels / storage.
+Open-source AI automation platform in Rust. Runs AI-generated tasks in hardened Docker containers so non-technical users can trigger automation safely. Cargo workspace, plugin system for providers / tools / channels / storage.
 
 ## Layout
 
@@ -44,11 +44,10 @@ Open-source AI automation platform in Rust. Runs AI-generated tasks inside Firec
 crates/                 Cargo workspace (fb-sdk, fb-config, fb-crypto, fb-auth, fb-storage,
                         fb-providers, fb-permissions, fb-plugins, fb-engine,
                         fb-events, fb-tasktoken, fb-sessions, fb-telemetry, fb-vm,
-                        fb-emberbox, fb-workbench, fb-github, fb-gateway, fb-agent,
+                        fb-workbench, fb-github, fb-gateway, fb-agent,
                         forgebox)
 pkg/proto/              language-neutral .proto contracts
 web/                    admin dashboard (embedded in gateway binary)
-rootfs/                 microVM rootfs Dockerfiles + scripts
 deploy/                 Compose / K8s / systemd manifests
 specs/ (all specs and documentation), scripts/
 ```
@@ -90,7 +89,7 @@ Unit and integration tests are part of the work, not a follow-up. Red, green, re
 
 ## Frontend
 
-Design system in `web/DESIGN_SYSTEM.md` — read it before creating or modifying components. Defines palette, typography, spacing, component patterns, layout, SCSS architecture. All frontend code must follow it. Invoke the `minimal-ui` skill before creating or changing any screen or UI copy, then the `ux-initiative` skill before implementing or changing any UX: the work is complete, every state is covered, and it is looked at in the browser before it is called done.
+Design system in `web/DESIGN_SYSTEM.md` — read it before creating or modifying components. Defines palette, typography, spacing, component patterns, layout, SCSS architecture. All frontend code must follow it. **Every turn that touches `web/` (a new screen, a tweak, a layout, a colour, an icon, a copy change, a follow-up to an earlier UI change) starts by invoking `minimal-ui`, then `ux-initiative`, with the `Skill` tool, and by reading `web/DESIGN_SYSTEM.md`.** Having invoked them earlier in the session does not count: invoke them again on each such turn. Then the work is complete, every state is covered (default, hover, focus, disabled, loading, error, empty, narrow width), colour never carries meaning alone, and the screen is looked at in the browser before it is called done. A change to `web/` made without these steps is not done.
 
 ## Plugin interfaces (`crates/fb-sdk/`)
 
@@ -111,9 +110,9 @@ New skills go in `.claude/skills/<name>/SKILL.md` and in the list above.
 
 ## Architecture (non-negotiable)
 
-1. **VM isolation is mandatory.** All LLM-invoked tools run inside a Firecracker microVM. No host execution, no exceptions.
+1. **Container isolation is mandatory.** All LLM-invoked tools run inside a hardened Docker container: non-root user, capabilities dropped, `no-new-privileges`, closed network with an allowlist, no access to the host's Docker socket. A container shares the host kernel and is not a virtual machine: the Linux VM on which ForgeBox is installed is the outer boundary. Built for workbench sessions; the engine's tool calls still run on the host in `vm.mode: local`, a recorded gap (specs 10.0.0, 19.0.0). Never claim an isolation that is not built.
 2. **Gateway is the only ingress.** API, WebSocket, dashboard — all through the gateway binary.
-3. **No VM internet by default.** Tasks must explicitly allowlist domains.
+3. **No sandbox internet by default.** Tasks must explicitly allowlist domains.
 4. **Least privilege.** Permission model is additive: deny by default, explicit grants only.
 5. **Structured logging only** — `tracing` with a JSON subscriber, passed explicitly, no global state beyond the subscriber. Required for audit + observability.
 6. **`crates/fb-sdk/` is stable.** Changes need an RFC + deprecation cycle.

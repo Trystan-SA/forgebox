@@ -14,9 +14,10 @@
 
 	interface Props {
 		sessionId: string;
+		terminalId: string;
 	}
 
-	let { sessionId }: Props = $props();
+	let { sessionId, terminalId }: Props = $props();
 
 	let host: HTMLDivElement;
 	let term: Terminal | null = null;
@@ -41,7 +42,7 @@
 		ended = null;
 		problem = null;
 		authed = false;
-		const ws = new WebSocket(terminalUrl(window.location, sessionId));
+		const ws = new WebSocket(terminalUrl(window.location, sessionId, terminalId));
 		ws.binaryType = 'arraybuffer';
 		socket = ws;
 		let exited = false;
@@ -86,7 +87,8 @@
 			term = new Terminal({
 				fontFamily: '"JetBrains Mono", monospace',
 				fontSize: 13,
-				cursorBlink: true
+				cursorBlink: true,
+				theme: { background: '#111827', foreground: '#f3f4f6' }
 			});
 			fit = new FitAddon();
 			term.loadAddon(fit);
@@ -139,13 +141,12 @@
 		flex: 1;
 		min-height: 16rem;
 		background: $neutral-900;
-		border-radius: $radius-lg;
 		overflow: hidden;
 
 		&__screen {
 			flex: 1;
 			min-height: 0;
-			padding: $space-2;
+			padding: $space-2 0 0 $space-2;
 		}
 
 		&__ended {

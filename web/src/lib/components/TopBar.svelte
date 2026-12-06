@@ -11,13 +11,15 @@
 	<nav class="topbar__modes" aria-label="Mode">
 		<a href="/workbench" class="topbar__mode" class:topbar__mode--on={onWorkbench} aria-current={onWorkbench ? 'page' : undefined}>
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-				<path d="M3 9h18M5 9v10M19 9v10M5 14h14M8 9V5h8v4" />
+				<rect x="3" y="4" width="18" height="16" rx="2" />
+				<path d="M7 9l3 3-3 3M13 15h4" />
 			</svg>
 			Workbench
 		</a>
 		<a href="/factory" class="topbar__mode" class:topbar__mode--on={!onWorkbench} aria-current={onWorkbench ? undefined : 'page'}>
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-				<path d="M3 21V10l6 4v-4l6 4V5h6v16H3zM8 17h2M14 17h2" />
+				<path d="M12 3l9 5-9 5-9-5z" />
+				<path d="M3 12l9 5 9-5M3 16l9 5 9-5" />
 			</svg>
 			Factory
 		</a>

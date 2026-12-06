@@ -22,9 +22,7 @@ need to set up your development environment, write quality code, and get your ch
 | Dependency       | Minimum Version | Purpose                          |
 |------------------|-----------------|----------------------------------|
 | Rust             | stable (edition 2024) | Primary language           |
-| Linux kernel     | 5.10+           | KVM support for Firecracker      |
-| Firecracker      | 1.6+            | MicroVM runtime                  |
-| Docker           | 24+             | Building rootfs images           |
+| Docker           | 24+             | Workbench containers and image   |
 | Make             | 4.0+            | Build automation                 |
 | watchexec        | latest          | Hot-reload (`make dev-watch`)    |
 
@@ -35,14 +33,14 @@ need to set up your development environment, write quality code, and get your ch
 git clone https://github.com/forgebox-dev/forgebox.git
 cd forgebox
 
-# Fetch Rust dependencies and the musl target
+# Fetch Rust dependencies, build the workbench image, start the dev stack
 make dev-setup
 
-# Verify KVM is available (required for integration tests)
-ls -la /dev/kvm
+# Verify Docker is available (the workbench runs in containers)
+docker version
 
-# Download the default Firecracker kernel and rootfs
-make fetch-assets
+# Build the workbench image
+make workbench-image
 
 # Build all binaries
 make build
@@ -51,17 +49,11 @@ make build
 make test-unit
 ```
 
-### KVM Access
+### Docker Access
 
-Firecracker requires `/dev/kvm`. Add your user to the `kvm` group:
-
-```bash
-sudo usermod -aG kvm $USER
-# Log out and back in for the group change to take effect
-```
-
-If you are developing on macOS or Windows, use the provided Vagrant or Docker-based
-Linux VM in `deploy/dev-vm/`. Nested virtualization must be enabled.
+The workbench starts containers through Docker. Rootless Docker is
+recommended: the `forgebox` process holds the Docker socket, and whoever
+controls it controls Docker (specs/18.0.0-workbench-session.md, 18.7.1).
 
 ### Editor Setup
 
@@ -97,7 +89,7 @@ ForgeBox has three test tiers.
 
 ### Unit Tests
 
-Unit tests do not require KVM or external services. They run on any OS.
+Unit tests do not require Docker or external services. They run on any OS.
 
 ```bash
 make test-unit
@@ -105,21 +97,21 @@ make test-unit
 
 ### Integration Tests
 
-Integration tests spin up real Firecracker microVMs and require `/dev/kvm`. They are
-gated behind the `integration` build tag.
+Integration tests need a throwaway PostgreSQL with pgvector
+(`FORGEBOX_TEST_DATABASE_URL`). They are gated behind the `integration` cargo
+feature.
 
 ```bash
-# Requires KVM
 make test-integration
 ```
 
 ### End-to-End Tests
 
-E2E tests exercise the full stack: gateway, scheduler, VM lifecycle, and plugin
+E2E tests exercise the full stack: gateway, scheduler, sandbox lifecycle, and plugin
 execution. They require a running ForgeBox instance (started by the test harness).
 
 ```bash
-# Requires KVM; takes several minutes
+# Takes several minutes
 make test-e2e
 ```
 
@@ -175,33 +167,26 @@ ForgeBox supports four plugin types:
 |------------|-------------------|----------------------------------------------|
 | Provider   | `ProviderPlugin`  | Integrates LLM providers (OpenAI, Anthropic) |
 | Channel    | `ChannelPlugin`   | Connects input sources (Slack, email, API)    |
-| Tool       | `ToolPlugin`      | Exposes tools that run inside microVMs        |
+| Tool       | `ToolPlugin`      | Exposes tools that run inside containers       |
 | Storage    | `StoragePlugin`   | Backends for file and artifact persistence    |
 
 All plugin interfaces are defined in `pkg/sdk/`. For a complete walkthrough with
 code examples, see [specs/11.0.0-plugin-development.md](specs/11.0.0-plugin-development.md).
 
-## Building Custom Rootfs Images
+## Building a Custom Workbench Image
 
-ForgeBox microVMs boot a minimal Linux rootfs. You can customize it for your tools.
+Workbench sessions run in a Docker container built from
+`deploy/workbench/Dockerfile`.
 
 ```bash
-# Build the default rootfs
-make rootfs
-
-# Build a custom rootfs with additional packages
-cd rootfs/
-cp default.Dockerfile my-custom.Dockerfile
-# Edit my-custom.Dockerfile to add your packages
-make rootfs IMAGE=my-custom
+# Build the default image
+make workbench-image
 ```
 
-Rootfs images must:
-- Be ext4 filesystem images under 512 MB (configurable).
-- Include the ForgeBox guest agent binary at `/usr/local/bin/forgebox-agent`.
-- Not run services as root. The agent runs as `forgebox` (UID 1000).
-
-See `rootfs/README.md` for detailed instructions.
+To add tools, build your own image from it and name it under `workbench.image`.
+An image must run its agent as a non-root user: the container is started with
+capabilities dropped and `no-new-privileges` (specs/18.0.0-workbench-session.md,
+18.7.1).
 
 ## Issue and PR Labels
 
@@ -215,7 +200,7 @@ See `rootfs/README.md` for detailed instructions.
 | `breaking-change`    | Introduces a breaking API or behavior change      |
 | `needs-discussion`   | Requires community input before implementation    |
 | `plugin`             | Related to the plugin system                      |
-| `vm`                 | Related to Firecracker VM lifecycle               |
+| `sandbox`            | Related to the container sandbox lifecycle        |
 | `gateway`            | Related to the API gateway                        |
 | `docs`               | Documentation improvements                        |
 | `ci`                 | CI/CD pipeline changes                            |

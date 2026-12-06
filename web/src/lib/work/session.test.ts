@@ -10,8 +10,9 @@ import {
 	isReady,
 	pollDelay,
 	showPreview,
+	showLog,
 	showTerminal,
-	stepStatuses
+	unitStatus
 } from './session';
 
 function session(patch: Partial<WorkbenchSession>): WorkbenchSession {
@@ -25,6 +26,7 @@ function session(patch: Partial<WorkbenchSession>): WorkbenchSession {
 		sandbox_id: '',
 		preview_port: null,
 		preview_url: '',
+		log: '',
 		created_by: 'someone',
 		created_at: '2026-12-06T00:00:00Z',
 		updated_at: '2026-12-06T00:00:00Z',
@@ -32,31 +34,6 @@ function session(patch: Partial<WorkbenchSession>): WorkbenchSession {
 		...patch
 	};
 }
-
-describe('stepStatuses', () => {
-	it.each([
-		['starting', 'boot', ['running', 'todo', 'todo', 'todo']],
-		['cloning', 'clone', ['done', 'running', 'todo', 'todo']],
-		['installing', 'install', ['done', 'done', 'running', 'todo']],
-		['launching', 'launch', ['done', 'done', 'done', 'running']],
-		['ready', '', ['done', 'done', 'done', 'done']],
-		['failed', 'install', ['done', 'done', 'failed', 'todo']],
-		['failed', 'boot', ['failed', 'todo', 'todo', 'todo']],
-		['stopped', '', ['todo', 'todo', 'todo', 'todo']]
-	] as const)('%s at step %s', (state, step, expected) => {
-		const rows = stepStatuses(session({ state, step }));
-		expect(rows.map((r) => r.status)).toEqual(expected);
-		expect(rows.map((r) => r.step)).toEqual(['boot', 'clone', 'install', 'launch']);
-	});
-
-	it('labels the four steps', () => {
-		expect(stepStatuses(null).map((r) => r.label)).toEqual(['Boot', 'Clone', 'Install', 'Launch']);
-	});
-
-	it('has nothing done without a session', () => {
-		expect(stepStatuses(null).map((r) => r.status)).toEqual(['todo', 'todo', 'todo', 'todo']);
-	});
-});
 
 describe('actions and visibility', () => {
 	const states: WorkbenchSessionState[] = [
@@ -157,4 +134,39 @@ describe('PREVIEW_SANDBOX', () => {
 			expect(PREVIEW_SANDBOX.split(' ')).not.toContain(grant);
 		}
 	);
+});
+
+describe('showLog', () => {
+	it.each<[WorkbenchSessionState, string | null, boolean]>([
+		['starting', null, true],
+		['cloning', null, true],
+		['installing', null, true],
+		['launching', null, true],
+		['installing', 'Session not refreshed: server error (502)', false],
+		['starting', 'Session not refreshed: server error (502)', false],
+		['failed', null, false],
+		['ready', null, false],
+		['stopped', null, false]
+	])('%s with refresh error %s: %s', (state, refreshError, expected) => {
+		expect(showLog(session({ state }), refreshError)).toBe(expected);
+	});
+
+	it('shows no log without a session', () => {
+		expect(showLog(null, null)).toBe(false);
+	});
+});
+
+describe('unitStatus', () => {
+	it.each([
+		[null, 'idle'],
+		['starting', 'starting'],
+		['cloning', 'starting'],
+		['installing', 'starting'],
+		['launching', 'starting'],
+		['ready', 'ready'],
+		['failed', 'failed'],
+		['stopped', 'idle']
+	] as const)('%s is %s', (state, expected) => {
+		expect(unitStatus(state === null ? null : session({ state }))).toBe(expected);
+	});
 });

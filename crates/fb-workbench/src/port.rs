@@ -34,6 +34,13 @@ impl fmt::Debug for Token {
 pub struct SandboxSpec {
     pub image: String,
     pub domains: Vec<String>,
+    pub agent_homes: Vec<AgentHome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentHome {
+    pub volume: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,12 +80,17 @@ impl Default for TerminalSize {
 pub struct Checked {
     dir: TempDir,
     pub root: Root,
+    pub log: String,
 }
 
 impl Checked {
     #[must_use]
     pub fn new(dir: TempDir, root: Root) -> Self {
-        Self { dir, root }
+        Self {
+            dir,
+            root,
+            log: String::new(),
+        }
     }
 
     #[must_use]

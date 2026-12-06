@@ -254,7 +254,8 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
         let workbench: Option<Arc<dyn fb_gateway::ports::WorkbenchApi>> =
             if crate::workbench::enabled(role, &base.cfg.workbench) {
                 let service =
-                    crate::workbench::service(&base.store, secret_box.clone(), &base.cfg.workbench);
+                    crate::workbench::service(&base.store, secret_box.clone(), &base.cfg.workbench)
+                        .context("workbench: service not built")?;
                 jobs.spawn({
                     let service = service.clone();
                     let shutdown = shutdown.clone();

@@ -8,9 +8,10 @@ describe('tabsFor', () => {
 		['manager', true],
 		['user', false],
 		[null, false]
-	])('%s sees the projects tab: %s', (role, expected) => {
+	])('%s sees the projects and github tabs: %s', (role, expected) => {
 		const keys = tabsFor(role as UserRole | null).map((tab) => tab.key);
 		expect(keys.includes('projects')).toBe(expected);
+		expect(keys.includes('github')).toBe(expected);
 		expect(keys[0]).toBe('general');
 	});
 });
@@ -20,6 +21,9 @@ describe('tabFromQuery', () => {
 		['team', 'user', 'team'],
 		['projects', 'admin', 'projects'],
 		['projects', 'user', 'general'],
+		['github', 'admin', 'github'],
+		['github', 'manager', 'github'],
+		['github', 'user', 'general'],
 		['nope', 'admin', 'general'],
 		[null, 'admin', 'general']
 	])('%s for %s opens %s', (value, role, expected) => {

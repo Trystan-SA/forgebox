@@ -6,24 +6,23 @@ option go_package = "github.com/forgebox/forgebox/pkg/proto/agent";
 
 import "google/protobuf/empty.proto";
 
-// AgentService runs inside each Firecracker microVM and is called by the
-// host orchestrator over vsock. It provides tool execution, health
+// AgentService runs inside a sandbox and is called by the host orchestrator. It provides tool execution, health
 // monitoring, and graceful shutdown capabilities.
 service AgentService {
-  // ExecuteTool runs a named tool inside the VM sandbox and returns
+  // ExecuteTool runs a named tool inside the sandbox and returns
   // the result. The host forwards tool calls from the AI model here.
   rpc ExecuteTool(ExecuteToolRequest) returns (ExecuteToolResponse);
 
   // Heartbeat checks that the agent is alive and reports resource usage.
-  // The host polls this at a regular interval to detect stuck VMs.
+  // The host polls this at a regular interval to detect stuck sandboxes.
   rpc Heartbeat(google.protobuf.Empty) returns (HeartbeatResponse);
 
   // Shutdown requests a graceful shutdown of the agent process.
-  // The host calls this before terminating the microVM.
+  // The host calls this before terminating the sandbox.
   rpc Shutdown(google.protobuf.Empty) returns (google.protobuf.Empty);
 }
 
-// ExecuteToolRequest describes a tool invocation to be run inside the VM.
+// ExecuteToolRequest describes a tool invocation to be run inside the sandbox.
 message ExecuteToolRequest {
   // tool_name is the registered name of the tool to execute.
   string tool_name      = 1;
@@ -46,7 +45,7 @@ message ExecuteToolResponse {
   int32 exit_code    = 4;
 }
 
-// HeartbeatResponse reports the health and resource usage of the VM agent.
+// HeartbeatResponse reports the health and resource usage of the sandbox agent.
 message HeartbeatResponse {
   // uptime_seconds is how long the agent process has been running.
   int64 uptime_seconds    = 1;

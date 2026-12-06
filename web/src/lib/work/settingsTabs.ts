@@ -4,6 +4,7 @@ import { canAddProject } from './projects';
 export type TabKey =
 	| 'general'
 	| 'projects'
+	| 'github'
 	| 'team'
 	| 'channels'
 	| 'providers'
@@ -21,6 +22,7 @@ export function tabsFor(role: UserRole | null | undefined): Tab[] {
 	const tabs: Tab[] = [
 		{ key: 'general', label: 'General' },
 		{ key: 'projects', label: 'Projects' },
+		{ key: 'github', label: 'GitHub' },
 		{ key: 'team', label: 'Team' },
 		{ key: 'channels', label: 'Channels' },
 		{ key: 'providers', label: 'Providers' },
@@ -29,7 +31,9 @@ export function tabsFor(role: UserRole | null | undefined): Tab[] {
 		{ key: 'token-usage', label: 'Token Usage' },
 		{ key: 'audit', label: 'Audit Log' }
 	];
-	return canAddProject(role) ? tabs : tabs.filter((tab) => tab.key !== 'projects');
+	return canAddProject(role)
+		? tabs
+		: tabs.filter((tab) => tab.key !== 'projects' && tab.key !== 'github');
 }
 
 export function tabFromQuery(value: string | null, role: UserRole | null | undefined): TabKey {

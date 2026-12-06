@@ -1,27 +1,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use uuid::Uuid;
 
 use crate::local::LocalExecutor;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    Ready,
-    Running,
-    Stopping,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Vm {
-    pub id: String,
-    pub status: Status,
-    pub config: AllocRequest,
-    pub booted_at: SystemTime,
-    pub agent_addr: String,
-    pub env_vars: HashMap<String, String>,
+struct Active {
+    config: AllocRequest,
+    env_vars: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,42 +31,23 @@ pub struct ExecResult {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum BootError {}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AgentCallError {
-    #[error("firecracker agent communication not yet implemented")]
-    NotImplemented,
-}
-
-#[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("VM {vm_id} not found")]
     VmNotFound { vm_id: String },
-    #[error("boot VM: {0}")]
-    Boot(#[source] BootError),
-    #[error("agent call: {0}")]
-    AgentCall(#[source] AgentCallError),
+    #[error("unsupported vm.mode {mode:?}: only \"local\" exists")]
+    UnsupportedMode { mode: String },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Local,
-    Firecracker,
-}
-
 #[derive(Default)]
 struct State {
-    pool: Vec<Vm>,
-    active: HashMap<String, Vm>,
+    active: HashMap<String, Active>,
 }
 
 struct Inner {
     cfg: fb_config::Vm,
-    mode: Mode,
-    local: Option<LocalExecutor>,
+    local: LocalExecutor,
     state: Mutex<State>,
 }
 
@@ -90,57 +60,6 @@ impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-
-    fn boot_vm(&self, req: &AllocRequest) -> std::result::Result<Vm, BootError> {
-        let id = short_uuid(12);
-        debug!(vm_id = %id, memory_mb = req.memory_mb, vcpus = req.vcpus, "booting VM");
-        debug!(vm_id = %id, enabled = req.control_plane_access, "VM control plane access");
-
-        let vm = Vm {
-            agent_addr: format!("vsock://{id}:{}", 10000),
-            id,
-            status: Status::Ready,
-            config: req.clone(),
-            booted_at: SystemTime::now(),
-            env_vars: req.env_vars.clone(),
-        };
-
-        Ok(vm)
-    }
-
-    fn destroy_vm(&self, vm: &Vm) {
-        debug!(vm_id = %vm.id, "destroying VM");
-    }
-
-    async fn call_agent(
-        &self,
-        _vm: &Vm,
-        _tool_name: &str,
-        _input: &[u8],
-    ) -> std::result::Result<ExecResult, AgentCallError> {
-        Err(AgentCallError::NotImplemented)
-    }
-
-    fn default_boot_request(&self) -> AllocRequest {
-        AllocRequest {
-            memory_mb: self.cfg.default_memory_mb,
-            vcpus: self.cfg.default_vcpus,
-            ..AllocRequest::default()
-        }
-    }
-
-    fn replenish_pool(&self) {
-        let needed = self.cfg.pool_size - self.lock().pool.len() as i64;
-        for _ in 0..needed {
-            match self.boot_vm(&self.default_boot_request()) {
-                Ok(vm) => self.lock().pool.push(vm),
-                Err(err) => {
-                    warn!(error = %err, "failed to replenish pool");
-                    return;
-                }
-            }
-        }
-    }
 }
 
 fn short_uuid(len: usize) -> String {
@@ -149,40 +68,18 @@ fn short_uuid(len: usize) -> String {
 
 impl Orchestrator {
     pub fn new(cfg: &fb_config::Vm) -> Result<Self> {
-        let mode = if cfg.mode.is_empty() || cfg.mode == "local" {
-            Mode::Local
-        } else {
-            Mode::Firecracker
-        };
-        let inner = Inner {
-            cfg: cfg.clone(),
-            mode,
-            local: (mode == Mode::Local).then(LocalExecutor::new),
-            state: Mutex::new(State::default()),
-        };
-
-        if mode == Mode::Local {
-            info!("VM orchestrator starting in LOCAL mode (no isolation)");
-            return Ok(Self {
-                inner: Arc::new(inner),
+        if !cfg.mode.is_empty() && cfg.mode != "local" {
+            return Err(Error::UnsupportedMode {
+                mode: cfg.mode.clone(),
             });
         }
-
-        info!(
-            pool_size = cfg.pool_size,
-            "VM orchestrator starting in FIRECRACKER mode"
-        );
-        for index in 0..cfg.pool_size {
-            match inner.boot_vm(&inner.default_boot_request()) {
-                Ok(vm) => inner.lock().pool.push(vm),
-                Err(err) => {
-                    warn!(index, error = %err, "failed to pre-boot VM");
-                }
-            }
-        }
-        info!(available = inner.lock().pool.len(), "VM pool ready");
+        info!("VM orchestrator starting in LOCAL mode (no isolation)");
         Ok(Self {
-            inner: Arc::new(inner),
+            inner: Arc::new(Inner {
+                cfg: cfg.clone(),
+                local: LocalExecutor::new(),
+                state: Mutex::new(State::default()),
+            }),
         })
     }
 
@@ -191,117 +88,44 @@ impl Orchestrator {
         if req.timeout.is_zero() {
             req.timeout = self.inner.cfg.default_timeout;
         }
-
-        if self.inner.mode == Mode::Local {
-            let id = format!("local-{}", short_uuid(8));
-            self.inner.lock().active.insert(
-                id.clone(),
-                Vm {
-                    id: id.clone(),
-                    status: Status::Running,
-                    env_vars: req.env_vars.clone(),
-                    config: req,
-                    booted_at: SystemTime::now(),
-                    agent_addr: String::new(),
-                },
-            );
-            return Ok(id);
-        }
-
-        let mut state = self.inner.lock();
-        if req.memory_mb == 0 {
-            req.memory_mb = self.inner.cfg.default_memory_mb;
-        }
-        if req.vcpus == 0 {
-            req.vcpus = self.inner.cfg.default_vcpus;
-        }
-
-        if let Some(mut vm) = state.pool.pop() {
-            vm.status = Status::Running;
-            vm.env_vars = req.env_vars.clone();
-            vm.config = req;
-            let id = vm.id.clone();
-            state.active.insert(id.clone(), vm);
-            drop(state);
-            let inner = Arc::clone(&self.inner);
-            tokio::spawn(async move { inner.replenish_pool() });
-            debug!(vm_id = %id, "allocated VM from pool");
-            return Ok(id);
-        }
-
-        warn!("VM pool exhausted, booting on-demand");
-        let mut vm = self.inner.boot_vm(&req).map_err(Error::Boot)?;
-        vm.status = Status::Running;
-        let id = vm.id.clone();
-        state.active.insert(id.clone(), vm);
+        let id = format!("local-{}", short_uuid(8));
+        self.inner.lock().active.insert(
+            id.clone(),
+            Active {
+                env_vars: req.env_vars.clone(),
+                config: req,
+            },
+        );
         Ok(id)
     }
 
     pub async fn execute(&self, vm_id: &str, tool_name: &str, input: &[u8]) -> Result<ExecResult> {
-        let vm = self.inner.lock().active.get(vm_id).cloned();
-        let Some(vm) = vm else {
+        let active = self.inner.lock().active.get(vm_id).cloned();
+        let Some(active) = active else {
             return Err(Error::VmNotFound {
                 vm_id: vm_id.to_string(),
             });
         };
-
-        if let Some(local) = &self.inner.local {
-            return Ok(local
-                .execute(tool_name, input, &vm.env_vars, vm.config.timeout)
-                .await);
-        }
-
-        if !vm.env_vars.is_empty() {
-            debug!(vm_id = %vm.id, env_count = vm.env_vars.len(), "VM env injection deferred (firecracker mode)");
-        }
-        let start = Instant::now();
-        let mut result = self
+        Ok(self
             .inner
-            .call_agent(&vm, tool_name, input)
-            .await
-            .map_err(Error::AgentCall)?;
-        result.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
-        Ok(result)
+            .local
+            .execute(tool_name, input, &active.env_vars, active.config.timeout)
+            .await)
     }
 
     pub async fn release(&self, vm_id: &str) {
-        let vm = self.inner.lock().active.remove(vm_id);
-        let Some(mut vm) = vm else {
-            return;
-        };
-
-        if self.inner.mode == Mode::Local {
+        if self.inner.lock().active.remove(vm_id).is_some() {
             debug!(vm_id, "released local executor");
-            return;
         }
-
-        vm.status = Status::Stopping;
-        self.inner.destroy_vm(&vm);
-        debug!(vm_id, "released VM");
     }
 
     pub async fn shutdown(&self) {
-        let mut state = self.inner.lock();
-        if self.inner.mode == Mode::Local {
-            state.active.clear();
-            info!("local orchestrator shut down");
-            return;
-        }
-
-        for vm in state.active.values() {
-            self.inner.destroy_vm(vm);
-        }
-        for vm in &state.pool {
-            self.inner.destroy_vm(vm);
-        }
-        state.active.clear();
-        state.pool.clear();
-        info!("VM orchestrator shut down");
+        self.inner.lock().active.clear();
+        info!("local orchestrator shut down");
     }
 
-    pub fn status(&self) -> (usize, usize) {
-        let state = self.inner.lock();
-        (state.pool.len(), state.active.len())
+    pub fn active(&self) -> usize {
+        self.inner.lock().active.len()
     }
 
     pub fn default_timeout(&self) -> Duration {
@@ -311,6 +135,8 @@ impl Orchestrator {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use async_trait::async_trait;
     use fb_agent::tools::agent_crud::ListAgentsTool;
     use fb_agent::tools::{CancellationToken, Registry, Tool, ToolError, ToolResult};
@@ -323,17 +149,6 @@ mod tests {
 
     fn local() -> Orchestrator {
         Orchestrator::new(&fb_config::Vm::default()).unwrap()
-    }
-
-    fn fc(pool_size: i64) -> Orchestrator {
-        Orchestrator::new(&fb_config::Vm {
-            mode: "firecracker".into(),
-            pool_size,
-            default_memory_mb: 512,
-            default_vcpus: 2,
-            ..fb_config::Vm::default()
-        })
-        .unwrap()
     }
 
     fn bytes(v: serde_json::Value) -> Vec<u8> {
@@ -349,16 +164,26 @@ mod tests {
                 ..fb_config::Vm::default()
             })
             .unwrap();
-            assert!(o.inner.mode == Mode::Local);
-            assert!(o.inner.local.is_some());
+            assert_eq!(o.active(), 0);
         }
-        let o = Orchestrator::new(&fb_config::Vm {
-            mode: "anything-else".into(),
-            pool_size: 0,
+    }
+
+    #[rstest::rstest]
+    #[case("firecracker")]
+    #[case("container")]
+    #[case("anything-else")]
+    fn a_mode_other_than_local_is_refused(#[case] mode: &str) {
+        let err = Orchestrator::new(&fb_config::Vm {
+            mode: mode.into(),
             ..fb_config::Vm::default()
         })
+        .err()
         .unwrap();
-        assert!(o.inner.mode == Mode::Firecracker);
+        assert!(matches!(err, Error::UnsupportedMode { .. }));
+        assert_eq!(
+            err.to_string(),
+            format!("unsupported vm.mode {mode:?}: only \"local\" exists")
+        );
     }
 
     #[tokio::test]
@@ -367,7 +192,7 @@ mod tests {
         let id = o.allocate(&AllocRequest::default()).await.unwrap();
         assert!(id.starts_with("local-"));
         assert_eq!(id.len(), "local-".len() + 8);
-        assert_eq!(o.status(), (0, 1));
+        assert_eq!(o.active(), 1);
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sub/a.txt");
@@ -396,7 +221,7 @@ mod tests {
         assert!(b.content.contains("hi"), "{}", b.content);
 
         o.release(&id).await;
-        assert_eq!(o.status(), (0, 0));
+        assert_eq!(o.active(), 0);
         let err = o.execute(&id, "bash", b"{}").await.unwrap_err();
         assert_eq!(err.to_string(), format!("VM {id} not found"));
         o.release(&id).await;
@@ -538,8 +363,7 @@ mod tests {
         }
         let inner = Arc::new(Inner {
             cfg: fb_config::Vm::default(),
-            mode: Mode::Local,
-            local: Some(LocalExecutor::with_registry(registry)),
+            local: LocalExecutor::with_registry(registry),
             state: Mutex::new(State::default()),
         });
         drop(o);
@@ -601,104 +425,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn firecracker_pool_preboot_and_allocate() {
-        let o = fc(2);
-        assert_eq!(o.status(), (2, 0));
-        {
-            let st = o.inner.lock();
-            for vm in &st.pool {
-                assert_eq!(vm.status, Status::Ready);
-                assert_eq!(vm.id.len(), 12);
-                assert_eq!(vm.agent_addr, format!("vsock://{}:10000", vm.id));
-                assert_eq!(vm.config.memory_mb, 512);
-                assert_eq!(vm.config.vcpus, 2);
-            }
-        }
-        let id = o
-            .allocate(&AllocRequest {
-                env_vars: env("u", "t"),
-                ..AllocRequest::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(id.len(), 12);
-        {
-            let st = o.inner.lock();
-            let vm = &st.active[&id];
-            assert_eq!(vm.status, Status::Running);
-            assert_eq!(vm.env_vars["FORGEBOX_API_TOKEN"], "t");
-            assert_eq!(vm.config.memory_mb, 512);
-        }
-        for _ in 0..100 {
-            if o.status() == (2, 1) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(o.status(), (2, 1));
-    }
-
-    #[tokio::test]
-    async fn firecracker_on_demand_when_pool_empty_and_no_limit() {
-        let o = fc(0);
-        assert_eq!(o.status(), (0, 0));
-        let mut ids = Vec::new();
-        for _ in 0..5 {
-            ids.push(o.allocate(&AllocRequest::default()).await.unwrap());
-        }
-        assert_eq!(o.status(), (0, 5));
-        let st = o.inner.lock();
-        assert_eq!(st.active[&ids[0]].status, Status::Running);
-        assert_eq!(st.active[&ids[0]].config.vcpus, 2);
-    }
-
-    #[tokio::test]
-    async fn firecracker_execute_is_stub_error() {
-        let o = fc(0);
-        let id = o
-            .allocate(&AllocRequest {
-                env_vars: env("u", "t"),
-                ..AllocRequest::default()
-            })
-            .await
-            .unwrap();
-        let err = o.execute(&id, "bash", b"{}").await.unwrap_err();
-        assert!(matches!(
-            err,
-            Error::AgentCall(AgentCallError::NotImplemented)
-        ));
-        assert_eq!(
-            err.to_string(),
-            "agent call: firecracker agent communication not yet implemented"
-        );
-        let err = o.execute("missing", "bash", b"{}").await.unwrap_err();
-        assert_eq!(err.to_string(), "VM missing not found");
-    }
-
-    #[tokio::test]
-    async fn firecracker_release_and_shutdown() {
-        let o = fc(1);
-        let id = o.allocate(&AllocRequest::default()).await.unwrap();
-        o.release(&id).await;
-        o.release(&id).await;
-        o.release("unknown").await;
-        for _ in 0..100 {
-            if o.status() == (1, 0) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(o.status(), (1, 0));
-        let _ = o.allocate(&AllocRequest::default()).await.unwrap();
-        o.shutdown().await;
-        assert_eq!(o.status(), (0, 0));
-    }
-
-    #[tokio::test]
     async fn local_shutdown_clears_active() {
         let o = local();
         o.allocate(&AllocRequest::default()).await.unwrap();
         o.shutdown().await;
-        assert_eq!(o.status(), (0, 0));
+        assert_eq!(o.active(), 0);
     }
 }

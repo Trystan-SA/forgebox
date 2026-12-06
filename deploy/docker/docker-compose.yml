@@ -15,14 +15,14 @@ services:
       dockerfile: deploy/docker/Dockerfile
     image: forgebox:latest
     container_name: forgebox
-    privileged: true                           # required for /dev/kvm
-    devices:
-      - /dev/kvm:/dev/kvm
+    group_add:
+      - ${DOCKER_GID:-999}
     ports:
       - "8420:8420"   # HTTP / REST API
       - "8421:8421"   # gRPC
     volumes:
       - forgebox-data:/var/lib/forgebox
+      - /var/run/docker.sock:/var/run/docker.sock
       - ./../../forgebox.yaml:/etc/forgebox/forgebox.yaml:ro
     environment:
       - FORGEBOX_LOG_LEVEL=info

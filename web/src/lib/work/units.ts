@@ -74,3 +74,21 @@ export function origin(take: Handoff | null, factories: Factory[]): string {
 	if (label && line) return `${label} on ${line}`;
 	return label || line;
 }
+
+const WORKER_NAME = /^Worker (\d+)$/;
+
+export function nextWorkerName(units: Unit[]): string {
+	const numbers = units.map((u) => Number(WORKER_NAME.exec(u.title)?.[1] ?? 0));
+	return `Worker ${Math.max(0, ...numbers) + 1}`;
+}
+
+export function unitAfterRemoval(
+	units: Unit[],
+	removedId: string,
+	selectedId: string | null
+): string | null {
+	if (selectedId !== removedId) return selectedId;
+	const index = units.findIndex((u) => u.id === removedId);
+	const rest = units.filter((u) => u.id !== removedId);
+	return rest[Math.min(index, rest.length - 1)]?.id ?? null;
+}

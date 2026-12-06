@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::status_body;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
-use crate::state::{AppState, Caller};
+use crate::state::{AppState, Manager};
 
 const NOT_FOUND: &str = "GitHub App not found";
 const NO_KEY: &str = "encryption key not configured";
@@ -100,7 +100,7 @@ fn listed(mut repositories: Vec<RepositoryView>) -> Vec<RepositoryView> {
     repositories
 }
 
-pub(super) async fn list(State(state): State<AppState>) -> ApiResult {
+pub(super) async fn list(State(state): State<AppState>, _manager: Manager) -> ApiResult {
     match state.deps.github_apps.list_github_apps().await {
         Ok(apps) => {
             let views: Vec<AppView<'_>> = apps.iter().map(AppView::from).collect();
@@ -118,7 +118,7 @@ struct Connect {
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    caller: Caller,
+    Manager(caller): Manager,
     body: Bytes,
 ) -> ApiResult {
     let secret_box = secret_box(&state)?;
@@ -164,7 +164,11 @@ pub(super) async fn create(
     }
 }
 
-pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(super) async fn remove(
+    State(state): State<AppState>,
+    _manager: Manager,
+    Path(id): Path<String>,
+) -> ApiResult {
     match state.deps.github_apps.delete_github_app(&id).await {
         Ok(true) => Ok(json_response(
             StatusCode::OK,
@@ -175,7 +179,7 @@ pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>
     }
 }
 
-pub(super) async fn repositories(State(state): State<AppState>) -> ApiResult {
+pub(super) async fn repositories(State(state): State<AppState>, _manager: Manager) -> ApiResult {
     let apps = state
         .deps
         .github_apps

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
+use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
@@ -14,7 +15,7 @@ use fb_storage::{GitHubAppStore, GitHubConnectionStore};
 use crate::dashboard::Dashboard;
 use crate::http::ApiError;
 use crate::hub::Hub;
-use crate::ports::{BrainApi, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work};
+use crate::ports::{Accounts, BrainApi, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work};
 use crate::setup_guard::SetupGuard;
 
 /// Caller id when no bearer token is sent.
@@ -58,6 +59,7 @@ pub struct Deps {
     /// All the REST stores.
     pub store: Arc<dyn Store>,
     pub work: Arc<dyn Work>,
+    pub accounts: Arc<dyn Accounts>,
     pub github_apps: Arc<dyn GitHubAppStore>,
     pub github_connections: Arc<dyn GitHubConnectionStore>,
     pub github: Arc<dyn GitHub>,
@@ -148,6 +150,50 @@ impl Caller {
             user_id: AUTHENTICATED_USER.to_owned(),
             audience: audience_for_token(token),
         })
+    }
+}
+
+pub const SIGN_IN_AGAIN: &str = "sign in again";
+pub const MANAGERS_ONLY: &str = "only an administrator or a manager can do this";
+
+/// A caller whose sign-in is known and whose account may manage ForgeBox
+/// (specs 14.1.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manager(pub Caller);
+
+impl FromRequestParts<AppState> for Manager {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let header = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        let token = header
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
+        let Some(token) = token else {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN).into_response());
+        };
+        if token.starts_with(fb_tasktoken::PREFIX) {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, MANAGERS_ONLY).into_response());
+        }
+        let caller = Caller::resolve(header, state.deps.task_tokens.as_ref())
+            .await
+            .map_err(IntoResponse::into_response)?;
+        match state.deps.accounts.role(token).await {
+            Ok(Some(role)) if role.may_manage() => Ok(Self(caller)),
+            Ok(Some(_)) => Err(ApiError::new(StatusCode::FORBIDDEN, MANAGERS_ONLY).into_response()),
+            Ok(None) => Err(ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN).into_response()),
+            Err(err) => {
+                tracing::error!(error = %err, "resolve the role of a caller");
+                Err(ApiError::internal("failed to check the caller").into_response())
+            }
+        }
     }
 }
 

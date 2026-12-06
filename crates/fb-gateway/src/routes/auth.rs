@@ -63,6 +63,15 @@ pub(super) async fn login(State(state): State<AppState>, body: Bytes) -> ApiResu
         tracing::error!(error = %err, "generate login token");
         ApiError::internal("failed to log in")
     })?;
+    state
+        .deps
+        .accounts
+        .sign_in(&user.id, &token)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "record the sign-in");
+            ApiError::internal("failed to log in")
+        })?;
     tracing::info!(user_id = %user.id, email = %user.email, "user logged in");
     Ok(json_response(
         StatusCode::OK,

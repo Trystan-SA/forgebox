@@ -10,8 +10,8 @@ use fb_config::Config;
 use fb_engine::{Approvals, Engine, TaskOptions};
 use fb_events::Bus;
 use fb_gateway::{
-    BrainApi, Dashboard, Deps, EventPublisher, LiveBrain, Server, SharedApp, TaskDispatcher,
-    TaskTokenResolver, Worker, WorkerConfig,
+    BrainApi, Dashboard, Deps, EventPublisher, LiveBrain, Server, SharedApp, StoreAccounts,
+    TaskDispatcher, TaskTokenResolver, Worker, WorkerConfig,
 };
 use fb_permissions::Checker;
 use fb_plugins::Registry;
@@ -295,6 +295,7 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
             Deps {
                 store: base.store.clone(),
                 work: base.store.clone(),
+                accounts: Arc::new(StoreAccounts::new(base.store.clone(), base.store.clone())),
                 github_apps: base.store.clone(),
                 github_connections: base.store.clone(),
                 github: Arc::new(

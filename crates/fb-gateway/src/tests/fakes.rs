@@ -9,6 +9,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::Utc;
+use fb_auth::Role;
 use fb_events::Event;
 use fb_github::{Account, Conversion, Device, Repository, Secret, Sign};
 use fb_sdk::{
@@ -19,8 +20,8 @@ use fb_sdk::{
 };
 use fb_storage::{
     Addition, Direction, Edit, Factory, FactoryStore, GitHubApp, GitHubAppStore, GitHubConnection,
-    GitHubConnectionStore, Handoff, Move, Place, Project, ProjectStore, Removal, Unit, UnitFilter,
-    UnitState, UnitStore,
+    GitHubConnectionStore, Handoff, Move, Place, Project, ProjectStore, Removal, SignIn,
+    SignInStore, Unit, UnitFilter, UnitState, UnitStore,
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -29,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use crate::dashboard::Dashboard;
-use crate::ports::{BrainApi, GitHub, TaskDispatcher, TaskTokenResolver};
+use crate::ports::{Accounts, BoxError, BrainApi, GitHub, TaskDispatcher, TaskTokenResolver};
 use crate::server::Server;
 use crate::state::Deps;
 
@@ -655,6 +656,96 @@ impl GitHubAppStore for MemGitHubApps {
     }
 }
 
+pub const MANAGER_TOKEN: &str = "anything";
+
+pub struct FakeAccounts {
+    roles: Mutex<HashMap<String, Role>>,
+    pub signed_in: Mutex<Vec<(String, String)>>,
+    pub fail: AtomicBool,
+}
+
+impl Default for FakeAccounts {
+    fn default() -> Self {
+        Self {
+            roles: Mutex::new(HashMap::from([(MANAGER_TOKEN.to_owned(), Role::Manager)])),
+            signed_in: Mutex::default(),
+            fail: AtomicBool::new(false),
+        }
+    }
+}
+
+impl FakeAccounts {
+    pub fn allow(&self, token: &str, role: Role) {
+        self.roles.lock().unwrap().insert(token.to_owned(), role);
+    }
+
+    fn check(&self) -> Result<(), BoxError> {
+        if self.fail.load(Ordering::SeqCst) {
+            Err("database is down".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait]
+impl Accounts for FakeAccounts {
+    async fn sign_in(&self, user_id: &str, token: &str) -> Result<(), BoxError> {
+        self.check()?;
+        self.signed_in
+            .lock()
+            .unwrap()
+            .push((user_id.to_owned(), token.to_owned()));
+        Ok(())
+    }
+
+    async fn role(&self, token: &str) -> Result<Option<Role>, BoxError> {
+        self.check()?;
+        Ok(self.roles.lock().unwrap().get(token).copied())
+    }
+}
+
+#[derive(Default)]
+pub struct MemSignIns {
+    state: Mutex<Vec<SignIn>>,
+    pub fail: AtomicBool,
+}
+
+impl MemSignIns {
+    pub fn lock(&self) -> MutexGuard<'_, Vec<SignIn>> {
+        self.state.lock().unwrap()
+    }
+
+    fn check(&self) -> fb_storage::Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            Err(fb_storage::Error::Data {
+                context: "fake sign-in store",
+                message: "database is down".to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait]
+impl SignInStore for MemSignIns {
+    async fn create_sign_in(&self, sign_in: &SignIn) -> fb_storage::Result<()> {
+        self.check()?;
+        self.lock().push(sign_in.clone());
+        Ok(())
+    }
+
+    async fn find_sign_in(&self, token_hash: &str) -> fb_storage::Result<Option<SignIn>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .iter()
+            .find(|s| s.token_hash == token_hash)
+            .cloned())
+    }
+}
+
 #[derive(Default)]
 pub struct MemGitHubConnections {
     state: Mutex<Vec<GitHubConnection>>,
@@ -879,6 +970,7 @@ pub struct TestApp {
     pub router: Router,
     pub store: Arc<MemStore>,
     pub work: Arc<MemWork>,
+    pub accounts: Arc<FakeAccounts>,
     pub github_apps: Arc<MemGitHubApps>,
     pub github_connections: Arc<MemGitHubConnections>,
     pub github: Arc<FakeGitHub>,
@@ -895,6 +987,7 @@ impl TestApp {
     pub fn with(options: Options) -> Self {
         let store = Arc::new(MemStore::default());
         let work = Arc::new(MemWork::default());
+        let accounts = Arc::new(FakeAccounts::default());
         let github_apps = Arc::new(MemGitHubApps::default());
         let github_connections = Arc::new(MemGitHubConnections::default());
         let github = Arc::new(FakeGitHub::default());
@@ -906,6 +999,7 @@ impl TestApp {
             Deps {
                 store: store.clone(),
                 work: work.clone(),
+                accounts: accounts.clone(),
                 github_apps: github_apps.clone(),
                 github_connections: github_connections.clone(),
                 github: github.clone(),
@@ -927,6 +1021,7 @@ impl TestApp {
             router,
             store,
             work,
+            accounts,
             github_apps,
             github_connections,
             github,

@@ -40,6 +40,7 @@ import type {
 	GitHubConnection
 } from './types';
 import { getBaseUrl } from '$lib/platform';
+import { shouldSignOut } from './session';
 import { subscribe as subscribeSocket } from '$lib/stores/socket.svelte';
 
 function getToken(): string | null {
@@ -61,6 +62,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 	});
 
 	if (!res.ok) {
+		if (shouldSignOut(res.status, token !== null, path)) {
+			localStorage.removeItem('forgebox_token');
+			localStorage.removeItem('forgebox_user');
+			window.location.assign('/login');
+		}
 		const body = await res.json().catch(() => ({}));
 		throw new Error(body.error || `HTTP ${res.status}`);
 	}

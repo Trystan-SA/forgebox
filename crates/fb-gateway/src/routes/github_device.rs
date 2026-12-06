@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::status_body;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
-use crate::state::{AppState, Caller, SharedApp};
+use crate::state::{AppState, Manager, SharedApp};
 
 const NOT_FOUND: &str = "GitHub connection not found";
 const NO_KEY: &str = "encryption key not configured";
@@ -79,7 +79,7 @@ struct SharedView {
     install_url: String,
 }
 
-pub(super) async fn shared_status(State(state): State<AppState>) -> ApiResult {
+pub(super) async fn shared_status(State(state): State<AppState>, _manager: Manager) -> ApiResult {
     let view = match &state.deps.shared_app {
         Some(app) => SharedView {
             available: true,
@@ -93,7 +93,7 @@ pub(super) async fn shared_status(State(state): State<AppState>) -> ApiResult {
     Ok(json_response(StatusCode::OK, &view))
 }
 
-pub(super) async fn start(State(state): State<AppState>) -> ApiResult {
+pub(super) async fn start(State(state): State<AppState>, _manager: Manager) -> ApiResult {
     let secret_box = secret_box(&state)?;
     let app = shared(&state)?;
     let device = state
@@ -125,7 +125,11 @@ struct Poll {
     handle: String,
 }
 
-pub(super) async fn poll(State(state): State<AppState>, caller: Caller, body: Bytes) -> ApiResult {
+pub(super) async fn poll(
+    State(state): State<AppState>,
+    Manager(caller): Manager,
+    body: Bytes,
+) -> ApiResult {
     let secret_box = secret_box(&state)?;
     let app = shared(&state)?;
     let req: Poll = decode_body(&body)?;
@@ -153,7 +157,7 @@ pub(super) async fn poll(State(state): State<AppState>, caller: Caller, body: By
 async fn connect(
     state: &AppState,
     secret_box: &SecretBox,
-    caller: &Caller,
+    caller: &crate::state::Caller,
     token: &Secret,
 ) -> ApiResult {
     let account = state
@@ -196,7 +200,7 @@ struct ConnectionView<'a> {
     created_at: DateTime<Utc>,
 }
 
-pub(super) async fn list(State(state): State<AppState>) -> ApiResult {
+pub(super) async fn list(State(state): State<AppState>, _manager: Manager) -> ApiResult {
     match state
         .deps
         .github_connections
@@ -219,7 +223,11 @@ pub(super) async fn list(State(state): State<AppState>) -> ApiResult {
     }
 }
 
-pub(super) async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(super) async fn remove(
+    State(state): State<AppState>,
+    _manager: Manager,
+    Path(id): Path<String>,
+) -> ApiResult {
     match state
         .deps
         .github_connections

@@ -117,7 +117,7 @@ Confirm:
 
 If all checks pass:
 - Push the branch with `-u` if it has no upstream.
-- Run `gh pr create --base <default-branch> --title ... --body ...` using the project's commit-message style (check `git log --oneline -5` for reference).
+- Run `gh pr create --base <default-branch> --assignee @me --title ... --body ...` using the project's commit-message style (check `git log --oneline -5` for reference). The author of the PR is always its assignee: every PR Claude creates gets `--assignee @me`; a PR created without it gets `gh pr edit <n> --add-assignee @me`.
 - Capture the PR URL and number.
 
 ### Step 5 — Dispatch the review subagent

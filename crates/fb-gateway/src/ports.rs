@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use fb_auth::Role;
 use fb_events::Event;
 use fb_github::{Account, Conversion, Device, Repository, Secret, Sign};
 use fb_sdk::{
@@ -13,7 +15,7 @@ use fb_sdk::{
     BrainStore, DreamProposal, DreamProposalStatus, ProviderStore, SessionStore, TaskStore,
     UserStore,
 };
-use fb_storage::{FactoryStore, ProjectStore, UnitStore};
+use fb_storage::{FactoryStore, ProjectStore, SignIn, SignInStore, UnitStore};
 use tokio::sync::mpsc;
 
 /// Boxed error of a collaborator whose failures the handlers only log.
@@ -335,5 +337,64 @@ impl BrainApi for LiveBrain {
             .store
             .update_dream_proposal_status(id, status, resolved_by)
             .await?)
+    }
+}
+
+pub const SIGN_IN_LIFETIME_DAYS: i64 = 30;
+
+#[async_trait]
+pub trait Accounts: Send + Sync {
+    async fn sign_in(&self, user_id: &str, token: &str) -> Result<(), BoxError>;
+
+    async fn role(&self, token: &str) -> Result<Option<Role>, BoxError>;
+}
+
+pub struct StoreAccounts {
+    sign_ins: Arc<dyn SignInStore>,
+    users: Arc<dyn UserStore>,
+}
+
+impl StoreAccounts {
+    #[must_use]
+    pub fn new(sign_ins: Arc<dyn SignInStore>, users: Arc<dyn UserStore>) -> Self {
+        Self { sign_ins, users }
+    }
+
+    pub async fn role_at(&self, token: &str, now: DateTime<Utc>) -> Result<Option<Role>, BoxError> {
+        let Some(sign_in) = self
+            .sign_ins
+            .find_sign_in(&fb_auth::token_hash(token))
+            .await?
+        else {
+            return Ok(None);
+        };
+        if sign_in.expires_at <= now {
+            return Ok(None);
+        }
+        match self.users.get_user(&sign_in.user_id).await {
+            Ok(user) if !user.disabled => Ok(Some(Role::parse(&user.role))),
+            Ok(_) | Err(fb_sdk::Error::NotFound(_)) => Ok(None),
+            Err(err) => Err(Box::new(err)),
+        }
+    }
+}
+
+#[async_trait]
+impl Accounts for StoreAccounts {
+    async fn sign_in(&self, user_id: &str, token: &str) -> Result<(), BoxError> {
+        let now = Utc::now();
+        self.sign_ins
+            .create_sign_in(&SignIn {
+                token_hash: fb_auth::token_hash(token),
+                user_id: user_id.to_owned(),
+                created_at: now,
+                expires_at: now + chrono::Duration::days(SIGN_IN_LIFETIME_DAYS),
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn role(&self, token: &str) -> Result<Option<Role>, BoxError> {
+        self.role_at(token, Utc::now()).await
     }
 }

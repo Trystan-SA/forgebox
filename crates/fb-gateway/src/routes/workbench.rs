@@ -5,9 +5,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use chrono::Utc;
-use fb_engine::workbench::{StartError, StopError};
+use fb_engine::terminals::{AttachError, Info, Offered};
+use fb_engine::workbench::{DeleteError, StartError, StopError};
 use fb_storage::workbench::Session;
-use fb_workbench::Agent;
+use fb_workbench::{Agent, Kind, State as SessionState};
 use serde::{Deserialize, Serialize};
 
 use super::units::visible_unit;
@@ -31,6 +32,7 @@ struct Body<'a> {
     #[serde(flatten)]
     session: &'a Session,
     preview_url: String,
+    log: String,
 }
 
 fn workbench(state: &AppState) -> Result<&Arc<dyn WorkbenchApi>, ApiError> {
@@ -67,10 +69,17 @@ fn preview_url(state: &AppState, caller: &Caller, session: &Session) -> String {
     }
 }
 
-fn render(state: &AppState, caller: &Caller, status: StatusCode, session: &Session) -> Response {
+fn render(
+    state: &AppState,
+    caller: &Caller,
+    status: StatusCode,
+    session: &Session,
+    log: String,
+) -> Response {
     let body = Body {
         session,
         preview_url: preview_url(state, caller, session),
+        log,
     };
     json_response(status, &body)
 }
@@ -100,12 +109,16 @@ pub(super) async fn start(
             .map_err(|err| ApiError::bad_request(format!("agent must be copilot ({err})")))?
     };
     match api.start(&unit_id, &caller.user_id, agent).await {
-        Ok(session) => Ok(render(&state, &caller, StatusCode::CREATED, &session)),
+        Ok(session) => Ok(render(
+            &state,
+            &caller,
+            StatusCode::CREATED,
+            &session,
+            String::new(),
+        )),
         Err(StartError::NoUnit) => Err(ApiError::not_found("unit of work not found")),
         Err(StartError::NotOnWorkbench) => Err(ApiError::conflict(NOT_ON_WORKBENCH)),
-        Err(StartError::NoConnection(agent)) => {
-            Err(ApiError::conflict(format!("no {agent} connection")))
-        }
+        Err(err @ StartError::NoConnection(_)) => Err(ApiError::conflict(err.to_string())),
         Err(StartError::Active(_)) => Err(ApiError::conflict("a session is already active")),
         Err(err) => Err(ApiError::internal("failed to start the session", &err)),
     }
@@ -119,7 +132,14 @@ pub(super) async fn get_one(
     let api = workbench(&state)?;
     visible_unit(&state, &caller, &unit_id).await?;
     match api.session_of_unit(&unit_id).await {
-        Ok(Some(session)) => Ok(render(&state, &caller, StatusCode::OK, &session)),
+        Ok(Some(session)) => {
+            let log = if session.state.step().is_some() {
+                api.boot_log(&session.id)
+            } else {
+                String::new()
+            };
+            Ok(render(&state, &caller, StatusCode::OK, &session, log))
+        }
         Ok(None) => Err(ApiError::not_found(NO_SESSION)),
         Err(err) => Err(ApiError::internal("failed to get the session", &err)),
     }
@@ -133,9 +153,139 @@ pub(super) async fn stop(
     let api = workbench(&state)?;
     visible_unit(&state, &caller, &unit_id).await?;
     match api.stop(&unit_id, &caller.user_id).await {
-        Ok(session) => Ok(render(&state, &caller, StatusCode::OK, &session)),
+        Ok(session) => Ok(render(
+            &state,
+            &caller,
+            StatusCode::OK,
+            &session,
+            String::new(),
+        )),
         Err(StopError::NoUnit) => Err(ApiError::not_found("unit of work not found")),
         Err(StopError::NoActive) => Err(ApiError::conflict("no active session")),
         Err(err) => Err(ApiError::internal("failed to stop the session", &err)),
+    }
+}
+
+pub(super) async fn delete(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(unit_id): Path<String>,
+) -> ApiResult {
+    let api = workbench(&state)?;
+    visible_unit(&state, &caller, &unit_id).await?;
+    match api.delete(&unit_id, &caller.user_id).await {
+        Ok(()) => Ok(json_response(
+            StatusCode::OK,
+            &super::status_body(&[("status", "deleted")]),
+        )),
+        Err(DeleteError::NoUnit) => Err(ApiError::not_found("unit of work not found")),
+        Err(DeleteError::NotOnWorkbench) => Err(ApiError::conflict(NOT_ON_WORKBENCH)),
+        Err(err @ DeleteError::SandboxHeld) => Err(ApiError::conflict(err.to_string())),
+        Err(err) => Err(ApiError::internal("failed to delete the worker", &err)),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OpenBody {
+    #[serde(default, deserialize_with = "nullable")]
+    kind: String,
+}
+
+#[derive(Serialize)]
+struct TerminalList {
+    terminals: Vec<Info>,
+    kinds: Vec<Offered>,
+}
+
+async fn offered(api: &Arc<dyn WorkbenchApi>, session: &Session) -> Result<Vec<Offered>, ApiError> {
+    api.offered(session)
+        .await
+        .map_err(|err| ApiError::internal("failed to read the kinds of terminal", &err))
+}
+
+async fn ready_session(
+    state: &AppState,
+    caller: &Caller,
+    unit_id: &str,
+) -> Result<(Arc<dyn WorkbenchApi>, Session), ApiError> {
+    let api = Arc::clone(workbench(state)?);
+    let unit = visible_unit(state, caller, unit_id).await?;
+    if !unit.on_workbench_of(&caller.user_id) {
+        return Err(ApiError::conflict(NOT_ON_WORKBENCH));
+    }
+    let session = api
+        .session_of_unit(unit_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to get the session", &err))?
+        .ok_or_else(|| ApiError::not_found(NO_SESSION))?;
+    if session.state != SessionState::Ready {
+        return Err(ApiError::conflict("the session is not ready"));
+    }
+    Ok((api, session))
+}
+
+pub(super) async fn terminals(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(unit_id): Path<String>,
+) -> ApiResult {
+    let (api, session) = ready_session(&state, &caller, &unit_id).await?;
+    let list = TerminalList {
+        terminals: api.terminals(&session.id).await,
+        kinds: offered(&api, &session).await?,
+    };
+    Ok(json_response(StatusCode::OK, &list))
+}
+
+pub(super) async fn open_terminal(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(unit_id): Path<String>,
+    body: Bytes,
+) -> ApiResult {
+    let (api, session) = ready_session(&state, &caller, &unit_id).await?;
+    let request: OpenBody = if body.iter().all(u8::is_ascii_whitespace) {
+        OpenBody::default()
+    } else {
+        decode_body(&body)?
+    };
+    let offered = offered(&api, &session).await?;
+    let kind = if request.kind.is_empty() {
+        Kind::Agent(session.agent)
+    } else {
+        request.kind.parse().map_err(|err| {
+            ApiError::bad_request(format!("kind must be one of the kinds offered ({err})"))
+        })?
+    };
+    if !offered.iter().any(|o| o.kind == kind) {
+        let names: Vec<_> = offered.iter().map(|o| o.kind.as_str()).collect();
+        return Err(ApiError::bad_request(format!(
+            "kind must be one of {}",
+            names.join(", ")
+        )));
+    }
+    match api.open_terminal(&session, kind).await {
+        Ok(info) => Ok(json_response(StatusCode::CREATED, &info)),
+        Err(AttachError::NotAvailable) => Err(ApiError::conflict("the session is not ready")),
+        Err(AttachError::NoConnection) => Err(ApiError::conflict(
+            StartError::NoConnection(session.agent).to_string(),
+        )),
+        Err(err) => Err(ApiError::internal("failed to open the terminal", &err)),
+    }
+}
+
+pub(super) async fn close_terminal(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((unit_id, terminal_id)): Path<(String, String)>,
+) -> ApiResult {
+    let (api, session) = ready_session(&state, &caller, &unit_id).await?;
+    if api.close_terminal(&session.id, &terminal_id).await {
+        Ok(json_response(
+            StatusCode::OK,
+            &super::status_body(&[("status", "deleted")]),
+        ))
+    } else {
+        Err(ApiError::not_found("terminal not found"))
     }
 }

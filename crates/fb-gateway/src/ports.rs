@@ -47,6 +47,12 @@ pub trait WorkbenchApi: Send + Sync {
         user_id: &str,
     ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StopError>;
 
+    async fn delete(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+    ) -> Result<(), fb_engine::workbench::DeleteError>;
+
     async fn session_of_unit(
         &self,
         unit_id: &str,
@@ -55,9 +61,27 @@ pub trait WorkbenchApi: Send + Sync {
     async fn session(&self, id: &str)
     -> fb_storage::Result<Option<fb_storage::workbench::Session>>;
 
+    fn boot_log(&self, session_id: &str) -> String;
+
+    async fn terminals(&self, session_id: &str) -> Vec<fb_engine::terminals::Info>;
+
+    async fn offered(
+        &self,
+        session: &fb_storage::workbench::Session,
+    ) -> Result<Vec<fb_engine::terminals::Offered>, fb_engine::terminals::AttachError>;
+
+    async fn open_terminal(
+        &self,
+        session: &fb_storage::workbench::Session,
+        kind: fb_workbench::Kind,
+    ) -> Result<fb_engine::terminals::Info, fb_engine::terminals::AttachError>;
+
+    async fn close_terminal(&self, session_id: &str, terminal_id: &str) -> bool;
+
     async fn attach(
         &self,
         session: &fb_storage::workbench::Session,
+        terminal_id: &str,
     ) -> Result<fb_engine::terminals::Attachment, fb_engine::terminals::AttachError>;
 
     async fn address(
@@ -83,7 +107,20 @@ impl WorkbenchApi for fb_engine::workbench::Service {
         unit_id: &str,
         user_id: &str,
     ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StopError> {
-        self.workbench.stop(unit_id, user_id).await
+        let stopped = self.workbench.stop(unit_id, user_id).await?;
+        self.terminals.close_all(&stopped.id).await;
+        Ok(stopped)
+    }
+
+    async fn delete(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+    ) -> Result<(), fb_engine::workbench::DeleteError> {
+        if let Some(stopped) = self.workbench.delete(unit_id, user_id).await? {
+            self.terminals.close_all(&stopped.id).await;
+        }
+        Ok(())
     }
 
     async fn session_of_unit(
@@ -100,11 +137,39 @@ impl WorkbenchApi for fb_engine::workbench::Service {
         self.store.get_session(id).await
     }
 
+    fn boot_log(&self, session_id: &str) -> String {
+        self.workbench.log().read(session_id)
+    }
+
+    async fn terminals(&self, session_id: &str) -> Vec<fb_engine::terminals::Info> {
+        self.terminals.list(session_id).await
+    }
+
+    async fn offered(
+        &self,
+        session: &fb_storage::workbench::Session,
+    ) -> Result<Vec<fb_engine::terminals::Offered>, fb_engine::terminals::AttachError> {
+        self.terminals.offered(session).await
+    }
+
+    async fn open_terminal(
+        &self,
+        session: &fb_storage::workbench::Session,
+        kind: fb_workbench::Kind,
+    ) -> Result<fb_engine::terminals::Info, fb_engine::terminals::AttachError> {
+        self.terminals.open(session, kind).await
+    }
+
+    async fn close_terminal(&self, session_id: &str, terminal_id: &str) -> bool {
+        self.terminals.close(session_id, terminal_id).await
+    }
+
     async fn attach(
         &self,
         session: &fb_storage::workbench::Session,
+        terminal_id: &str,
     ) -> Result<fb_engine::terminals::Attachment, fb_engine::terminals::AttachError> {
-        self.terminals.attach(session).await
+        self.terminals.attach(session, terminal_id).await
     }
 
     async fn address(

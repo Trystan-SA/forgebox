@@ -37,10 +37,10 @@ impl Refused {
 
 pub(super) async fn handle(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((id, terminal)): Path<(String, String)>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    upgrade.on_upgrade(move |socket| serve(state, id, socket))
+    upgrade.on_upgrade(move |socket| serve(state, id, terminal, socket))
 }
 
 async fn user_of(state: &AppState, socket: &mut WebSocket) -> Result<String, Refused> {
@@ -69,7 +69,12 @@ async fn user_of(state: &AppState, socket: &mut WebSocket) -> Result<String, Ref
     Ok(caller.user_id)
 }
 
-async fn attachment_of(state: &AppState, id: &str, user: &str) -> Result<Attachment, Refused> {
+async fn attachment_of(
+    state: &AppState,
+    id: &str,
+    terminal: &str,
+    user: &str,
+) -> Result<Attachment, Refused> {
     let unavailable = || {
         Refused::new(
             CLOSE_UNAVAILABLE,
@@ -97,11 +102,13 @@ async fn attachment_of(state: &AppState, id: &str, user: &str) -> Result<Attachm
     if !unit.is_some_and(|unit| unit.on_workbench_of(user)) {
         return Err(unavailable());
     }
-    api.attach(&session).await.map_err(|err| match err {
-        AttachError::NotAvailable => unavailable(),
-        AttachError::NoConnection => Refused::new(CLOSE_UNAVAILABLE, err.to_string()),
-        other => Refused::internal("failed to attach to the terminal", &other),
-    })
+    api.attach(&session, terminal)
+        .await
+        .map_err(|err| match err {
+            AttachError::NotAvailable => unavailable(),
+            AttachError::NoConnection => Refused::new(CLOSE_UNAVAILABLE, err.to_string()),
+            other => Refused::internal("failed to attach to the terminal", &other),
+        })
 }
 
 fn resize_of(text: &str) -> Option<TerminalSize> {
@@ -128,7 +135,7 @@ fn resize_of(text: &str) -> Option<TerminalSize> {
     size
 }
 
-async fn serve(state: AppState, id: String, mut socket: WebSocket) {
+async fn serve(state: AppState, id: String, terminal: String, mut socket: WebSocket) {
     let user = match user_of(&state, &mut socket).await {
         Ok(user) => user,
         Err(refused) => {
@@ -137,7 +144,7 @@ async fn serve(state: AppState, id: String, mut socket: WebSocket) {
             return;
         }
     };
-    let attachment = match attachment_of(&state, &id, &user).await {
+    let attachment = match attachment_of(&state, &id, &terminal, &user).await {
         Ok(attachment) => attachment,
         Err(refused) => {
             close(&mut socket, refused.code, &refused.reason).await;

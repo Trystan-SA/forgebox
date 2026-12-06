@@ -1,6 +1,6 @@
 # Security Policy
 
-ForgeBox runs AI-generated code inside sandboxed microVMs. We take security
+ForgeBox runs AI-generated code inside hardened Docker containers. We take security
 seriously because our users trust us to contain unpredictable workloads.
 
 ## Supported Versions
@@ -43,13 +43,14 @@ Fingerprint: (will be published when key is generated)
 
 The following are considered security issues and should be reported privately:
 
-- **VM escape:** Any path that allows code running inside a Firecracker microVM
-  to access the host system, other VMs, or resources outside its sandbox.
+- **Container escape:** Any path that allows code running inside a ForgeBox
+  container to access the host system, other containers, the host's Docker
+  socket, or resources outside its sandbox.
 - **Authentication bypass:** Circumventing authentication on the gateway API,
   admin console, or inter-service communication.
 - **Authorization / privilege escalation:** Accessing resources, tasks, or
   administrative functions beyond the caller's granted permissions.
-- **Data exfiltration:** Bypassing network isolation to send data from a VM to
+- **Data exfiltration:** Bypassing network isolation to send data from a sandbox to
   an unauthorized external destination.
 - **Injection attacks:** Prompt injection, command injection, or SQL injection
   that leads to unintended code execution or data access.
@@ -84,8 +85,12 @@ unless they prefer to remain anonymous.
 
 ForgeBox's security architecture is built on multiple defense layers:
 
-1. **Firecracker microVM isolation** backed by KVM hardware virtualization.
-2. **In-VM hardening** with seccomp-bpf, dropped capabilities, and non-root execution.
+1. **Hardened Docker container isolation**: non-root user, dropped capabilities,
+   `no-new-privileges`, no access to the host's Docker socket. A container
+   shares the host kernel and is not a virtual machine; the Linux VM on which
+   ForgeBox is installed is the outer boundary.
+2. **Hardening inside the container**: seccomp-bpf and a read-only root are not
+   built yet.
 3. **Network isolation** with no internet access by default.
 4. **Permission model** with explicit, least-privilege grants per task.
 5. **Audit logging** of all administrative and security-relevant actions.

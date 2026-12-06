@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use async_trait::async_trait;
 use fb_crypto::SecretBox;
 use fb_engine::terminals::Terminals;
@@ -61,7 +62,8 @@ pub fn service(
     store: &Arc<PgStore>,
     secret: Arc<SecretBox>,
     config: &fb_config::Workbench,
-) -> Arc<Service> {
+) -> anyhow::Result<Arc<Service>> {
+    let agents = agents_of(&config.agents)?;
     let sandbox: Arc<dyn Sandbox> = Arc::new(Container::default());
     let connections: Arc<dyn Connections> = Arc::new(GitHubConnections::new(store.clone(), secret));
     let workbench = Arc::new(Workbench::new(
@@ -73,16 +75,33 @@ pub fn service(
         connections.clone(),
         Settings {
             image: config.image.clone(),
+            agents: agents.clone(),
             allowed_domains: config.allowed_domains.clone(),
             timeouts: None,
         },
     ));
-    Arc::new(Service {
+    let boot_log = workbench.log();
+    Ok(Arc::new(Service {
         workbench,
-        terminals: Terminals::new(sandbox.clone(), connections),
+        terminals: Terminals::new(sandbox.clone(), connections)
+            .with_boot_log(boot_log)
+            .with_agents(agents),
         store: store.clone(),
         sandbox,
-    })
+    }))
+}
+
+fn agents_of(names: &[String]) -> anyhow::Result<Vec<Agent>> {
+    let mut agents = Vec::new();
+    for name in names {
+        let agent: Agent = name
+            .parse()
+            .with_context(|| format!("workbench.agents: {name:?}"))?;
+        if !agents.contains(&agent) {
+            agents.push(agent);
+        }
+    }
+    Ok(agents)
 }
 
 pub async fn reconcile_loop(service: Arc<Service>, shutdown: CancellationToken) {
@@ -105,6 +124,27 @@ mod tests {
     use fb_storage::{GitHubConnection, MockGitHubConnectionStore};
 
     use super::*;
+
+    #[rstest::rstest]
+    #[case(&[], &[])]
+    #[case(&["copilot"], &[Agent::Copilot])]
+    #[case(&["claude", "copilot", "claude"], &[Agent::Claude, Agent::Copilot])]
+    fn the_declared_agents_are_read_once_each_in_order(
+        #[case] names: &[&str],
+        #[case] expected: &[Agent],
+    ) {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        assert_eq!(agents_of(&names).unwrap(), expected);
+    }
+
+    #[test]
+    fn an_agent_nobody_built_stops_the_start_and_is_named() {
+        let err = agents_of(&["copilot".into(), "codex".into()]).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "workbench.agents: \"codex\": unknown agent \"codex\""
+        );
+    }
 
     #[rstest::rstest]
     #[case(crate::cli::Role::All, fb_config::WorkbenchBackend::Container, true)]

@@ -13,6 +13,7 @@
 	import { canAddProject } from '#lib/work/projects';
 	import { rememberLocation } from '#lib/work/settingsReturn';
 	import { loadProviders } from '#lib/stores/providers.svelte';
+	import { loadGitHub } from '#lib/stores/github.svelte';
 	import { failureMessage } from '#lib/work/errors';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import type { Snippet } from 'svelte';
@@ -56,11 +57,15 @@
 		void loadProviders();
 	});
 
+	$effect(() => {
+		if (canAddProject($userRole)) void loadGitHub();
+	});
+
 	const navGroups = $derived([
 		{
 			label: 'Overview',
 			items: [
-				{ name: 'Factory', href: '/factory', icon: 'M3 21V10l6 4v-4l6 4V5h6v16H3z M8 17h2 M14 17h2' },
+				{ name: 'Factory', href: '/factory', icon: 'M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5' },
 				{ name: 'Dashboard', href: '/dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0h4' }
 			]
 		},

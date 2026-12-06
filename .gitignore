@@ -39,9 +39,6 @@ forgebox.yaml
 .DS_Store
 Thumbs.db
 
-# Firecracker runtime
-/tmp/firecracker-*
-*.vsock
 
 # Temp
 tmp/

@@ -12,10 +12,6 @@ workspace = true
 name = "fb_agent"
 path = "src/lib.rs"
 
-[[bin]]
-name = "fb-agent"
-path = "src/main.rs"
-
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
@@ -27,7 +23,6 @@ tracing.workspace = true
 memchr = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider", "gzip"] }
 tokio-util = "0.7"
-tokio-vsock = "0.7"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 rustls-rustcrypto = "0.1.0-pre.0"
 rustls-native-certs = "0.8.5"

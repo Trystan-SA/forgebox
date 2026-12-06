@@ -2,21 +2,30 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Factory, Unit } from '#lib/api/types';
-	import { createUnit, listFactories, listUnits } from '#lib/api/client';
+	import type { Unit } from '#lib/api/types';
+	import { createUnit, listUnits } from '#lib/api/client';
+	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
 	import SessionPanel from '#lib/components/work/SessionPanel.svelte';
-	import UnitPanel from '#lib/components/work/UnitPanel.svelte';
+	import UnitRow from '#lib/components/work/UnitRow.svelte';
+	import {
+		forgetSessions,
+		loadSession,
+		removeWorker,
+		sessionStore,
+		startSession
+	} from '#lib/stores/sessions.svelte';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
-	import { lineName } from '#lib/work/units';
 	import { failureMessage } from '#lib/work/errors';
+	import { nextWorkerName, unitAfterRemoval } from '#lib/work/units';
 
 	let units = $state<Unit[]>([]);
-	let factories = $state<Factory[]>([]);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
-	let title = $state('');
 	let busy = $state(false);
+	let pendingDelete = $state<Unit | null>(null);
+
+	const wantedTerminal = $derived(page.url.searchParams.get('terminal'));
 
 	const projectId = projectStore.selectedId ?? '';
 
@@ -24,12 +33,12 @@
 		units.find((u) => u.id === page.url.searchParams.get('unit')) ?? units[0] ?? null
 	);
 
+	onMount(() => forgetSessions);
+
 	onMount(async () => {
 		try {
-			[units, factories] = await Promise.all([
-				listUnits(projectId, 'workbench'),
-				listFactories(projectId)
-			]);
+			units = await listUnits(projectId, 'workbench');
+			void Promise.all(units.map((unit) => loadSession(unit.id)));
 		} catch (err) {
 			error = failureMessage('Workbench not loaded', err);
 		} finally {
@@ -37,58 +46,77 @@
 		}
 	});
 
-	async function open(event: SubmitEvent) {
-		event.preventDefault();
+	async function confirmDelete() {
+		const unit = pendingDelete;
+		if (!unit) return;
+		const next = unitAfterRemoval(units, unit.id, selected?.id ?? null);
+		if (await removeWorker(unit.id)) {
+			units = units.filter((u) => u.id !== unit.id);
+			pendingDelete = null;
+			await goto(next ? `/workbench?unit=${next}` : '/workbench');
+		} else {
+			pendingDelete = null;
+		}
+	}
+
+	async function open() {
 		busy = true;
 		try {
-			const unit = await createUnit({ project_id: projectId, title: title.trim() });
+			const unit = await createUnit({
+				project_id: projectId,
+				title: nextWorkerName(units)
+			});
 			units = [unit, ...units];
-			title = '';
 			await goto(`/workbench?unit=${unit.id}`);
+			await loadSession(unit.id);
+			await startSession(unit.id);
 		} catch (err) {
-			pushToast(failureMessage('Not opened', err), 'error', 5000);
+			pushToast(failureMessage('Worker not created', err), 'error', 5000);
 		} finally {
 			busy = false;
 		}
 	}
 
-	function changed(unit: Unit) {
-		units = units.map((u) => (u.id === unit.id ? unit : u));
-	}
-
-	async function sent(unit: Unit) {
-		units = units.filter((u) => u.id !== unit.id);
-		pushToast(`Sent to ${lineName(factories, unit.factory_id, unit.line_id)}`, 'success');
-		await goto('/workbench');
-	}
 </script>
 
 <div class="bench">
 	<nav class="bench__units" aria-label="Units of work">
-		<form class="bench__new" onsubmit={open}>
-			<label for="new-unit">New unit</label>
-			<div class="bench__new-row">
-				<input id="new-unit" bind:value={title} placeholder="Fix empty-cart checkout" />
-				<button type="submit" class="btn-primary" disabled={busy || !title.trim()}>Open</button>
-			</div>
-		</form>
+		<header class="bench__head">
+			<h2 class="bench__caption">Workers</h2>
+			<button
+				type="button"
+				class="bench__add"
+				aria-label="New worker"
+				title="New worker"
+				disabled={busy}
+				onclick={open}
+			>
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+					<path d="M12 5v14M5 12h14" />
+				</svg>
+			</button>
+		</header>
 
 		{#if loading}
 			<p class="bench__note">Loading</p>
 		{:else if error}
 			<p class="bench__error">{error}</p>
+		{:else if units.length === 0}
+			<div class="bench__none">
+				<p class="bench__none-title">No worker yet</p>
+				<p class="bench__none-text">A sandbox with its own terminals, running your project.</p>
+				<button type="button" class="btn-primary" disabled={busy} onclick={open}>New worker</button>
+			</div>
 		{:else}
 			<ul class="bench__list">
 				{#each units as unit (unit.id)}
 					<li>
-						<a
-							href="/workbench?unit={unit.id}"
-							class="bench__unit"
-							class:bench__unit--on={unit.id === selected?.id}
-							aria-current={unit.id === selected?.id ? 'page' : undefined}
-						>
-							{unit.title}
-						</a>
+						<UnitRow
+							{unit}
+							selected={unit.id === selected?.id}
+							terminalId={wantedTerminal}
+							ondelete={(u) => (pendingDelete = u)}
+						/>
 					</li>
 				{/each}
 			</ul>
@@ -97,18 +125,23 @@
 
 	{#if selected}
 		{#key selected.id}
-			<SessionPanel unitId={selected.id} />
-		{/key}
-	{:else if !loading && !error}
-		<p class="bench__empty">No unit of work on your workbench.</p>
-	{/if}
-
-	{#if selected}
-		{#key selected.id}
-			<UnitPanel unit={selected} {factories} onchange={changed} onsent={sent} />
+			<SessionPanel unitId={selected.id} terminalId={wantedTerminal} />
 		{/key}
 	{/if}
 </div>
+
+<ConfirmModal
+	open={pendingDelete !== null}
+	title="Delete worker"
+	message={pendingDelete
+		? `Delete ${pendingDelete.title}? Its terminals and sandbox are destroyed. Pushed work stays in Git. This cannot be undone.`
+		: ''}
+	confirmLabel="Delete"
+	variant="danger"
+	busy={pendingDelete ? sessionStore.busy[pendingDelete.id] === true : false}
+	onConfirm={confirmDelete}
+	onCancel={() => (pendingDelete = null)}
+/>
 
 <style lang="scss">
 	.bench {
@@ -120,7 +153,7 @@
 
 		@include lg {
 			display: grid;
-			grid-template-columns: 18rem minmax(0, 1fr) 22rem;
+			grid-template-columns: 18rem minmax(0, 1fr);
 			overflow: hidden;
 		}
 
@@ -140,23 +173,46 @@
 			}
 		}
 
-		&__new {
+		&__head {
 			display: flex;
-			flex-direction: column;
-			gap: $space-1;
-
-			label {
-				font-size: $text-sm;
-				font-weight: $font-medium;
-				color: $neutral-700;
-			}
-
-			input { @include input-base; }
+			align-items: center;
+			justify-content: space-between;
 		}
 
-		&__new-row {
-			display: flex;
-			gap: $space-2;
+		&__caption {
+			margin: 0;
+			font-size: $text-xs;
+			font-weight: $font-semibold;
+			letter-spacing: 0.04em;
+			text-transform: uppercase;
+			color: $neutral-500;
+		}
+
+		&__add {
+			@include flex-center;
+			width: 2rem;
+			height: 2rem;
+			padding: 0;
+			color: $neutral-600;
+			background: transparent;
+			border: 0;
+			border-radius: $radius-md;
+			cursor: pointer;
+			transition: background $transition-fast, color $transition-fast;
+
+			svg { width: 1.125rem; height: 1.125rem; }
+
+			&:hover:not(:disabled) {
+				color: $primary-700;
+				background: $neutral-100;
+			}
+
+			&:focus-visible {
+				outline: 2px solid $primary-500;
+				outline-offset: 2px;
+			}
+
+			&:disabled { opacity: 0.5; cursor: not-allowed; }
 		}
 
 		&__list {
@@ -168,39 +224,28 @@
 			list-style: none;
 		}
 
-		&__unit {
-			display: block;
-			padding: $space-2 $space-3;
-			font-size: $text-sm;
-			font-weight: $font-medium;
-			color: $neutral-700;
-			text-decoration: none;
-			border-radius: $radius-lg;
+		&__none {
+			display: flex;
+			flex-direction: column;
+			align-items: center;
+			gap: $space-1;
+			padding: $space-6 $space-4;
+			text-align: center;
+			border: 2px dashed $neutral-200;
+			border-radius: $radius-xl;
 
-			&:hover { background: $neutral-100; }
-
-			&:focus-visible {
-				outline: 2px solid $primary-500;
-				outline-offset: 2px;
-			}
-
-			&--on,
-			&--on:hover {
-				background: $primary-50;
-				color: $primary-700;
-			}
+			.btn-primary { margin-top: $space-3; }
 		}
 
-		&__empty {
-			@include flex-center;
-			min-height: 12rem;
-			padding: $space-6;
+		&__none-title {
+			font-size: $text-sm;
+			font-weight: $font-semibold;
+			color: $neutral-900;
+		}
+
+		&__none-text {
 			font-size: $text-sm;
 			color: $neutral-500;
-
-			@include lg {
-				border-right: 1px solid $neutral-200;
-			}
 		}
 
 		&__note {

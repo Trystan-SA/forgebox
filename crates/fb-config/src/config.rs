@@ -61,10 +61,6 @@ pub struct Server {
 #[serde(default)]
 pub struct Vm {
     pub mode: String,
-    pub firecracker_bin: String,
-    pub kernel: String,
-    pub rootfs: String,
-    pub pool_size: i64,
     pub default_memory_mb: i64,
     pub default_vcpus: i64,
     #[serde(with = "serde_go")]
@@ -77,22 +73,24 @@ pub struct Vm {
 pub struct Workbench {
     pub backend: WorkbenchBackend,
     pub image: String,
+    pub agents: Vec<String>,
     pub allowed_domains: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkbenchBackend {
-    #[default]
     None,
+    #[default]
     Container,
 }
 
 impl Default for Workbench {
     fn default() -> Self {
         Self {
-            backend: WorkbenchBackend::None,
+            backend: WorkbenchBackend::Container,
             image: "forgebox/workbench:latest".into(),
+            agents: vec!["copilot".into(), "claude".into()],
             allowed_domains: Vec::new(),
         }
     }
@@ -147,10 +145,6 @@ impl Default for Vm {
     fn default() -> Self {
         Self {
             mode: "local".into(),
-            firecracker_bin: "/usr/bin/firecracker".into(),
-            kernel: "/var/lib/forgebox/vmlinux".into(),
-            rootfs: "/var/lib/forgebox/rootfs.ext4".into(),
-            pool_size: 5,
             default_memory_mb: 512,
             default_vcpus: 2,
             default_timeout: Duration::from_secs(300),
@@ -398,9 +392,34 @@ mod tests {
     }
 
     #[test]
-    fn the_workbench_has_no_backend_unless_one_is_chosen() {
+    fn the_workbench_backend_is_the_container_unless_it_is_none() {
         let cfg = Config::from_yaml("").unwrap();
+        assert_eq!(cfg.workbench.backend, WorkbenchBackend::Container);
+    }
+
+    #[test]
+    fn the_workbench_offers_copilot_and_claude_unless_the_file_names_its_agents() {
+        let cfg = Config::from_yaml("").unwrap();
+        assert_eq!(cfg.workbench.agents, ["copilot", "claude"]);
+        let cfg = Config::from_yaml("workbench:\n  agents: [claude]\n").unwrap();
+        assert_eq!(cfg.workbench.agents, ["claude"]);
+        let cfg = Config::from_yaml("workbench:\n  agents: []\n").unwrap();
+        assert!(cfg.workbench.agents.is_empty());
+    }
+
+    #[test]
+    fn the_workbench_is_turned_off_in_the_file() {
+        let cfg = Config::from_yaml("workbench:\n  backend: none\n").unwrap();
         assert_eq!(cfg.workbench.backend, WorkbenchBackend::None);
+    }
+
+    #[test]
+    fn firecracker_files_left_in_the_vm_section_are_ignored() {
+        let cfg = Config::from_yaml(
+            "vm:\n  firecracker_bin: /x\n  kernel: /k\n  rootfs: /r\n  pool_size: 3\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.vm, Config::defaults().vm);
     }
 
     #[test]
@@ -429,7 +448,6 @@ mod tests {
         assert_eq!(cfg.vm.default_memory_mb, 512);
         assert_eq!(cfg.vm.default_vcpus, 2);
         assert_eq!(cfg.vm.default_timeout, Duration::from_secs(300));
-        assert_eq!(cfg.vm.pool_size, 5);
         assert!(!cfg.vm.network_access);
         assert_eq!(cfg.auth.method, "local");
         assert!(cfg.telemetry.metrics);
@@ -504,14 +522,14 @@ mod tests {
     #[test]
     fn load_valid_yaml() {
         let cfg = load_str(
-            "\nserver:\n  listen: \":9999\"\n  grpc_listen: \":9998\"\nvm:\n  mode: firecracker\n  pool_size: 10\n",
+            "\nserver:\n  listen: \":9999\"\n  grpc_listen: \":9998\"\nvm:\n  mode: local\n  default_vcpus: 4\n",
             &[],
         )
         .unwrap();
         assert_eq!(cfg.server.listen, ":9999");
         assert_eq!(cfg.server.grpc_listen, ":9998");
-        assert_eq!(cfg.vm.mode, "firecracker");
-        assert_eq!(cfg.vm.pool_size, 10);
+        assert_eq!(cfg.vm.mode, "local");
+        assert_eq!(cfg.vm.default_vcpus, 4);
         assert_eq!(cfg.vm.default_memory_mb, 512, "unset fields keep defaults");
     }
 
@@ -575,8 +593,8 @@ mod tests {
             ),
             (
                 "FORGEBOX_VM_MODE",
-                vec![("FORGEBOX_VM_MODE", "firecracker")],
-                |c| assert_eq!(c.vm.mode, "firecracker"),
+                vec![("FORGEBOX_VM_MODE", "custom")],
+                |c| assert_eq!(c.vm.mode, "custom"),
             ),
             (
                 "DATABASE_URL",
@@ -674,11 +692,7 @@ mod tests {
         let cfg = Config::from_yaml(head).unwrap();
 
         assert_eq!(cfg.vm.mode, "local");
-        assert_eq!(cfg.vm.kernel, "/var/lib/forgebox/vmlinux");
-        assert_eq!(cfg.vm.rootfs, "/var/lib/forgebox/rootfs.ext4");
-        assert_eq!(cfg.vm.firecracker_bin, "/usr/local/bin/firecracker");
         assert_eq!(cfg.vm.default_timeout, Duration::from_secs(300));
-        assert_eq!(cfg.vm.pool_size, 5);
         assert_eq!(cfg.vm.default_memory_mb, 512);
         assert_eq!(cfg.vm.default_vcpus, 2);
 

@@ -14,7 +14,7 @@ the same commit.
 ## Positioning
 
 > **The open-source, self-hosted software factory. Every agent runs in its own
-> microVM.**
+> hardened container.**
 
 ForgeBox runs sandboxed AI factories. A factory turns an incoming request (a
 ticket, a bug report, a form) into a finished piece of work (a pull request, a
@@ -28,7 +28,7 @@ produces is changes to a codebase.
 ## Two modes
 
 - **Workbench**: a person changes a project directly, with the help of
-  agents. Each session has its own worktree in its own microVM. The person
+  agents. Each session has its own worktree in its own hardened container. The person
   prompts a coding agent directly in its TUI (Claude Code, Codex, AGY,
   OpenCode, and others); the agent makes the diff, small or large.
 - **Factory**: work is automated with skills and production lines, with
@@ -77,9 +77,12 @@ well and installs easily on a client's infrastructure.
 
 ## Principles
 
-1. **Sandboxed.** Every LLM-invoked tool runs in a Firecracker microVM, with
-   no network unless granted. The architecture rules in `CLAUDE.md` are the
-   authority.
+1. **Sandboxed.** Every LLM-invoked tool runs in a hardened Docker container,
+   with no network unless granted. A container shares the kernel of its host
+   and is not a virtual machine: the Linux virtual machine on which the client
+   installs ForgeBox is the outer boundary. Where a tool does not yet run in a
+   container, the specs record the gap. The architecture rules in `CLAUDE.md`
+   are the authority.
 2. **Self-hosted, one company per installation.** The whole platform runs on
    infrastructure the company controls. Nothing depends on a service run by
    the project. An installation is never shared between companies.

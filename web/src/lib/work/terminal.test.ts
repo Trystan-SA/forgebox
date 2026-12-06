@@ -10,10 +10,10 @@ import {
 
 describe('terminalUrl', () => {
 	it.each([
-		['https:', 'app.example.com', 'abc', 'wss://app.example.com/api/v1/workbench/sessions/abc/terminal'],
-		['http:', 'localhost:3000', 'abc', 'ws://localhost:3000/api/v1/workbench/sessions/abc/terminal']
-	])('%s %s', (protocol, host, id, expected) => {
-		expect(terminalUrl({ protocol, host }, id)).toBe(expected);
+		['https:', 'app.example.com', 'abc', 't1', 'wss://app.example.com/api/v1/workbench/sessions/abc/terminals/t1'],
+		['http:', 'localhost:3000', 'abc', 't2', 'ws://localhost:3000/api/v1/workbench/sessions/abc/terminals/t2']
+	])('%s %s', (protocol, host, id, terminal, expected) => {
+		expect(terminalUrl({ protocol, host }, id, terminal)).toBe(expected);
 	});
 });
 

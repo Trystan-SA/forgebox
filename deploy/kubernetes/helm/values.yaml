@@ -21,8 +21,7 @@ serviceAccount:
 podAnnotations: {}
 podSecurityContext: {}
 
-securityContext:
-  privileged: true       # required for /dev/kvm
+securityContext: {}
 
 resources:
   requests:
@@ -87,10 +86,7 @@ persistence:
   size: 10Gi
 
 # -- Node selectors, tolerations, affinity ------------------------------------
-nodeSelector:
-  # Firecracker needs bare-metal or nested-virt nodes
-  # node.kubernetes.io/instance-type: metal
-  {}
+nodeSelector: {}
 
 tolerations: []
 

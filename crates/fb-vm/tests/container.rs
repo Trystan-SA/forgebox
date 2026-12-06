@@ -18,6 +18,7 @@ async fn sandbox(domains: &[&str]) -> (Container, String) {
         .create(&SandboxSpec {
             image: image(),
             domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+            agent_homes: Vec::new(),
         })
         .await
         .unwrap();

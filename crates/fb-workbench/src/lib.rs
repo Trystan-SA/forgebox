@@ -1,5 +1,7 @@
 mod agent;
 mod error;
+mod home;
+mod kind;
 mod plan;
 mod port;
 mod reason;
@@ -7,9 +9,12 @@ mod state;
 
 pub use agent::Agent;
 pub use error::Error;
+pub use home::{agent_home, sign_in_file};
+pub use kind::{Activity, Kind, QUIET};
 pub use plan::{Plan, Root};
 pub use port::{
-    Checked, Checkout, Connections, Exec, Sandbox, SandboxSpec, Terminal, TerminalSize, Token,
+    AgentHome, Checked, Checkout, Connections, Exec, Sandbox, SandboxSpec, Terminal, TerminalSize,
+    Token,
 };
 #[cfg(feature = "mocks")]
 pub use port::{MockCheckout, MockConnections, MockSandbox, MockTerminal};

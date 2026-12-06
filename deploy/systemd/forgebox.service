@@ -1,7 +1,7 @@
 [Unit]
-Description=ForgeBox — AI task engine with Firecracker microVMs
+Description=ForgeBox — AI automation platform
 Documentation=https://github.com/forgebox/forgebox
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 ConditionPathExists=/etc/forgebox/forgebox.yaml
 
@@ -16,8 +16,8 @@ Restart=on-failure
 RestartSec=5
 WatchdogSec=30
 
-# KVM access
-SupplementaryGroups=kvm
+# Docker access for workbench sandboxes
+SupplementaryGroups=docker
 
 # Hardening
 NoNewPrivileges=true

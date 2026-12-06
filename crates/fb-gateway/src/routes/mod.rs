@@ -75,7 +75,12 @@ pub fn api() -> Router<AppState> {
         )
         .route("/api/v1/projects/{id}", delete(projects::remove))
         .route("/api/v1/units", get(units::list).post(units::create))
-        .route("/api/v1/units/{id}", get(units::get_one).put(units::update))
+        .route(
+            "/api/v1/units/{id}",
+            get(units::get_one)
+                .put(units::update)
+                .delete(workbench::delete),
+        )
         .route("/api/v1/units/{id}/take", post(units::take))
         .route("/api/v1/units/{id}/send", post(units::send))
         .route("/api/v1/units/{id}/reject", post(units::reject))
@@ -86,7 +91,15 @@ pub fn api() -> Router<AppState> {
                 .delete(workbench::stop),
         )
         .route(
-            "/api/v1/workbench/sessions/{id}/terminal",
+            "/api/v1/units/{id}/session/terminals",
+            get(workbench::terminals).post(workbench::open_terminal),
+        )
+        .route(
+            "/api/v1/units/{id}/session/terminals/{terminal}",
+            delete(workbench::close_terminal),
+        )
+        .route(
+            "/api/v1/workbench/sessions/{id}/terminals/{terminal}",
             get(terminal::handle),
         )
         .route(

@@ -22,10 +22,10 @@ command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo is not installed"; exit
 
 echo "    Rust: $(rustc --version)"
 
-if [ -e /dev/kvm ]; then
-    echo "    KVM: available"
+if docker info >/dev/null 2>&1; then
+    echo "    Docker: available"
 else
-    echo "    KVM: not found (VM features will not work)"
+    echo "    Docker: not reachable (workbench sessions will not start)"
 fi
 
 # Build

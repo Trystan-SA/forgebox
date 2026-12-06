@@ -44,7 +44,7 @@ Run through each section below. For every issue found, report it with the file p
 - **Secrets:** No hardcoded API keys, passwords, or tokens. No secrets in logs.
 - **Input validation:** All user input validated at system boundaries. Sanitize before rendering in frontend.
 - **CSRF/CORS:** New routes follow existing CORS and CSRF patterns.
-- **VM isolation:** If touching VM or tool execution code — does all execution happen inside Firecracker microVMs? No host execution.
+- **Container isolation:** If touching sandbox or tool execution code — does execution happen inside a hardened Docker container (non-root, capabilities dropped, `no-new-privileges`, no Docker socket, network allowlist)? A path that runs on the host, or any claim of isolation that is not built, is a finding; `vm.mode: local` is a recorded gap (specs 19.11.6).
 
 ### 5. Tests (TDD, blocking)
 
@@ -86,9 +86,9 @@ The order cannot be seen in a diff, but its result can: every rule has a test, a
 ### 6. Architecture Compliance
 
 Verify changes respect the non-negotiable architecture decisions from CLAUDE.md:
-- VM isolation is mandatory for tool execution
+- Container isolation is mandatory for tool execution
 - Gateway is the single entry point — no new ingress paths
-- No internet in VMs unless explicitly granted with domain allowlist
+- No internet in sandboxes unless explicitly granted with domain allowlist
 - Least privilege — deny by default, explicit grants only
 - Structured logging only (`tracing`, JSON)
 - Plugin interface changes in `crates/fb-sdk/` require RFC + deprecation cycle

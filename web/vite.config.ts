@@ -24,6 +24,11 @@ export default defineConfig({
 				ws: true,
 				changeOrigin: true
 			},
+			'^/api/v1/workbench/sessions/[^/]+/terminals/': {
+				target: process.env.VITE_API_URL || 'http://localhost:8420',
+				ws: true,
+				changeOrigin: true
+			},
 			'/api': {
 				target: process.env.VITE_API_URL || 'http://localhost:8420',
 				changeOrigin: true

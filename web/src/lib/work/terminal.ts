@@ -8,9 +8,13 @@ export type ServerFrame =
 	| { type: 'exit'; code: number }
 	| { type: 'unreadable'; reason: string };
 
-export function terminalUrl(location: { protocol: string; host: string }, sessionId: string): string {
+export function terminalUrl(
+	location: { protocol: string; host: string },
+	sessionId: string,
+	terminalId: string
+): string {
 	const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-	return `${scheme}//${location.host}/api/v1/workbench/sessions/${sessionId}/terminal`;
+	return `${scheme}//${location.host}/api/v1/workbench/sessions/${sessionId}/terminals/${terminalId}`;
 }
 
 export function authFrame(token: string): string {

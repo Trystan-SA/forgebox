@@ -1,119 +1,70 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import type { WorkbenchSession } from '#lib/api/types';
-	import { getWorkbenchSession, startWorkbenchSession, stopWorkbenchSession } from '#lib/api/client';
+	import { onMount, tick } from 'svelte';
 	import Terminal from '#lib/components/work/Terminal.svelte';
+	import { chosenTerminal, signInNotice } from '#lib/work/terminals';
 	import LoadError from '#lib/components/LoadError.svelte';
-	import { pushToast } from '#lib/stores/toasts.svelte';
-	import { extendStreak, failureMessage, NO_STREAK } from '#lib/work/errors';
+	import { loadSession, sessionStore } from '#lib/stores/sessions.svelte';
 	import {
-		canStart,
-		canStop,
 		failure,
-		isStarting,
 		PREVIEW_SANDBOX,
-		pollDelay,
 		showPreview,
-		showTerminal,
-		stepStatuses
+		showLog,
+		showTerminal
 	} from '#lib/work/session';
 
 	interface Props {
 		unitId: string;
+		terminalId: string | null;
 	}
 
-	let { unitId }: Props = $props();
+	let { unitId, terminalId }: Props = $props();
 
-	let session = $state<WorkbenchSession | null>(null);
-	let loading = $state(true);
-	let busy = $state(false);
-	let retry = $state(0);
-	let streak = NO_STREAK;
-	let loadError = $state<string | null>(null);
-	let refreshError = $state<string | null>(null);
+	const session = $derived(sessionStore.byUnit[unitId] ?? null);
+	const loaded = $derived(unitId in sessionStore.byUnit);
+	const loadError = $derived(sessionStore.loadErrors[unitId] ?? null);
+	const refreshError = $derived(sessionStore.refreshErrors[unitId] ?? null);
 
-	const steps = $derived(stepStatuses(session));
+	let logElement = $state<HTMLElement | null>(null);
+
+	const bench = $derived(sessionStore.terminals[unitId] ?? null);
+	const terminalError = $derived(sessionStore.terminalErrors[unitId] ?? null);
+	const current = $derived(bench ? chosenTerminal(bench.terminals, terminalId) : null);
+	const notice = $derived(bench && current ? signInNotice(bench.kinds, current.kind) : null);
+
 	const failedStep = $derived(failure(session));
 
-	async function load() {
-		loading = true;
-		loadError = null;
-		try {
-			session = await getWorkbenchSession(unitId);
-		} catch (err) {
-			loadError = failureMessage('Session not loaded', err);
-		} finally {
-			loading = false;
-		}
-	}
-
-	onMount(load);
-
 	$effect(() => {
-		retry;
-		const delay = pollDelay(session);
-		if (delay === null) return;
-		const timer = setTimeout(async () => {
-			try {
-				session = await getWorkbenchSession(unitId);
-				streak = NO_STREAK;
-				refreshError = null;
-			} catch (err) {
-				refreshError = failureMessage('Session not refreshed', err);
-				const next = extendStreak(streak);
-				streak = next.streak;
-				if (next.toast) pushToast(refreshError, 'error', 5000);
-				retry += 1;
-			}
-		}, delay);
-		return () => clearTimeout(timer);
+		session?.log;
+		void tick().then(() => {
+			if (logElement) logElement.scrollTop = logElement.scrollHeight;
+		});
 	});
 
-	async function start() {
-		busy = true;
-		try {
-			session = await startWorkbenchSession(unitId);
-		} catch (err) {
-			pushToast(failureMessage('Not started', err), 'error', 5000);
-		} finally {
-			busy = false;
-		}
+	function load() {
+		return loadSession(unitId);
 	}
 
-	async function stop() {
-		busy = true;
-		try {
-			session = await stopWorkbenchSession(unitId);
-		} catch (err) {
-			pushToast(failureMessage('Not stopped', err), 'error', 5000);
-		} finally {
-			busy = false;
-		}
-	}
+	onMount(() => {
+		if (!loaded) void load();
+	});
 </script>
 
 <section class="session" aria-label="Session">
-	{#if loading}
-		<p class="session__note">Loading</p>
-	{:else if loadError}
+	{#if loadError}
 		<LoadError message={loadError} onaction={load} />
+	{:else if !loaded}
+		<p class="session__note">Loading</p>
 	{:else}
-		<header class="session__bar">
-			{#if canStart(session)}
-				<button type="button" class="btn-primary" onclick={start} disabled={busy}>Start</button>
-			{/if}
-			{#if canStop(session)}
-				<button type="button" class="btn-secondary" onclick={stop} disabled={busy}>Stop</button>
-			{/if}
-			{#if session && showPreview(session)}
+		{#if session && showPreview(session)}
+			<header class="session__bar">
 				<a class="btn-ghost session__open" href={session.preview_url} target="_blank" rel="noopener">
 					Open in a tab
 				</a>
-			{/if}
-		</header>
+			</header>
+		{/if}
 
 		{#if refreshError}
-			<p class="session__refresh-error" role="status">{refreshError}. Retrying.</p>
+			<div class="session__failed" role="alert">{refreshError}. Retrying.</div>
 		{/if}
 
 		{#if failedStep}
@@ -123,24 +74,25 @@
 			</div>
 		{/if}
 
-		{#if isStarting(session)}
-			<ol class="session__steps" aria-label="Steps">
-				{#each steps as row (row.step)}
-					<li
-						class="session__step session__step--{row.status}"
-						aria-current={row.status === 'running' ? 'step' : undefined}
-					>
-						{row.label}
-					</li>
-				{/each}
-			</ol>
+		{#if showLog(session, refreshError)}
+			<pre class="session__log" aria-label="Log" bind:this={logElement}>{session?.log ?? ''}</pre>
+		{/if}
+
+		{#if session && showTerminal(session) && notice}
+			<div class="session__notice" role="status">{notice}</div>
 		{/if}
 
 		{#if session && showTerminal(session)}
 			<div class="session__work">
-				{#key session.id}
-					<Terminal sessionId={session.id} />
-				{/key}
+				{#if current}
+					{#key current.id}
+						<Terminal sessionId={session.id} terminalId={current.id} />
+					{/key}
+				{:else if terminalError}
+					<div class="session__failed" role="alert">{terminalError}. Retrying.</div>
+				{:else}
+					<p class="session__note">Opening terminal</p>
+				{/if}
 				{#if showPreview(session)}
 					<iframe
 						class="session__preview"
@@ -158,17 +110,19 @@
 	.session {
 		display: flex;
 		flex-direction: column;
-		gap: $space-4;
+		flex-shrink: 0;
 		min-width: 0;
-		min-height: 0;
-		padding: $space-4;
+		min-height: 70vh;
 
 		@include lg {
+			flex-shrink: 1;
+			min-height: 0;
 			border-right: 1px solid $neutral-200;
 			overflow-y: auto;
 		}
 
 		&__note {
+			padding: $space-4;
 			font-size: $text-sm;
 			color: $neutral-500;
 		}
@@ -177,6 +131,7 @@
 			display: flex;
 			align-items: center;
 			gap: $space-2;
+			padding: $space-3 $space-4;
 		}
 
 		&__open {
@@ -184,15 +139,19 @@
 			text-decoration: none;
 		}
 
-		&__refresh-error {
-			font-size: $text-xs;
-			color: $error-700;
+		&__notice {
+			padding: $space-2 $space-4;
+			font-size: $text-sm;
+			color: $warning-700;
+			background: $warning-50;
+			border-bottom: 1px solid $warning-100;
 		}
 
 		&__failed {
 			display: flex;
 			flex-direction: column;
 			gap: $space-1;
+			margin: 0 $space-4 $space-4;
 			padding: $space-3;
 			font-size: $text-sm;
 			color: $error-700;
@@ -211,36 +170,25 @@
 			}
 		}
 
-		&__steps {
-			display: flex;
-			flex-direction: column;
-			gap: $space-2;
+		&__log {
+			flex: 1;
+			min-height: 16rem;
 			margin: 0;
-			padding: 0;
-			list-style: none;
-		}
-
-		&__step {
-			font-size: $text-sm;
-			color: $neutral-500;
-
-			&--done { color: $neutral-700; }
-
-			&--done::after { content: ' done'; }
-
-			&--running {
-				font-weight: $font-semibold;
-				color: $primary-700;
-			}
-
-			&--running::after { content: ' running'; }
+			padding: $space-3;
+			overflow: auto;
+			font-family: $font-mono;
+			font-size: $text-xs;
+			line-height: $leading-normal;
+			color: $neutral-100;
+			white-space: pre-wrap;
+			word-break: break-word;
+			background: $neutral-900;
 		}
 
 		&__work {
 			display: flex;
 			flex: 1;
 			flex-direction: column;
-			gap: $space-4;
 			min-height: 0;
 
 			@include lg {
@@ -253,8 +201,13 @@
 		&__preview {
 			min-height: 16rem;
 			background: $neutral-0;
-			border: 1px solid $neutral-200;
-			border-radius: $radius-lg;
+			border: 0;
+			border-top: 1px solid $neutral-200;
+
+			@include lg {
+				border-top: 0;
+				border-left: 1px solid $neutral-200;
+			}
 		}
 	}
 </style>

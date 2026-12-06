@@ -5,6 +5,7 @@
 	import { closeTarget } from '#lib/work/settingsReturn';
 	import { tabFromQuery, tabsFor, type TabKey } from '#lib/work/settingsTabs';
 	import { userRole } from '#lib/stores/auth';
+	import GitHubAccount from '#lib/components/work/GitHubAccount.svelte';
 	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
 	import { deleteProvider } from '#lib/api/client';
 	import type { Provider } from '#lib/api/types';
@@ -148,6 +149,15 @@
 			<h2>New project</h2>
 			<ProjectForm onadded={() => goto(closeTarget())} />
 		</div>
+	{:else if activeTab === 'github'}
+		<div class="section section--narrow">
+			<h2>GitHub</h2>
+			<p class="section__hint">
+				ForgeBox clones and works on your repositories as the account you connect. Workbench
+				sessions need one.
+			</p>
+			<GitHubAccount />
+		</div>
 	{:else if activeTab === 'team'}
 		<Team />
 	{:else if activeTab === 'channels'}
@@ -226,7 +236,7 @@
 	{:else if activeTab === 'vm'}
 		<div class="section">
 			<h2>VM Defaults</h2>
-			<p class="section__hint">Firecracker VM defaults, network policies, and resource limits</p>
+			<p class="section__hint">Tool execution defaults, network policies, and resource limits</p>
 			<div class="settings-card">
 				{#each vmDefaults as item}
 					<div class="settings-row">

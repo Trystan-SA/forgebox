@@ -8,10 +8,11 @@ use axum::response::IntoResponse;
 use axum::routing::any;
 use chrono::Utc;
 use fb_crypto::SecretBox;
+use fb_engine::terminals::AttachError;
 use fb_engine::workbench::StartError;
 use fb_storage::workbench::Session;
 use fb_storage::{Place, Unit};
-use fb_workbench::{Agent, State};
+use fb_workbench::{Activity, Agent, Kind, State};
 use rstest::rstest;
 use serde_json::{Value, json};
 
@@ -104,6 +105,29 @@ async fn the_agent_may_be_named_in_the_body() {
 }
 
 #[rstest]
+#[case::starting(State::Starting, "▸ Boot: creating the sandbox\n")]
+#[case::cloning(State::Cloning, "▸ Boot: creating the sandbox\n")]
+#[case::installing(State::Installing, "▸ Boot: creating the sandbox\n")]
+#[case::launching(State::Launching, "▸ Boot: creating the sandbox\n")]
+#[case::ready(State::Ready, "")]
+#[case::failed(State::Failed, "")]
+#[case::stopped(State::Stopped, "")]
+#[tokio::test]
+async fn the_log_of_the_start_is_sent_only_while_the_session_starts(
+    #[case] state: State,
+    #[case] expected: &str,
+) {
+    let fake = FakeWorkbench::with(session(state));
+    *fake.boot_log.lock().unwrap() = "▸ Boot: creating the sandbox\n".to_owned();
+    let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake));
+
+    let reply = call(&app, Method::GET, "/api/v1/units/u1/session", None).await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["log"], expected);
+}
+
+#[rstest]
 #[case::missing_unit(vec![], json!({}), StatusCode::NOT_FOUND)]
 #[case::someone_elses_workbench(vec![unit("u1", Place::Workbench, "bob")], json!({}), StatusCode::NOT_FOUND)]
 #[case::in_a_factory(vec![unit("u1", Place::Factory, "")], json!({}), StatusCode::CONFLICT)]
@@ -137,6 +161,192 @@ async fn a_start_without_a_connection_or_with_an_active_session_is_a_conflict() 
         let reply = call(&app, Method::POST, "/api/v1/units/u1/session", None).await;
         assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.text());
     }
+}
+
+#[tokio::test]
+async fn a_start_without_a_connection_says_that_github_is_to_connect() {
+    let fake = Arc::new(FakeWorkbench::default());
+    *fake.start_error.lock().unwrap() = Some(StartError::NoConnection(Agent::Copilot));
+    let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake));
+    let reply = call(&app, Method::POST, "/api/v1/units/u1/session", None).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.text());
+    assert!(
+        reply
+            .text()
+            .contains("no GitHub connection for copilot: connect GitHub in Settings, under GitHub"),
+        "{}",
+        reply.text()
+    );
+}
+
+fn ready_with_terminals() -> (TestApp, Arc<FakeWorkbench>) {
+    let fake = FakeWorkbench::with(session(State::Ready));
+    fake.terminals
+        .lock()
+        .unwrap()
+        .push(fb_engine::terminals::Info {
+            id: "t0".into(),
+            kind: Kind::Shell,
+            activity: Activity::Working,
+        });
+    let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake.clone()));
+    (app, fake)
+}
+
+#[tokio::test]
+async fn the_terminals_of_a_ready_session_are_listed_with_their_activity_and_the_kinds() {
+    let (app, _) = ready_with_terminals();
+
+    let reply = call(
+        &app,
+        Method::GET,
+        "/api/v1/units/u1/session/terminals",
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(
+        reply.json(),
+        json!({
+            "terminals": [{"id": "t0", "kind": "shell", "activity": "working"}],
+            "kinds": [
+                {"kind": "shell", "connected": true},
+                {"kind": "copilot", "connected": true},
+                {"kind": "claude", "connected": false}
+            ]
+        })
+    );
+}
+
+#[rstest]
+#[case::starting(State::Starting)]
+#[case::installing(State::Installing)]
+#[case::failed(State::Failed)]
+#[case::stopped(State::Stopped)]
+#[tokio::test]
+async fn only_a_ready_session_has_terminals(#[case] state: State) {
+    let fake = FakeWorkbench::with(session(state));
+    let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake));
+    for method in [Method::GET, Method::POST] {
+        let reply = call(&app, method, "/api/v1/units/u1/session/terminals", None).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.text());
+    }
+}
+
+#[rstest]
+#[case::no_session(None)]
+#[case::someone_elses_workbench(Some("bob"))]
+#[tokio::test]
+async fn a_unit_without_a_session_or_on_another_workbench_has_no_terminals(
+    #[case] holder: Option<&str>,
+) {
+    let fake = Arc::new(FakeWorkbench::default());
+    let app = app_with(
+        vec![unit("u1", Place::Workbench, holder.unwrap_or(ME))],
+        Some(fake),
+    );
+    let reply = call(
+        &app,
+        Method::GET,
+        "/api/v1/units/u1/session/terminals",
+        None,
+    )
+    .await;
+    assert!(
+        reply.status == StatusCode::NOT_FOUND,
+        "{} {}",
+        reply.status,
+        reply.text()
+    );
+}
+
+#[rstest]
+#[case::default_is_the_agent(None, Kind::Agent(Agent::Copilot))]
+#[case::a_shell(Some("shell"), Kind::Shell)]
+#[case::the_agent(Some("copilot"), Kind::Agent(Agent::Copilot))]
+#[case::claude_even_when_not_signed_in(Some("claude"), Kind::Agent(Agent::Claude))]
+#[tokio::test]
+async fn opening_a_terminal_answers_201_with_it(#[case] kind: Option<&str>, #[case] opened: Kind) {
+    let (app, fake) = ready_with_terminals();
+    let body = kind.map(|kind| json!({ "kind": kind }));
+
+    let reply = call(
+        &app,
+        Method::POST,
+        "/api/v1/units/u1/session/terminals",
+        body,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text());
+    assert_eq!(reply.json()["kind"], opened.as_str());
+    assert_eq!(reply.json()["activity"], "waiting");
+    assert_eq!(*fake.opened.lock().unwrap(), vec![opened]);
+}
+
+#[rstest]
+#[case("codex")]
+#[case("bash")]
+#[tokio::test]
+async fn a_kind_the_session_does_not_offer_is_refused(#[case] kind: &str) {
+    let (app, fake) = ready_with_terminals();
+    let reply = call(
+        &app,
+        Method::POST,
+        "/api/v1/units/u1/session/terminals",
+        Some(json!({ "kind": kind })),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text());
+    assert!(fake.opened.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_terminal_without_a_connection_says_that_github_is_to_connect() {
+    let (app, fake) = ready_with_terminals();
+    *fake.open_error.lock().unwrap() = Some(AttachError::NoConnection);
+
+    let reply = call(
+        &app,
+        Method::POST,
+        "/api/v1/units/u1/session/terminals",
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.text());
+    assert!(
+        reply
+            .text()
+            .contains("no GitHub connection for copilot: connect GitHub in Settings, under GitHub"),
+        "{}",
+        reply.text()
+    );
+}
+
+#[tokio::test]
+async fn closing_a_terminal_answers_200_then_404() {
+    let (app, fake) = ready_with_terminals();
+
+    let first = call(
+        &app,
+        Method::DELETE,
+        "/api/v1/units/u1/session/terminals/t0",
+        None,
+    )
+    .await;
+    let second = call(
+        &app,
+        Method::DELETE,
+        "/api/v1/units/u1/session/terminals/t0",
+        None,
+    )
+    .await;
+
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert_eq!(second.status, StatusCode::NOT_FOUND, "{}", second.text());
+    assert!(fake.terminals.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -224,6 +434,53 @@ async fn stopping_on_another_workbench_or_an_unknown_unit_is_404() {
         let reply = call(&app, Method::DELETE, path, None).await;
         assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
     }
+}
+
+#[tokio::test]
+async fn deleting_a_worker_answers_deleted_and_asks_the_workbench() {
+    let fake = FakeWorkbench::with(session(State::Ready));
+    let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake.clone()));
+
+    let reply = call(&app, Method::DELETE, "/api/v1/units/u1", None).await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["status"], "deleted");
+    assert_eq!(*fake.deleted.lock().unwrap(), vec!["u1".to_string()]);
+}
+
+#[rstest]
+#[case::another_workbench("u1", "bob", None, StatusCode::NOT_FOUND)]
+#[case::unknown_unit("nope", ME, None, StatusCode::NOT_FOUND)]
+#[case::moved_since(
+    "u1",
+    ME,
+    Some(fb_engine::workbench::DeleteError::NotOnWorkbench),
+    StatusCode::CONFLICT
+)]
+#[case::sandbox_still_held(
+    "u1",
+    ME,
+    Some(fb_engine::workbench::DeleteError::SandboxHeld),
+    StatusCode::CONFLICT
+)]
+#[tokio::test]
+async fn deleting_a_worker_that_cannot_be_deleted_changes_nothing(
+    #[case] id: &str,
+    #[case] holder: &str,
+    #[case] error: Option<fb_engine::workbench::DeleteError>,
+    #[case] expected: StatusCode,
+) {
+    let fake = FakeWorkbench::with(session(State::Ready));
+    *fake.delete_error.lock().unwrap() = error;
+    let app = app_with(
+        vec![unit("u1", Place::Workbench, holder)],
+        Some(fake.clone()),
+    );
+
+    let reply = call(&app, Method::DELETE, &format!("/api/v1/units/{id}"), None).await;
+
+    assert_eq!(reply.status, expected, "{}", reply.text());
+    assert!(fake.deleted.lock().unwrap().is_empty());
 }
 
 async fn upstream() -> SocketAddr {
@@ -707,13 +964,17 @@ mod terminal {
     >;
 
     async fn connect(app: &TestApp, id: &str) -> Socket {
+        connect_to(app, id, "t1").await
+    }
+
+    async fn connect_to(app: &TestApp, id: &str, terminal: &str) -> Socket {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = app.router.clone();
         tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
-        let url = format!("ws://{addr}/api/v1/workbench/sessions/{id}/terminal");
+        let url = format!("ws://{addr}/api/v1/workbench/sessions/{id}/terminals/{terminal}");
         tokio_tungstenite::connect_async(url).await.unwrap().0
     }
 
@@ -769,8 +1030,24 @@ mod terminal {
 
     fn ready_app() -> (TestApp, Arc<FakeWorkbench>) {
         let fake = FakeWorkbench::with(session(State::Ready));
+        fake.terminals
+            .lock()
+            .unwrap()
+            .push(fb_engine::terminals::Info {
+                id: "t1".into(),
+                kind: Kind::Agent(Agent::Copilot),
+                activity: Activity::Waiting,
+            });
         let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake.clone()));
         (app, fake)
+    }
+
+    #[tokio::test]
+    async fn an_unknown_terminal_closes_with_4004() {
+        let (app, _) = ready_app();
+        let mut socket = connect_to(&app, "s1", "nope").await;
+        auth(&mut socket).await;
+        expect_close(&mut socket, 4004).await;
     }
 
     #[tokio::test]

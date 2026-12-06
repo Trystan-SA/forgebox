@@ -79,6 +79,14 @@ pub enum Outcome {
     Refused(Session),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deletion {
+    Deleted,
+    Missing,
+    NotOnWorkbench,
+    SandboxHeld,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub state: State,
@@ -117,6 +125,7 @@ pub trait Store: Send + Sync {
     ) -> Result<Outcome>;
     async fn release_sandbox(&self, id: &str) -> Result<Outcome>;
     async fn sessions_to_destroy(&self) -> Result<Vec<Session>>;
+    async fn delete_unit(&self, unit_id: &str, user_id: &str) -> Result<Deletion>;
 }
 
 #[cfg(test)]

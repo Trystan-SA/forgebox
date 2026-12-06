@@ -39,7 +39,10 @@ import type {
 	GitHubDevicePoll,
 	GitHubConnection,
 	WorkbenchAgent,
-	WorkbenchSession
+	WorkbenchSession,
+	WorkbenchTerminal,
+	WorkbenchTerminalKind,
+	WorkbenchTerminals
 } from './types';
 import { getBaseUrl } from '#lib/platform';
 import { forgetSession, shouldSignOut } from './session';
@@ -435,4 +438,26 @@ export async function getWorkbenchSession(unitId: string): Promise<WorkbenchSess
 
 export async function stopWorkbenchSession(unitId: string): Promise<WorkbenchSession> {
 	return request(`/units/${unitId}/session`, { method: 'DELETE' });
+}
+
+export async function deleteUnit(unitId: string): Promise<void> {
+	await request(`/units/${unitId}`, { method: 'DELETE' });
+}
+
+export async function listWorkbenchTerminals(unitId: string): Promise<WorkbenchTerminals> {
+	return request(`/units/${unitId}/session/terminals`);
+}
+
+export async function openWorkbenchTerminal(
+	unitId: string,
+	kind?: WorkbenchTerminalKind
+): Promise<WorkbenchTerminal> {
+	return request(`/units/${unitId}/session/terminals`, {
+		method: 'POST',
+		body: JSON.stringify(kind ? { kind } : {})
+	});
+}
+
+export async function closeWorkbenchTerminal(unitId: string, terminalId: string): Promise<void> {
+	await request(`/units/${unitId}/session/terminals/${terminalId}`, { method: 'DELETE' });
 }

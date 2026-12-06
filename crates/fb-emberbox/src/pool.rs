@@ -86,6 +86,15 @@ impl Inner {
         }
     }
 
+    fn fits_warm(&self, request: &AllocRequest) -> bool {
+        let warm = self.warm_request();
+        request.env.is_empty()
+            && !request.network_access
+            && !request.control_plane_access
+            && request.memory_mb == warm.memory_mb
+            && request.vcpus == warm.vcpus
+    }
+
     async fn replenish(&self) {
         let needed = {
             let mut state = self.lock();
@@ -96,14 +105,16 @@ impl Inner {
             state.booting += needed;
             needed
         };
-        for _ in 0..needed {
+        for done in 0..needed {
             let booted = self.backend.boot(&self.warm_request()).await;
             let mut state = self.lock();
-            state.booting -= 1;
             match booted {
-                Ok(handle) => state.warm.push(handle),
+                Ok(handle) => {
+                    state.booting = state.booting.saturating_sub(1);
+                    state.warm.push(handle);
+                }
                 Err(err) => {
-                    state.booting = 0;
+                    state.booting = state.booting.saturating_sub(needed - done);
                     warn!(backend = self.backend.name(), error = %err, "warm pool replenish failed");
                     return;
                 }
@@ -151,7 +162,11 @@ impl Pool {
             ..request
         };
         let timeout = request.timeout;
-        let warm = self.inner.lock().warm.pop();
+        let warm = if self.inner.fits_warm(&request) {
+            self.inner.lock().warm.pop()
+        } else {
+            None
+        };
         if let Some(handle) = warm {
             let id = handle.id().to_owned();
             self.inner
@@ -613,6 +628,138 @@ mod tests {
             .unwrap();
         let result = pool.execute(&id, "t", &Value::Null).await.unwrap();
         assert!(result.duration_ms >= 1, "{}", result.duration_ms);
+    }
+
+    struct Scripted {
+        boots: AtomicUsize,
+        outcomes: Vec<(Duration, bool)>,
+    }
+
+    #[async_trait]
+    impl Backend for Scripted {
+        fn name(&self) -> &'static str {
+            "scripted"
+        }
+
+        async fn boot(&self, _request: &AllocRequest) -> Result<Handle, Error> {
+            let n = self.boots.fetch_add(1, Ordering::SeqCst);
+            let (delay, ok) = self
+                .outcomes
+                .get(n)
+                .copied()
+                .unwrap_or((Duration::ZERO, true));
+            tokio::time::sleep(delay).await;
+            if ok {
+                Ok(Handle::new(format!("vm-{n}"), ()))
+            } else {
+                Err(Error::Boot("flaky".into()))
+            }
+        }
+
+        async fn exec(
+            &self,
+            _handle: &Handle,
+            _tool: &str,
+            _input: &Value,
+            _timeout: Option<Duration>,
+        ) -> Result<ExecResult, Error> {
+            Ok(ExecResult::ok(""))
+        }
+
+        async fn destroy(&self, _handle: &Handle) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_replacement_does_not_wipe_the_count_of_the_boots_still_under_way() {
+        let backend = Scripted {
+            boots: AtomicUsize::new(0),
+            outcomes: vec![
+                (Duration::ZERO, true),
+                (Duration::ZERO, true),
+                (Duration::from_millis(60), false),
+                (Duration::from_millis(120), true),
+            ],
+        };
+        let pool = Pool::new(Config {
+            backend: Some(Arc::new(backend)),
+            pool_size: 2,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        pool.allocate(AllocRequest::default()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        pool.allocate(AllocRequest::default()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(pool.inner.lock().booting, 0);
+        pool.allocate(AllocRequest::default()).await.unwrap();
+        settled(&pool, 2).await;
+    }
+
+    #[rstest]
+    #[case(AllocRequest { env: [("A".to_owned(), "b".to_owned())].into(), ..AllocRequest::default() })]
+    #[case(AllocRequest { memory_mb: Some(2048), ..AllocRequest::default() })]
+    #[case(AllocRequest { vcpus: Some(8), ..AllocRequest::default() })]
+    #[case(AllocRequest { network_access: true, ..AllocRequest::default() })]
+    #[case(AllocRequest { control_plane_access: true, ..AllocRequest::default() })]
+    #[tokio::test]
+    async fn a_request_that_differs_from_the_warm_ones_gets_a_fresh_boot(
+        #[case] request: AllocRequest,
+    ) {
+        let boots = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut backend = MockBackend::new();
+        backend.expect_name().return_const("mock");
+        let counter = Arc::clone(&boots);
+        let sink = Arc::clone(&seen);
+        backend.expect_boot().returning(move |request| {
+            sink.lock().unwrap().push(request.clone());
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            Ok(Handle::new(format!("vm-{n}"), ()))
+        });
+        let pool = Pool::new(Config {
+            backend: Some(Arc::new(backend)),
+            pool_size: 1,
+            default_memory_mb: Some(512),
+            default_vcpus: Some(2),
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let id = pool.allocate(request.clone()).await.unwrap();
+        assert_eq!(id, "vm-1");
+        assert_eq!(pool.status(), (1, 1));
+        let last = seen.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last.env, request.env);
+        assert_eq!(last.network_access, request.network_access);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_asks_the_defaults_takes_a_warm_sandbox() {
+        let boots = Arc::new(AtomicUsize::new(0));
+        let pool = Pool::new(Config {
+            backend: Some(Arc::new(counting_backend(
+                Arc::clone(&boots),
+                Arc::default(),
+            ))),
+            pool_size: 1,
+            default_memory_mb: Some(512),
+            default_vcpus: Some(2),
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        let id = pool
+            .allocate(AllocRequest {
+                memory_mb: Some(512),
+                vcpus: Some(2),
+                ..AllocRequest::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(id, "vm-0");
     }
 
     #[tokio::test]

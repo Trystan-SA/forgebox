@@ -15,6 +15,7 @@ use crate::preview;
 use crate::state::{ANONYMOUS, AppState, Caller};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
 const HOP_BY_HOP: [&str; 8] = [
     "connection",
     "keep-alive",
@@ -26,12 +27,11 @@ const HOP_BY_HOP: [&str; 8] = [
     "transfer-encoding",
 ];
 
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+static CLIENT: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
         .build()
-        .unwrap_or_default()
 });
 
 pub(super) async fn root(
@@ -185,7 +185,11 @@ async fn forward(
         url.push('?');
         url.push_str(query);
     }
-    let mut request = CLIENT.request(method, url).body(body);
+    let client = CLIENT.as_ref().map_err(|err| {
+        tracing::error!(error = %err, "preview: the HTTP client cannot be built");
+        ApiError::internal("the preview is unavailable")
+    })?;
+    let mut request = client.request(method, url).body(body);
     for (name, value) in &headers {
         if forwarded(name) {
             request = request.header(name, value);
@@ -198,14 +202,25 @@ async fn forward(
 
     let status = upstream.status();
     let upstream_headers = upstream.headers().clone();
-    let bytes = upstream.bytes().await.map_err(|err| {
+    let mut upstream = upstream;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = upstream.chunk().await.map_err(|err| {
         tracing::warn!(error = %err, "preview: upstream body failed");
         ApiError::new(StatusCode::BAD_GATEWAY, "the project did not answer")
-    })?;
+    })? {
+        if bytes.len() + chunk.len() > MAX_BODY {
+            tracing::warn!("preview: upstream body over the cap");
+            return Err(ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "the project's answer is too large",
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = status;
     for (name, value) in &upstream_headers {
-        if forwarded(name) || name == SET_COOKIE {
+        if forwarded(name) && name != SET_COOKIE {
             response.headers_mut().append(name, value.clone());
         }
     }

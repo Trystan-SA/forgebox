@@ -45,6 +45,10 @@ impl Connections for GitHubConnections {
     }
 }
 
+pub fn enabled(role: crate::cli::Role, config: &fb_config::Workbench) -> bool {
+    role.runs_worker() && config.backend == fb_config::WorkbenchBackend::Container
+}
+
 pub fn service(
     store: &Arc<PgStore>,
     secret: Arc<SecretBox>,
@@ -93,6 +97,28 @@ mod tests {
     use fb_storage::{GitHubConnection, MockGitHubConnectionStore};
 
     use super::*;
+
+    #[rstest::rstest]
+    #[case(crate::cli::Role::All, fb_config::WorkbenchBackend::Container, true)]
+    #[case(crate::cli::Role::Worker, fb_config::WorkbenchBackend::Container, true)]
+    #[case(
+        crate::cli::Role::Gateway,
+        fb_config::WorkbenchBackend::Container,
+        false
+    )]
+    #[case(crate::cli::Role::All, fb_config::WorkbenchBackend::None, false)]
+    #[case(crate::cli::Role::Worker, fb_config::WorkbenchBackend::None, false)]
+    fn the_workbench_runs_only_on_a_worker_with_a_chosen_backend(
+        #[case] role: crate::cli::Role,
+        #[case] backend: fb_config::WorkbenchBackend,
+        #[case] expected: bool,
+    ) {
+        let config = fb_config::Workbench {
+            backend,
+            ..fb_config::Workbench::default()
+        };
+        assert_eq!(enabled(role, &config), expected);
+    }
 
     fn secret() -> Arc<SecretBox> {
         Arc::new(SecretBox::new(&[3u8; 32]).unwrap())

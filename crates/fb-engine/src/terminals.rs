@@ -173,7 +173,15 @@ async fn run(
     }
     drop(inbox);
     let code = terminal.wait().await.unwrap_or(-1);
-    live.lock().await.remove(&session_id);
+    {
+        let mut held = live.lock().await;
+        if held
+            .get(&session_id)
+            .is_some_and(|sender| sender.same_channel(&commands))
+        {
+            held.remove(&session_id);
+        }
+    }
     let _ = output.send(Output::Exit(code));
 }
 
@@ -287,6 +295,33 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("condition not reached");
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_ends_leaves_the_entry_of_a_newer_terminal_in_place() {
+        let (rig, fake) = rig(0);
+        let live: Live = Arc::default();
+        let (older, inbox) = mpsc::channel(COMMANDS);
+        let (newer, _newer_inbox) = mpsc::channel::<Command>(COMMANDS);
+        live.lock().await.insert("s1".into(), newer.clone());
+        drop(rig);
+        run("s1".into(), Box::new(fake), inbox, older, Arc::clone(&live)).await;
+        let held = live.lock().await;
+        assert!(
+            held.get("s1")
+                .is_some_and(|sender| sender.same_channel(&newer))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_ends_removes_its_own_entry() {
+        let (rig, fake) = rig(0);
+        let live: Live = Arc::default();
+        let (own, inbox) = mpsc::channel(COMMANDS);
+        live.lock().await.insert("s1".into(), own.clone());
+        drop(rig);
+        run("s1".into(), Box::new(fake), inbox, own, Arc::clone(&live)).await;
+        assert!(live.lock().await.get("s1").is_none());
     }
 
     #[tokio::test]

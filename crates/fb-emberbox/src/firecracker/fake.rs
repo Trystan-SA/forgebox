@@ -75,6 +75,10 @@ impl Launcher for Arc<FakeVmm> {
         });
         Command::new("sleep")
             .arg("600")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
             .process_group(0)
             .spawn()
             .map_err(|err| Error::Boot(format!("fake process: {err}")))

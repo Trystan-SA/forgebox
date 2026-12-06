@@ -104,13 +104,23 @@ pub struct Vm {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workbench {
+    pub backend: WorkbenchBackend,
     pub image: String,
     pub allowed_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkbenchBackend {
+    #[default]
+    None,
+    Container,
 }
 
 impl Default for Workbench {
     fn default() -> Self {
         Self {
+            backend: WorkbenchBackend::None,
             image: "forgebox/workbench:latest".into(),
             allowed_domains: Vec::new(),
         }
@@ -448,6 +458,23 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.workbench.image, "acme/wb:1");
         assert_eq!(cfg.workbench.allowed_domains, ["a.example", "b.example"]);
+    }
+
+    #[test]
+    fn the_workbench_has_no_backend_unless_one_is_chosen() {
+        let cfg = Config::from_yaml("").unwrap();
+        assert_eq!(cfg.workbench.backend, WorkbenchBackend::None);
+    }
+
+    #[test]
+    fn the_workbench_container_backend_is_chosen_in_the_file() {
+        let cfg = Config::from_yaml("workbench:\n  backend: container\n").unwrap();
+        assert_eq!(cfg.workbench.backend, WorkbenchBackend::Container);
+    }
+
+    #[test]
+    fn an_unknown_workbench_backend_is_refused() {
+        assert!(Config::from_yaml("workbench:\n  backend: docker\n").is_err());
     }
 
     #[test]

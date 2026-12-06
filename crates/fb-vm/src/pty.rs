@@ -35,7 +35,7 @@ async fn winch(pid: u32) {
 
 pub struct PtyTerminal {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    input: mpsc::Sender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
     pid: Option<u32>,
     output: mpsc::Receiver<Vec<u8>>,
@@ -58,7 +58,19 @@ impl PtyTerminal {
         let pid = child.process_id();
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(backend)?;
-        let writer = pair.master.take_writer().map_err(backend)?;
+        let mut writer = pair.master.take_writer().map_err(backend)?;
+        let (input, mut pending) = mpsc::channel::<Vec<u8>>(BUFFERED);
+        std::thread::spawn(move || {
+            while let Some(bytes) = pending.blocking_recv() {
+                if writer
+                    .write_all(&bytes)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let (sender, output) = mpsc::channel(BUFFERED);
         std::thread::spawn(move || {
             let mut buffer = [0u8; CHUNK];
@@ -70,7 +82,7 @@ impl PtyTerminal {
         });
         Ok(Self {
             master: pair.master,
-            writer,
+            input,
             child,
             pid,
             output,
@@ -91,8 +103,10 @@ impl Terminal for PtyTerminal {
     }
 
     async fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.writer.write_all(bytes).map_err(backend)?;
-        self.writer.flush().map_err(backend)
+        self.input
+            .send(bytes.to_vec())
+            .await
+            .map_err(|_| Error::Backend("the terminal no longer accepts input".into()))
     }
 
     async fn resize(&mut self, window: TerminalSize) -> Result<(), Error> {
@@ -115,5 +129,47 @@ impl Terminal for PtyTerminal {
             tokio::time::sleep(EXIT_POLL).await;
         }
         Ok(-1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    async fn read_until(terminal: &mut PtyTerminal, needle: &str) -> String {
+        let mut seen = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !seen.contains(needle) && tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(Some(bytes))) =
+                tokio::time::timeout(Duration::from_millis(500), terminal.read()).await
+            {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn what_is_written_reaches_the_program_and_its_echo_comes_back() {
+        let mut terminal = PtyTerminal::open("cat", &[], &[], TerminalSize::default()).unwrap();
+        terminal.write(b"hello\n").await.unwrap();
+        let seen = read_until(&mut terminal, "hello").await;
+        assert!(seen.contains("hello"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_writes_arrives_in_order_without_blocking_the_caller() {
+        let mut terminal = PtyTerminal::open("cat", &[], &[], TerminalSize::default()).unwrap();
+        for n in 0..200 {
+            terminal
+                .write(format!("line{n}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let seen = read_until(&mut terminal, "line199").await;
+        assert!(seen.contains("line0"), "{seen}");
+        assert!(seen.contains("line199"), "{seen}");
     }
 }

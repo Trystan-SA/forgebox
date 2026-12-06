@@ -70,8 +70,22 @@ fn strings(args: &[&str]) -> Vec<String> {
 pub fn run_args(name: &str, image: &str, limits: &Container) -> Vec<String> {
     let mut args = strings(&["run", "-d", "--init", "--name", name]);
     args.extend(strings(&[
+        "--cap-drop",
+        "ALL",
         "--cap-add",
         "NET_ADMIN",
+        "--cap-add",
+        "CHOWN",
+        "--cap-add",
+        "DAC_OVERRIDE",
+        "--cap-add",
+        "FOWNER",
+        "--cap-add",
+        "SETUID",
+        "--cap-add",
+        "SETGID",
+        "--security-opt",
+        "no-new-privileges",
         "--label",
         "forgebox.workbench=1",
         "--memory",
@@ -114,28 +128,79 @@ pub fn terminal_args(name: &str, command: &str, env: &[String]) -> Vec<String> {
 #[must_use]
 pub fn network_base() -> String {
     [
+        "set -e",
         "iptables -F OUTPUT",
         "iptables -P OUTPUT DROP",
         "iptables -A OUTPUT -o lo -j ACCEPT",
         "iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT",
-        "iptables -A OUTPUT -p udp --dport 53 -j ACCEPT",
-        "iptables -A OUTPUT -p tcp --dport 53 -j ACCEPT",
+        "for ns in $(awk '/^nameserver/ {print $2}' /etc/resolv.conf | grep -v ':' || true); do",
+        "iptables -A OUTPUT -p udp -d \"$ns\" --dport 53 -j ACCEPT",
+        "iptables -A OUTPUT -p tcp -d \"$ns\" --dport 53 -j ACCEPT",
+        "done",
         "ip6tables -P OUTPUT DROP",
+        "iptables -S OUTPUT | grep -q -- '-P OUTPUT DROP'",
+        "ip6tables -S OUTPUT | grep -q -- '-P OUTPUT DROP'",
     ]
     .join("\n")
 }
 
 pub fn network_allow(domains: &[String]) -> Result<String, Error> {
-    let mut lines = Vec::new();
+    if domains.is_empty() {
+        return Ok(String::new());
+    }
+    let mut lines = vec!["set -e".to_owned()];
     for domain in domains {
         if !valid_domain(domain) {
             return Err(Error::Backend(format!("refused domain {domain:?}")));
         }
         lines.push(format!(
-            "for ip in $(getent ahostsv4 {domain} | awk '{{print $1}}' | sort -u); do iptables -A OUTPUT -d \"$ip\" -j ACCEPT; done"
+            "ips=$(getent ahostsv4 {domain} | awk '{{print $1}}' | sort -u)"
         ));
+        lines.push(format!(
+            "[ -n \"$ips\" ] || {{ echo 'cannot resolve {domain}' >&2; exit 1; }}"
+        ));
+        lines.push("for ip in $ips; do iptables -A OUTPUT -d \"$ip\" -j ACCEPT; done".to_owned());
     }
     Ok(lines.join("\n"))
+}
+
+struct Cleanup {
+    docker: String,
+    name: String,
+    armed: bool,
+}
+
+impl Cleanup {
+    fn new(docker: &str, name: &str) -> Self {
+        Self {
+            docker: docker.to_owned(),
+            name: name.to_owned(),
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let spawned = std::process::Command::new(&self.docker)
+            .args(["rm", "-f", &self.name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut child) = spawned {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
 }
 
 fn backend(err: impl std::fmt::Display) -> Error {
@@ -200,6 +265,7 @@ impl Container {
 impl Sandbox for Container {
     async fn create(&self, spec: &SandboxSpec) -> Result<String, Error> {
         let name = format!("fb-wb-{}", Uuid::new_v4().simple());
+        let cleanup = Cleanup::new(&self.docker, &name);
         self.docker_ok(&run_args(&name, &spec.image, self)).await?;
         let configured = async {
             self.as_root(&name, &network_base()).await?;
@@ -208,8 +274,10 @@ impl Sandbox for Container {
         .await;
         if let Err(err) = configured {
             let _ = self.destroy(&name).await;
+            cleanup.disarm();
             return Err(err);
         }
+        cleanup.disarm();
         Ok(name)
     }
 
@@ -351,9 +419,29 @@ mod tests {
             "--cpus",
             "2",
             "--pids-limit",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
         ] {
             assert!(args.iter().any(|a| a == needed), "{needed} in {args:?}");
         }
+        let added: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--cap-add")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "NET_ADMIN",
+                "CHOWN",
+                "DAC_OVERRIDE",
+                "FOWNER",
+                "SETUID",
+                "SETGID"
+            ]
+        );
         assert_eq!(&args[args.len() - 3..], ["img:1", "sleep", "infinity"]);
     }
 
@@ -429,12 +517,12 @@ mod tests {
             "ip6tables -P OUTPUT DROP",
             "-o lo -j ACCEPT",
             "--state ESTABLISHED,RELATED -j ACCEPT",
-            "-p udp --dport 53 -j ACCEPT",
-            "-p tcp --dport 53 -j ACCEPT",
+            "-p udp -d \"$ns\" --dport 53 -j ACCEPT",
+            "-p tcp -d \"$ns\" --dport 53 -j ACCEPT",
+            "/etc/resolv.conf",
         ] {
             assert!(script.contains(needed), "{needed} in {script}");
         }
-        assert!(!script.contains("-d "));
     }
 
     #[test]
@@ -450,5 +538,125 @@ mod tests {
     fn a_domain_that_could_inject_a_command_is_refused() {
         let err = network_allow(&["github.com; reboot".into()]).unwrap_err();
         assert!(matches!(err, Error::Backend(_)));
+    }
+
+    struct Run {
+        success: bool,
+        log: String,
+    }
+
+    fn run_script(prelude: &str, script: &str) -> Run {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let full = format!("LOG={}; {prelude}\n{script}", log.display());
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(full)
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        Run {
+            success: status.success(),
+            log: std::fs::read_to_string(&log).unwrap_or_default(),
+        }
+    }
+
+    fn firewall(fail: &str, policy: &str) -> String {
+        format!(
+            "iptables() {{ echo \"iptables $*\" >> \"$LOG\"; case \"$*\" in \"{fail}\") return 1;; \"-S OUTPUT\") echo \"{policy}\";; esac; }}\n\
+             ip6tables() {{ echo \"ip6tables $*\" >> \"$LOG\"; case \"$*\" in \"-S OUTPUT\") echo \"{policy}\";; esac; }}"
+        )
+    }
+
+    #[rstest]
+    #[case("-F OUTPUT")]
+    #[case("-P OUTPUT DROP")]
+    #[case("-A OUTPUT -o lo -j ACCEPT")]
+    fn a_failing_firewall_command_fails_the_base_policy(#[case] failing: &str) {
+        let run = run_script(&firewall(failing, "-P OUTPUT DROP"), &network_base());
+        assert!(!run.success, "{}", run.log);
+    }
+
+    #[test]
+    fn a_base_policy_that_does_not_end_in_drop_fails() {
+        let run = run_script(&firewall("none", "-P OUTPUT ACCEPT"), &network_base());
+        assert!(!run.success, "{}", run.log);
+    }
+
+    #[test]
+    fn a_base_policy_that_ends_in_drop_succeeds_and_pins_dns_to_the_resolvers() {
+        let run = run_script(&firewall("none", "-P OUTPUT DROP"), &network_base());
+        assert!(run.success, "{}", run.log);
+        assert!(
+            !run.log.contains("--dport 53 -j ACCEPT\n") || run.log.contains("-d "),
+            "{}",
+            run.log
+        );
+        assert!(
+            !run.log
+                .lines()
+                .any(|line| line.contains("--dport 53") && !line.contains(" -d ")),
+            "{}",
+            run.log
+        );
+    }
+
+    #[test]
+    fn a_domain_that_does_not_resolve_fails_the_allowance() {
+        let prelude = format!(
+            "{}\ngetent() {{ return 0; }}",
+            firewall("none", "-P OUTPUT DROP")
+        );
+        let script = network_allow(&["example.com".into()]).unwrap();
+        let run = run_script(&prelude, &script);
+        assert!(!run.success, "{}", run.log);
+    }
+
+    #[test]
+    fn a_failing_accept_rule_fails_the_allowance() {
+        let prelude = format!(
+            "{}\ngetent() {{ echo '93.184.216.34 STREAM example.com'; }}",
+            firewall("-A OUTPUT -d 93.184.216.34 -j ACCEPT", "-P OUTPUT DROP")
+        );
+        let script = network_allow(&["example.com".into()]).unwrap();
+        assert!(!run_script(&prelude, &script).success);
+    }
+
+    #[test]
+    fn a_resolved_domain_gets_one_accept_rule_per_address() {
+        let prelude = format!(
+            "{}\ngetent() {{ printf '1.1.1.1 STREAM a\\n2.2.2.2 STREAM a\\n1.1.1.1 DGRAM a\\n'; }}",
+            firewall("none", "-P OUTPUT DROP")
+        );
+        let script = network_allow(&["example.com".into()]).unwrap();
+        let run = run_script(&prelude, &script);
+        assert!(run.success, "{}", run.log);
+        assert_eq!(run.log.matches("-A OUTPUT -d 1.1.1.1 -j ACCEPT").count(), 1);
+        assert_eq!(run.log.matches("-A OUTPUT -d 2.2.2.2 -j ACCEPT").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_creation_removes_its_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("fb-wb-marker");
+        std::fs::write(&marker, "x").unwrap();
+        drop(Cleanup::new("env", marker.to_str().unwrap()));
+        for _ in 0..200 {
+            if !marker.exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the abandoned container was not removed");
+    }
+
+    #[tokio::test]
+    async fn a_finished_creation_keeps_its_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("fb-wb-marker");
+        std::fs::write(&marker, "x").unwrap();
+        Cleanup::new("env", marker.to_str().unwrap()).disarm();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(marker.exists());
     }
 }

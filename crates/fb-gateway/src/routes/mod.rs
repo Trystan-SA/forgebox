@@ -11,7 +11,7 @@ mod factories;
 mod github;
 mod github_device;
 mod health;
-mod preview;
+pub(crate) mod preview;
 mod projects;
 mod providers;
 mod sessions;

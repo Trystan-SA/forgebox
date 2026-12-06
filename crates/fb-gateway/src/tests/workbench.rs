@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use axum::response::IntoResponse;
 use axum::routing::any;
 use chrono::Utc;
 use fb_crypto::SecretBox;
@@ -226,6 +227,14 @@ async fn upstream() -> SocketAddr {
     let router = Router::new().fallback(any(|request: Request<Body>| async move {
         let (parts, body) = request.into_parts();
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        if parts.uri.path() == "/big" {
+            return (
+                StatusCode::OK,
+                [("x-upstream", "yes")],
+                "x".repeat(crate::routes::preview::MAX_BODY + 1),
+            )
+                .into_response();
+        }
         let headers: Vec<String> = parts
             .headers
             .keys()
@@ -242,6 +251,7 @@ async fn upstream() -> SocketAddr {
             })
             .to_string(),
         )
+            .into_response()
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -307,7 +317,7 @@ async fn a_bearer_request_is_forwarded_without_the_callers_credentials() {
 
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text());
     assert_eq!(reply.headers["x-upstream"], "yes");
-    assert_eq!(reply.headers["set-cookie"], "project=1");
+    assert!(reply.headers.get("set-cookie").is_none());
     let seen = reply.json();
     assert_eq!(seen["method"], "POST");
     assert_eq!(seen["uri"], "/api/items?page=2");
@@ -322,6 +332,35 @@ async fn a_bearer_request_is_forwarded_without_the_callers_credentials() {
     for removed in ["authorization", "cookie"] {
         assert!(!headers.contains(&removed), "{removed} in {headers:?}");
     }
+}
+
+#[tokio::test]
+async fn the_project_cannot_set_cookies_on_the_gateways_origin() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let reply = app
+        .send(raw(
+            Method::GET,
+            "/api/v1/workbench/sessions/s1/preview/",
+            &[("authorization", BEARER)],
+            "",
+        ))
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    assert!(reply.headers.get("set-cookie").is_none());
+}
+
+#[tokio::test]
+async fn a_response_larger_than_the_cap_is_502() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let reply = app
+        .send(raw(
+            Method::GET,
+            "/api/v1/workbench/sessions/s1/preview/big",
+            &[("authorization", BEARER)],
+            "",
+        ))
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test]

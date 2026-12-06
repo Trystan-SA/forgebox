@@ -229,3 +229,36 @@ async fn a_failed_clone_says_why() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn a_domain_that_does_not_resolve_fails_the_allowance_and_the_network_stays_closed() {
+    let (container, id) = sandbox(&[]).await;
+    let refused = container.allow(&id, &["no-such-host.invalid".into()]).await;
+    let still_closed = container
+        .exec(&id, "curl -sS -m 8 -o /dev/null https://example.com")
+        .await
+        .unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(refused.is_err());
+    assert!(!still_closed.success, "{}", still_closed.output);
+}
+
+#[tokio::test]
+async fn the_container_has_no_capability_but_those_it_needs_and_cannot_gain_more() {
+    let (container, id) = sandbox(&[]).await;
+    let status = container
+        .exec(&id, "grep -E '^NoNewPrivs' /proc/self/status")
+        .await
+        .unwrap();
+    let agent = container
+        .exec(&id, "grep -E '^CapEff' /proc/self/status")
+        .await
+        .unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(status.output.contains("1"), "{}", status.output);
+    assert!(
+        agent.output.contains("0000000000000000"),
+        "{}",
+        agent.output
+    );
+}

@@ -3,6 +3,7 @@ mod api;
 #[cfg(test)]
 mod fake;
 
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -108,6 +109,7 @@ impl Launcher for ProcessLauncher {
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(errors))
             .process_group(0)
+            .kill_on_drop(true)
             .spawn()
             .map_err(|err| Error::Boot(format!("start firecracker: {err}")))
     }
@@ -123,6 +125,12 @@ struct Vm {
     uds_path: PathBuf,
     api_path: PathBuf,
     child: tokio::sync::Mutex<Option<Child>>,
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.work_dir);
+    }
 }
 
 impl FirecrackerBackend {
@@ -235,8 +243,10 @@ impl Backend for FirecrackerBackend {
         let memory_mb = request.memory_mb.unwrap_or(self.config.default_memory_mb);
         let vcpus = request.vcpus.unwrap_or(self.config.default_vcpus);
         let work_dir = self.config.work_root.join(format!("emberbox-fc-{id}"));
-        tokio::fs::create_dir_all(&work_dir)
-            .await
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&work_dir)
             .map_err(|err| Error::Boot(format!("create work dir: {err}")))?;
         let vm = Vm {
             api_path: work_dir.join("firecracker.sock"),
@@ -583,6 +593,71 @@ mod tests {
                     && String::from_utf8_lossy(body).contains("\"A\""))
         );
         rig.backend.destroy(&handle).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_work_dir_is_private_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let rig = rig();
+        let handle = rig.backend.boot(&AllocRequest::default()).await.unwrap();
+        let vm = handle.state::<Vm>().unwrap();
+        let mode = std::fs::metadata(&vm.work_dir)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+        rig.backend.destroy(&handle).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_boot_that_is_dropped_leaves_no_work_dir() {
+        let rig = rig_with(None, AgentMode::Absent, Duration::from_secs(30));
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(300),
+            rig.backend.boot(&AllocRequest::default()),
+        )
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(vm_dirs(rig.dir.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn a_launched_process_is_killed_when_its_child_is_dropped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::Builder::new().prefix("ebx-").tempdir().unwrap();
+        let script = dir.path().join("fc");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 600\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = std::fs::File::create(dir.path().join("log")).unwrap();
+        let launcher = ProcessLauncher::new(&script);
+        let mut launched = None;
+        for _ in 0..50 {
+            let log = log.try_clone().unwrap();
+            match launcher.launch(&dir.path().join("api.sock"), log).await {
+                Ok(child) => {
+                    launched = Some(child);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+        let child = launched.unwrap();
+        let pid = child.id().unwrap();
+        drop(child);
+        let gone = || {
+            !std::path::Path::new(&format!("/proc/{pid}")).exists()
+                || std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| stat.contains(") Z"))
+        };
+        for _ in 0..200 {
+            if gone() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("process {pid} survived the drop of its child");
     }
 
     #[tokio::test]

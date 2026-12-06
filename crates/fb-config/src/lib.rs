@@ -9,4 +9,5 @@ pub mod duration;
 
 pub use config::{
     Auth, Brain, Config, Error, Oidc, ProviderSettings, Server, Storage, Telemetry, Vm, Workbench,
+    WorkbenchBackend,
 };

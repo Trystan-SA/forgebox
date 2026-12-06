@@ -1,6 +1,6 @@
 # ForgeBox Manifest
 
-Last updated: 2026-12-05.
+Last updated: 2026-12-06.
 
 This file states what ForgeBox is, who it is for, and the principles it will
 not trade away. It is the basis for strategic decisions: product scope,
@@ -178,7 +178,10 @@ These are not settled. Nothing here is a commitment.
   has to win.
 - **Subscriptions as an inference source.** Each provider's terms on using a
   personal subscription inside a third-party platform need checking before
-  this is promoted to clients.
+  this is promoted to clients. No provider uses a subscription today: the
+  Claude subscription provider was removed, and how a subscription signs in
+  is to be redesigned (13.5.1). The providers are `anthropic-api`, `openai`
+  and `ollama` (3.0.0).
 - **DeepSeek and sovereignty.** The hosted DeepSeek API is low-cost but not
   sovereign. Whether it is offered alongside a sovereignty claim is undecided.
 - **Per-developer statistics.** Comparing individual developers may trigger

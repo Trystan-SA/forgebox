@@ -1,28 +1,16 @@
-//! Serves the compiled dashboard (`web/` build output) under `/` (specs
-//! 8.1.2): the browser reaches the dashboard, the API and the WebSocket on
-//! one origin.
-//!
-//! The Go gateway never served it (specs 9.0.0 says it embeds `web/` with
-//! `embed`; the code does not), so in the Go deployment a separate server
-//! sat in front. Here the gateway does what 8.1.2 says: the build is read
-//! from a directory, or, with the `embed-dashboard` feature, compiled into
-//! the binary. Any `GET` that matches no API route and no file answers the
-//! SPA shell (`index.html`) when the path looks like a page (no file
-//! extension), as `adapter-static` with `fallback: 'index.html'` expects.
-
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use crate::http::json_response;
+
 const INDEX: &str = "index.html";
 
-/// Where the dashboard files come from.
 #[derive(Debug, Clone)]
 pub enum Dashboard {
-    /// A directory holding the SvelteKit build (`web/build`).
     Dir(PathBuf),
-    /// Files compiled into the binary.
     #[cfg(feature = "embed-dashboard")]
     Embedded,
 }
@@ -38,56 +26,79 @@ struct Asset {
 }
 
 impl Dashboard {
-    /// The dashboard in `dir`, if it holds an `index.html`.
     pub fn from_dir(dir: impl Into<PathBuf>) -> Option<Self> {
         let dir = dir.into();
         dir.join(INDEX).is_file().then_some(Self::Dir(dir))
     }
 
-    /// The response for `GET path`, or `None` when the dashboard has nothing
-    /// for it (so the caller answers 404).
     pub async fn respond(&self, path: &str) -> Option<Response> {
         let clean = clean_path(path)?;
-        if let Some(asset) = self.read(&clean).await {
-            return Some(asset_response(asset));
+        match self.read(&clean).await {
+            Ok(Some(asset)) => return Some(asset_response(asset)),
+            Ok(None) => {}
+            Err(failure) => return Some(failure.response()),
         }
         let has_extension = Path::new(&clean).extension().is_some();
         if has_extension {
             return None;
         }
-        self.read(INDEX).await.map(asset_response)
+        match self.read(INDEX).await {
+            Ok(asset) => asset.map(asset_response),
+            Err(failure) => Some(failure.response()),
+        }
     }
 
-    async fn read(&self, relative: &str) -> Option<Asset> {
+    async fn read(&self, relative: &str) -> Result<Option<Asset>, ReadFailure> {
         let relative = if relative.is_empty() { INDEX } else { relative };
         match self {
             Self::Dir(dir) => {
                 let mut target = dir.join(relative);
+                let mut shown = relative.to_owned();
                 if target.is_dir() {
                     target = target.join(INDEX);
+                    shown = format!("{}/{INDEX}", relative.trim_end_matches('/'));
                 }
-                let body = tokio::fs::read(&target).await.ok()?;
-                Some(Asset {
-                    body,
-                    path: target.to_string_lossy().into_owned(),
-                })
+                match tokio::fs::read(&target).await {
+                    Ok(body) => Ok(Some(Asset {
+                        body,
+                        path: target.to_string_lossy().into_owned(),
+                    })),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(source) => Err(ReadFailure {
+                        relative: shown,
+                        source,
+                    }),
+                }
             }
             #[cfg(feature = "embed-dashboard")]
-            Self::Embedded => {
-                let file = Assets::get(relative).or_else(|| {
-                    Assets::get(&format!("{}/{INDEX}", relative.trim_end_matches('/')))
-                })?;
-                Some(Asset {
+            Self::Embedded => Ok(Assets::get(relative)
+                .or_else(|| Assets::get(&format!("{}/{INDEX}", relative.trim_end_matches('/'))))
+                .map(|file| Asset {
                     body: file.data.into_owned(),
                     path: relative.to_owned(),
-                })
-            }
+                })),
         }
     }
 }
 
-/// Decodes `%xx`, rejects anything that could leave the root and returns the
-/// path relative to it (empty for `/`).
+#[derive(Debug, thiserror::Error)]
+#[error("read the dashboard file {relative}: {source}")]
+struct ReadFailure {
+    relative: String,
+    #[source]
+    source: io::Error,
+}
+
+impl ReadFailure {
+    fn response(&self) -> Response {
+        tracing::error!(error = %self, "dashboard file not served");
+        json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &serde_json::json!({ "error": self.to_string() }),
+        )
+    }
+}
+
 fn clean_path(raw: &str) -> Option<String> {
     let decoded = percent_decode(raw)?;
     let mut parts = Vec::new();
@@ -134,8 +145,13 @@ fn asset_response(asset: Asset) -> Response {
         };
     let mut response = (StatusCode::OK, asset.body).into_response();
     let headers = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(mime.as_ref()) {
-        headers.insert(header::CONTENT_TYPE, value);
+    match HeaderValue::from_str(mime.as_ref()) {
+        Ok(value) => {
+            headers.insert(header::CONTENT_TYPE, value);
+        }
+        Err(err) => {
+            tracing::warn!(mime = %mime, error = %err, "dashboard file served without a content type");
+        }
     }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     response
@@ -143,7 +159,47 @@ fn asset_response(asset: Asset) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use http_body_util::BodyExt;
+    use rstest::rstest;
+
     use super::*;
+
+    fn site() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(INDEX), "<html>").unwrap();
+        std::fs::create_dir_all(dir.path().join("broken").join(INDEX)).unwrap();
+        dir
+    }
+
+    #[rstest]
+    #[case::unreadable_file("/broken", Some(StatusCode::INTERNAL_SERVER_ERROR))]
+    #[case::missing_asset("/missing.js", None)]
+    #[case::spa_route("/agents/1", Some(StatusCode::OK))]
+    #[tokio::test]
+    async fn only_a_missing_file_falls_through(
+        #[case] path: &str,
+        #[case] status: Option<StatusCode>,
+    ) {
+        let dir = site();
+        let dashboard = Dashboard::from_dir(dir.path()).unwrap();
+        let response = dashboard.respond(path).await;
+        assert_eq!(response.map(|r| r.status()), status, "{path}");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_named_in_the_answer() {
+        let dir = site();
+        let dashboard = Dashboard::from_dir(dir.path()).unwrap();
+        let response = dashboard.respond("/broken").await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let error = body["error"].as_str().unwrap();
+        assert!(
+            error.starts_with("read the dashboard file broken/index.html: "),
+            "{error}"
+        );
+        assert!(!error.contains(&*dir.path().to_string_lossy()), "{error}");
+    }
 
     #[test]
     fn clean_path_rejects_traversal() {

@@ -1,9 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { createAgent, listProviders } from '#lib/api/client';
-	import type { AgentRole, Provider } from '#lib/api/types';
+	import { createAgent } from '#lib/api/client';
+	import type { AgentRole } from '#lib/api/types';
 	import ModelSelector from '#lib/components/ModelSelector.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
+	import { loadProviders, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
+	import { failureMessage } from '#lib/work/errors';
 
 	let name = $state('');
 	let description = $state('');
@@ -13,7 +16,6 @@
 	let model = $state('');
 	let sharing = $state<'personal' | 'team' | 'org'>('personal');
 	let tools = $state<string[]>([]);
-	let providers = $state<Provider[]>([]);
 	let loading = $state(false);
 	let error = $state<string | null>(null);
 
@@ -25,12 +27,8 @@
 		{ id: 'code_interpreter', name: 'Code', desc: 'Run Python code', icon: 'M16 18l6-6-6-6M8 6l-6 6 6 6' }
 	];
 
-	onMount(async () => {
-		try {
-			providers = await listProviders();
-		} catch {
-			// non-fatal: ModelSelector will surface the empty state.
-		}
+	onMount(() => {
+		void loadProviders();
 	});
 
 	function toggleTool(id: string) {
@@ -56,7 +54,7 @@
 			});
 			goto('/agents');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to create';
+			error = failureMessage('Agent not created', err);
 		} finally {
 			loading = false;
 		}
@@ -80,7 +78,7 @@
 		</div>
 
 		{#if error}
-			<div class="cr__error">{error}</div>
+			<div class="cr__error" role="alert">{error}</div>
 		{/if}
 
 		<form class="cr__form" onsubmit={handleSubmit}>
@@ -135,7 +133,11 @@
 
 			<section class="sec">
 				<span class="sec__label">Model</span>
-				<ModelSelector {providers} bind:provider bind:model disabled={loading} compact />
+				{#if providersStore.error && providersStore.providers.length === 0}
+					<LoadError message={providersStore.error} busy={providersStore.loading} onaction={() => refreshProviders()} />
+				{:else}
+					<ModelSelector providers={providersStore.providers} bind:provider bind:model disabled={loading} compact />
+				{/if}
 			</section>
 
 			<section class="sec">
@@ -696,9 +698,7 @@
 		to { transform: rotate(360deg); }
 	}
 
-	@include md {
-		/* handled by flex already */
-	}
+	@include md {}
 
 	@media (max-width: 768px) {
 		.cr {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tokenizeYaml } from '#lib/utils/yamlHighlight';
+	import { failureMessage } from '#lib/work/errors';
 
 	interface Props {
 		open: boolean;
@@ -24,8 +25,8 @@
 			copied = true;
 			copyError = null;
 			setTimeout(() => { copied = false; }, 1500);
-		} catch {
-			copyError = 'Clipboard unavailable';
+		} catch (err) {
+			copyError = failureMessage('Not copied', err);
 		}
 	}
 

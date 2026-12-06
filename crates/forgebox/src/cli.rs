@@ -1,6 +1,5 @@
-//! Command line parsing: `forgebox <command> [flags]`.
+use std::env::VarError;
 
-/// The usage text, as printed by `forgebox help`.
 pub const USAGE: &str = "ForgeBox \u{2014} Secure AI automation for every team
 
 Usage:
@@ -16,14 +15,10 @@ Commands:
 
 Run 'forgebox <command> --help' for more information on a command.";
 
-/// Which parts of the product a `serve` process runs (specs 14.3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Gateway and worker in one process (the default, specs 14.3.2).
     All,
-    /// HTTP API, WebSocket and dashboard only.
     Gateway,
-    /// Task execution only; no HTTP listener.
     Worker,
 }
 
@@ -46,7 +41,6 @@ impl Role {
     }
 }
 
-/// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Serve {
@@ -65,28 +59,39 @@ pub enum Command {
     Help,
 }
 
-/// Why the command line was rejected.
 #[derive(Debug, PartialEq, Eq)]
 pub enum UsageError {
-    /// No command given.
     Missing,
-    /// Unknown command name.
     Unknown(String),
-    /// A flag or argument problem, with the message for stderr.
     Message(String),
 }
 
-/// `--config`, else `$FORGEBOX_CONFIG`, else `forgebox.yaml`.
-fn default_config(flag: Option<String>, env: Option<String>) -> String {
-    flag.or(env.filter(|p| !p.is_empty()))
-        .unwrap_or_else(|| "forgebox.yaml".to_owned())
+const CONFIG_VARIABLE: &str = "FORGEBOX_CONFIG";
+
+fn default_config(
+    flag: Option<String>,
+    env: Result<String, VarError>,
+) -> Result<String, UsageError> {
+    if let Some(path) = flag {
+        return Ok(path);
+    }
+    match env {
+        Ok(path) if !path.is_empty() => Ok(path),
+        Ok(_) | Err(VarError::NotPresent) => Ok("forgebox.yaml".to_owned()),
+        Err(VarError::NotUnicode(_)) => Err(UsageError::Message(format!(
+            "{CONFIG_VARIABLE} is not valid UTF-8; set it to the path of the config file or pass --config"
+        ))),
+    }
 }
 
 pub fn parse(args: &[String]) -> Result<Command, UsageError> {
-    parse_with_env(args, std::env::var("FORGEBOX_CONFIG").ok())
+    parse_with_env(args, std::env::var(CONFIG_VARIABLE))
 }
 
-fn parse_with_env(args: &[String], env_config: Option<String>) -> Result<Command, UsageError> {
+fn parse_with_env(
+    args: &[String],
+    env_config: Result<String, VarError>,
+) -> Result<Command, UsageError> {
     let Some(name) = args.first() else {
         return Err(UsageError::Missing);
     };
@@ -117,7 +122,7 @@ fn parse_with_env(args: &[String], env_config: Option<String>) -> Result<Command
                 }
             }
             Ok(Command::Serve {
-                config: default_config(config, env_config),
+                config: default_config(config, env_config)?,
                 role,
             })
         }
@@ -146,7 +151,7 @@ fn parse_with_env(args: &[String], env_config: Option<String>) -> Result<Command
                 )
             })?;
             Ok(Command::Run {
-                config: default_config(config, env_config),
+                config: default_config(config, env_config)?,
                 prompt,
                 provider,
                 model,
@@ -160,7 +165,6 @@ fn parse_with_env(args: &[String], env_config: Option<String>) -> Result<Command
     }
 }
 
-/// `--flag=value` into (`--flag`, `Some(value)`).
 fn split_flag(arg: &str) -> (&str, Option<&str>) {
     match arg.split_once('=') {
         Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
@@ -225,7 +229,11 @@ mod tests {
             ),
         ];
         for (input, want) in cases {
-            assert_eq!(parse_with_env(&args(&input), None), want, "{input:?}");
+            assert_eq!(
+                parse_with_env(&args(&input), Err(VarError::NotPresent)),
+                want,
+                "{input:?}"
+            );
         }
     }
 
@@ -240,7 +248,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    parse_with_env(&args(&input), None),
+                    parse_with_env(&args(&input), Err(VarError::NotPresent)),
                     Err(UsageError::Message(_))
                 ),
                 "{input:?}"
@@ -252,7 +260,7 @@ mod tests {
     fn config_precedence_is_flag_then_env_then_default() {
         let serve = |list: &[&str], env: Option<&str>| match parse_with_env(
             &args(list),
-            env.map(str::to_owned),
+            env.map(str::to_owned).ok_or(VarError::NotPresent),
         ) {
             Ok(Command::Serve { config, .. }) => config,
             other => panic!("{other:?}"),
@@ -264,6 +272,32 @@ mod tests {
             serve(&["serve", "--config", "f.yaml"], Some("env.yaml")),
             "f.yaml"
         );
+    }
+
+    #[test]
+    fn a_config_variable_that_is_not_unicode_is_refused_only_when_it_is_needed() {
+        let refused = || {
+            Err(UsageError::Message(
+                "FORGEBOX_CONFIG is not valid UTF-8; set it to the path of the config file or pass --config"
+                    .to_owned(),
+            ))
+        };
+        let cases = [
+            (vec!["serve"], refused()),
+            (vec!["run", "do it"], refused()),
+            (
+                vec!["serve", "--config", "f.yaml"],
+                Ok(Command::Serve {
+                    config: "f.yaml".into(),
+                    role: Role::All,
+                }),
+            ),
+            (vec!["version"], Ok(Command::Version)),
+        ];
+        for (input, want) in cases {
+            let unreadable = Err(VarError::NotUnicode("x".into()));
+            assert_eq!(parse_with_env(&args(&input), unreadable), want, "{input:?}");
+        }
     }
 
     #[test]

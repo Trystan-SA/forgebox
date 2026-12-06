@@ -24,6 +24,7 @@
 	let socket: WebSocket | null = null;
 	let authed = false;
 	let ended = $state<string | null>(null);
+	let problem = $state<string | null>(null);
 
 	function sendSize() {
 		if (!term || !socket || !authed || socket.readyState !== WebSocket.OPEN) return;
@@ -38,6 +39,7 @@
 	function connect() {
 		if (!term) return;
 		ended = null;
+		problem = null;
 		authed = false;
 		const ws = new WebSocket(terminalUrl(window.location, sessionId));
 		ws.binaryType = 'arraybuffer';
@@ -48,13 +50,16 @@
 		ws.onmessage = (event) => {
 			if (typeof event.data === 'string') {
 				const frame = parseServerFrame(event.data);
-				if (frame?.type === 'auth_ok') {
+				if (frame.type === 'auth_ok') {
 					authed = true;
 					term?.focus();
 					sendSize();
-				} else if (frame?.type === 'exit') {
+				} else if (frame.type === 'exit') {
 					exited = true;
 					ended = `Agent exited (${frame.code}).`;
+				} else {
+					console.error('terminal frame unreadable', event.data, frame.reason);
+					problem = `Terminal message not read: ${frame.reason}`;
 				}
 				return;
 			}
@@ -114,6 +119,11 @@
 
 <div class="terminal">
 	<div class="terminal__screen" bind:this={host}></div>
+	{#if problem && !ended}
+		<div class="terminal__ended terminal__ended--problem" role="alert">
+			<span>{problem}</span>
+		</div>
+	{/if}
 	{#if ended}
 		<div class="terminal__ended" role="status">
 			<span>{ended}</span>
@@ -147,6 +157,10 @@
 			font-size: $text-sm;
 			color: $neutral-100;
 			border-top: 1px solid $neutral-700;
+
+			&--problem {
+				color: $error-100;
+			}
 		}
 	}
 </style>

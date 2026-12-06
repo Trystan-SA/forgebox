@@ -13,6 +13,8 @@
 	import { canAddProject } from '#lib/work/projects';
 	import { rememberLocation } from '#lib/work/settingsReturn';
 	import { loadProviders } from '#lib/stores/providers.svelte';
+	import { failureMessage } from '#lib/work/errors';
+	import LoadError from '#lib/components/LoadError.svelte';
 	import type { Snippet } from 'svelte';
 
 	interface Props {
@@ -29,9 +31,6 @@
 		/^\/apps\/[^/]+$/.test(page.url.pathname)
 	);
 	const isFullscreen = $derived(isWorkbench || isEditor);
-	const isFlush = $derived(
-		/^\/agents\/[^/]+\/brain$/.test(page.url.pathname)
-	);
 	afterNavigate((nav) => {
 		if (nav.to) rememberLocation(nav.to.url);
 	});
@@ -43,14 +42,18 @@
 		if (isEditor) sidebarCollapsed = true;
 	});
 
+	async function fetchProjects() {
+		projectsError = null;
+		try {
+			await loadProjects();
+		} catch (err) {
+			projectsError = failureMessage('Projects not loaded', err);
+		}
+	}
+
 	onMount(() => {
-		loadProjects().catch((err) => {
-			projectsError = err instanceof Error ? err.message : 'Projects not loaded';
-		});
-		loadProviders().catch(() => {
-			// Treat fetch failure as "providers configured" so we don't show a
-			// misleading warning indicator on transient API errors.
-		});
+		void fetchProjects();
+		void loadProviders();
 	});
 
 	const navGroups = $derived([
@@ -82,7 +85,9 @@
 <div class="layout">
 	{#if projectsError}
 		<main class="layout__gate">
-			<p class="layout__error">{projectsError}</p>
+			<div class="layout__error">
+				<LoadError message={projectsError} onaction={fetchProjects} />
+			</div>
 		</main>
 	{:else if !projectStore.loaded}
 		<main class="layout__gate"></main>
@@ -106,7 +111,7 @@
 				<Sidebar groups={navGroups} brand={false} bind:collapsed={sidebarCollapsed} />
 			{/if}
 			<div class="layout__main">
-				<main class="layout__content" class:layout__content--fullscreen={isFullscreen} class:layout__content--flush={isFlush}>
+				<main class="layout__content" class:layout__content--fullscreen={isFullscreen}>
 					{#key projectStore.selectedId}
 						{@render children()}
 					{/key}
@@ -134,8 +139,8 @@
 		}
 
 		&__error {
-			font-size: $text-sm;
-			color: $error-600;
+			width: 100%;
+			max-width: 28rem;
 		}
 
 		&__body {
@@ -161,10 +166,6 @@
 			&--fullscreen {
 				padding: 0;
 				overflow: hidden;
-			}
-
-			&--flush {
-				padding: 0;
 			}
 		}
 	}

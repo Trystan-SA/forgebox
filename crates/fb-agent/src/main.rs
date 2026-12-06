@@ -1,8 +1,3 @@
-//! `fb-agent`: the in-VM binary that executes tools inside Firecracker microVMs.
-//!
-//! Listens on vsock port 10000 (TCP `127.0.0.1:10000` when `/dev/vsock` is absent),
-//! serves one request per connection, and shuts down on SIGINT/SIGTERM.
-
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -23,7 +18,6 @@ enum Listener {
     Tcp(TcpListener),
 }
 
-/// Listens on vsock inside a Firecracker VM; falls back to TCP on localhost for development.
 fn listen(port: u32) -> anyhow::Result<Listener> {
     if Path::new("/dev/vsock").exists() {
         let listener = VsockListener::bind(VsockAddr::new(VMADDR_CID_ANY, port))

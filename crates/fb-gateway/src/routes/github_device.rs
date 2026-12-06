@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::status_body;
-use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
+use crate::http::{ApiError, ApiResult, cause, decode_body, json_response, nullable};
 use crate::state::{AppState, Manager, SharedApp};
 
 const NOT_FOUND: &str = "GitHub connection not found";
@@ -40,11 +40,32 @@ pub(super) fn seal_handle(
     secret_box.encrypt(plain.as_bytes())
 }
 
-pub(super) fn open_handle(secret_box: &SecretBox, handle: &str, now: u64) -> Option<Secret> {
-    let plain = String::from_utf8(secret_box.decrypt(handle).ok()?).ok()?;
-    let (expires_at, device_code) = plain.split_once(':')?;
-    let expires_at: u64 = expires_at.parse().ok()?;
-    (now < expires_at && !device_code.is_empty()).then(|| Secret::new(device_code))
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HandleRefused {
+    #[error("it was not sealed by this server: {0}")]
+    Sealed(#[source] fb_crypto::Error),
+    #[error("it does not hold an expiry and a device code")]
+    Shape,
+    #[error("it has expired")]
+    Expired,
+}
+
+pub(super) fn open_handle(
+    secret_box: &SecretBox,
+    handle: &str,
+    now: u64,
+) -> Result<Secret, HandleRefused> {
+    let plain = secret_box.decrypt(handle).map_err(HandleRefused::Sealed)?;
+    let plain = String::from_utf8(plain).map_err(|_| HandleRefused::Shape)?;
+    let (expires_at, device_code) = plain.split_once(':').ok_or(HandleRefused::Shape)?;
+    let expires_at: u64 = expires_at.parse().map_err(|_| HandleRefused::Shape)?;
+    if device_code.is_empty() {
+        return Err(HandleRefused::Shape);
+    }
+    if now >= expires_at {
+        return Err(HandleRefused::Expired);
+    }
+    Ok(Secret::new(device_code))
 }
 
 fn secret_box(state: &AppState) -> Result<&SecretBox, ApiError> {
@@ -61,16 +82,6 @@ fn shared(state: &AppState) -> Result<&SharedApp, ApiError> {
         .shared_app
         .as_ref()
         .ok_or_else(|| ApiError::conflict(NOT_SHARED))
-}
-
-fn upstream(err: &fb_github::Error, call: &'static str) -> ApiError {
-    tracing::error!(error = %err, "{call}");
-    ApiError::new(StatusCode::BAD_GATEWAY, UPSTREAM)
-}
-
-fn failed(err: &fb_storage::Error, message: &'static str) -> ApiError {
-    tracing::error!(error = %err, "{message}");
-    ApiError::internal(message)
 }
 
 #[derive(Serialize)]
@@ -101,12 +112,9 @@ pub(super) async fn start(State(state): State<AppState>, _manager: Manager) -> A
         .github
         .start_device(&app.client_id)
         .await
-        .map_err(|err| upstream(&err, "start the GitHub sign-in"))?;
-    let handle =
-        seal_handle(secret_box, &device.device_code, device.expires_in, now()).map_err(|err| {
-            tracing::error!(error = %err, "seal the GitHub sign-in");
-            ApiError::internal("failed to start the GitHub sign-in")
-        })?;
+        .map_err(|err| ApiError::bad_gateway(UPSTREAM, &err))?;
+    let handle = seal_handle(secret_box, &device.device_code, device.expires_in, now())
+        .map_err(|err| ApiError::internal("failed to start the GitHub sign-in", &err))?;
     Ok(json_response(
         StatusCode::OK,
         &json!({
@@ -137,13 +145,13 @@ pub(super) async fn poll(
         return Err(ApiError::bad_request("handle is required"));
     }
     let device_code = open_handle(secret_box, req.handle.trim(), now())
-        .ok_or_else(|| ApiError::bad_request(BAD_HANDLE))?;
+        .map_err(|refused| ApiError::bad_request(format!("{BAD_HANDLE}: {}", cause(&refused))))?;
     let sign = state
         .deps
         .github
         .poll_device(&app.client_id, &device_code)
         .await
-        .map_err(|err| upstream(&err, "check the GitHub sign-in"))?;
+        .map_err(|err| ApiError::bad_gateway(UPSTREAM, &err))?;
     let status = match sign {
         Sign::Pending => "pending",
         Sign::SlowDown => "slow_down",
@@ -165,13 +173,10 @@ async fn connect(
         .github
         .account(token)
         .await
-        .map_err(|err| upstream(&err, "read the GitHub account"))?;
+        .map_err(|err| ApiError::bad_gateway(UPSTREAM, &err))?;
     let token_sealed = secret_box
         .encrypt(token.expose().as_bytes())
-        .map_err(|err| {
-            tracing::error!(error = %err, "seal the GitHub token");
-            ApiError::internal("failed to store the GitHub connection")
-        })?;
+        .map_err(|err| ApiError::internal("failed to store the GitHub connection", &err))?;
     let connection = GitHubConnection {
         id: uuid::Uuid::new_v4().to_string(),
         github_id: account.id,
@@ -185,7 +190,7 @@ async fn connect(
         .github_connections
         .save_github_connection(&connection)
         .await
-        .map_err(|err| failed(&err, "failed to store the GitHub connection"))?;
+        .map_err(|err| ApiError::internal("failed to store the GitHub connection", &err))?;
     Ok(json_response(
         StatusCode::OK,
         &json!({ "status": "connected", "login": account.login }),
@@ -219,7 +224,10 @@ pub(super) async fn list(State(state): State<AppState>, _manager: Manager) -> Ap
                 .collect();
             Ok(json_response(StatusCode::OK, &views))
         }
-        Err(err) => Err(failed(&err, "failed to list GitHub connections")),
+        Err(err) => Err(ApiError::internal(
+            "failed to list GitHub connections",
+            &err,
+        )),
     }
 }
 
@@ -239,7 +247,10 @@ pub(super) async fn remove(
             &status_body(&[("status", "deleted")]),
         )),
         Ok(false) => Err(ApiError::not_found(NOT_FOUND)),
-        Err(err) => Err(failed(&err, "failed to delete GitHub connection")),
+        Err(err) => Err(ApiError::internal(
+            "failed to delete GitHub connection",
+            &err,
+        )),
     }
 }
 
@@ -258,12 +269,17 @@ mod tests {
         let secrets = secret_box();
         let handle = seal_handle(&secrets, &Secret::new("dev:code"), 900, 1_000).unwrap();
         assert!(!handle.contains("dev"));
-        for (at, opens) in [(1_000, true), (1_899, true), (1_900, false), (5_000, false)] {
-            let opened = open_handle(&secrets, &handle, at);
-            assert_eq!(opened.is_some(), opens, "{at}");
-            if let Some(code) = opened {
-                assert_eq!(code.expose(), "dev:code");
-            }
+        for at in [1_000, 1_899] {
+            let opened = open_handle(&secrets, &handle, at).unwrap();
+            assert_eq!(opened.expose(), "dev:code", "{at}");
+        }
+        for at in [1_900, 5_000] {
+            let refused = open_handle(&secrets, &handle, at).unwrap_err();
+            assert!(
+                matches!(refused, HandleRefused::Expired),
+                "{at}: {refused:?}"
+            );
+            assert_eq!(refused.to_string(), "it has expired");
         }
     }
 
@@ -272,14 +288,25 @@ mod tests {
     #[case::not_sealed("1900:dev-code")]
     #[case::garbage("AAAA")]
     fn a_handle_that_was_not_sealed_here_does_not_open(#[case] handle: &str) {
-        assert!(open_handle(&secret_box(), handle, 1_000).is_none());
+        let refused = open_handle(&secret_box(), handle, 1_000).unwrap_err();
+        assert!(matches!(refused, HandleRefused::Sealed(_)), "{refused:?}");
+        assert!(
+            refused
+                .to_string()
+                .starts_with("it was not sealed by this server: "),
+            "{refused}"
+        );
     }
 
     #[test]
     fn a_handle_sealed_with_another_key_does_not_open() {
         let handle = seal_handle(&secret_box(), &Secret::new("dev-code"), 900, 1_000).unwrap();
         let other = SecretBox::new(&[8u8; 32]).unwrap();
-        assert!(open_handle(&other, &handle, 1_000).is_none());
+        let refused = open_handle(&other, &handle, 1_000).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "it was not sealed by this server: decrypt: message authentication failed"
+        );
     }
 
     #[rstest]
@@ -289,6 +316,11 @@ mod tests {
     fn a_sealed_text_of_another_shape_does_not_open(#[case] plain: &str) {
         let secrets = secret_box();
         let handle = secrets.encrypt(plain.as_bytes()).unwrap();
-        assert!(open_handle(&secrets, &handle, 1_000).is_none());
+        let refused = open_handle(&secrets, &handle, 1_000).unwrap_err();
+        assert!(matches!(refused, HandleRefused::Shape), "{refused:?}");
+        assert_eq!(
+            refused.to_string(),
+            "it does not hold an expiry and a device code"
+        );
     }
 }

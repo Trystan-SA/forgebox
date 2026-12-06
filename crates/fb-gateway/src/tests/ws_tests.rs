@@ -1,10 +1,9 @@
-//! WebSocket protocol (specs 4.0.0) over a real socket.
-
 use std::time::Duration;
 
 use fb_events::Event;
 use futures::{SinkExt, StreamExt};
-use serde_json::json;
+use rstest::rstest;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -87,7 +86,6 @@ async fn authenticated_client_receives_events_for_its_token_only() {
         next_text(&mut mine).await,
         r#"{"type":"task.updated","payload":{"id":"t1"}}"#
     );
-    // The other connection saw nothing: its next frame is its own event.
     app.bus
         .send(Event::new("notification", "tok:beta"))
         .await
@@ -115,6 +113,50 @@ async fn first_message_must_be_a_valid_auth() {
     expect_auth_close(&mut socket).await;
 }
 
+#[rstest]
+#[case::not_an_auth(
+    json!({"type": "pong"}).to_string(),
+    "the first message must be of type auth, not \"pong\""
+)]
+#[case::empty_token(
+    json!({"type": "auth", "payload": {"token": ""}}).to_string(),
+    "the auth token is empty"
+)]
+#[case::no_payload(
+    json!({"type": "auth"}).to_string(),
+    "the auth payload must be {\"token\": \"...\"}: invalid type: null, expected struct AuthPayload"
+)]
+#[case::token_not_text(
+    json!({"type": "auth", "payload": {"token": 5}}).to_string(),
+    "the auth payload must be {\"token\": \"...\"}: invalid type: integer `5`, expected a string"
+)]
+#[case::not_json(
+    "not json".to_owned(),
+    "the first message is not a JSON envelope: expected ident at line 1 column 2"
+)]
+#[tokio::test]
+async fn a_refused_handshake_says_why_before_closing_4001(
+    #[case] first: String,
+    #[case] reason: &str,
+) {
+    let app = TestApp::new();
+    let mut socket = connect(&app).await;
+    socket.send(Message::text(first)).await.unwrap();
+
+    let refusal: Value = serde_json::from_str(&next_text(&mut socket).await).unwrap();
+    assert_eq!(
+        refusal,
+        json!({"type": "auth_error", "payload": {"error": reason}})
+    );
+    match timeout(WAIT, socket.next()).await.unwrap() {
+        Some(Ok(Message::Close(Some(frame)))) => {
+            assert_eq!(frame.code, CloseCode::from(4001));
+            assert_eq!(frame.reason.as_str(), reason);
+        }
+        other => panic!("expected close 4001, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn garbage_and_pongs_after_auth_are_ignored() {
     let app = TestApp::new();
@@ -122,7 +164,6 @@ async fn garbage_and_pongs_after_auth_are_ignored() {
     socket.send(Message::text("garbage")).await.unwrap();
     send_json(&mut socket, json!({"type": "pong"})).await;
     send_json(&mut socket, json!({"type": "unknown", "payload": 1})).await;
-    // tool_approval without an approvals service is ignored too.
     send_json(
         &mut socket,
         json!({"type": "tool_approval", "payload": {"approval_id": "x", "decision": "approve"}}),

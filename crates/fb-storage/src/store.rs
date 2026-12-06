@@ -1,9 +1,3 @@
-//! The PostgreSQL store: connection pool, plugin identity, migrations.
-//!
-//! One pool backs every responsibility (specs 2.2.3). The store holds no
-//! other state, so any number of processes can use the same database
-//! (specs 14.2.1).
-
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,27 +8,16 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use crate::error::{Error, Result};
 use crate::migrate;
 
-/// Upper bound of pooled connections. The Go pool was bounded the same way so
-/// a burst of requests cannot open unlimited connections.
 pub const MAX_CONNECTIONS: u32 = 25;
-/// Connections kept open when idle.
 pub const MIN_CONNECTIONS: u32 = 5;
-/// Age after which a pooled connection is recycled.
 pub const MAX_CONNECTION_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
-/// PostgreSQL storage for ForgeBox.
-///
-/// Implements every store trait of `fb-sdk` (`TaskStore`, `SessionStore`,
-/// `AuditStore`, `UserStore`, `AutomationStore`, `AppStore`, `ProviderStore`,
-/// `AgentStore`, hence `StoragePlugin`) and `BrainStore`.
 #[derive(Debug, Clone)]
 pub struct PgStore {
     pub(crate) pool: PgPool,
 }
 
 impl PgStore {
-    /// Opens the pool for `dsn`, checks the connection and runs the
-    /// migrations.
     pub async fn connect(dsn: &str) -> Result<Self> {
         let pool = PgPoolOptions::new()
             .max_connections(MAX_CONNECTIONS)
@@ -49,22 +32,18 @@ impl PgStore {
         Ok(store)
     }
 
-    /// Wraps an existing pool. Does not migrate; call [`PgStore::migrate`].
     pub fn from_pool(pool: PgPool) -> Self {
         Self { pool }
     }
 
-    /// Applies the idempotent migrations (see [`crate::MIGRATIONS`]).
     pub async fn migrate(&self) -> Result<()> {
         migrate::run(&self.pool).await
     }
 
-    /// The underlying pool.
     pub fn pool(&self) -> &PgPool {
         &self.pool
     }
 
-    /// Closes the pool once in-flight queries finish.
     pub async fn close(&self) {
         self.pool.close().await;
     }
@@ -80,7 +59,6 @@ impl Plugin for PgStore {
         "1.0.0"
     }
 
-    /// No-op; configuration is handled in [`PgStore::connect`].
     async fn init(&self, _config: Map<String, Value>) -> fb_sdk::Result<()> {
         Ok(())
     }
@@ -119,8 +97,8 @@ mod tests {
     }
 
     #[test]
-    fn store_is_a_storage_plugin_and_brain_store() {
-        fn assert_storage<T: fb_sdk::StoragePlugin + fb_sdk::BrainStore>() {}
+    fn store_is_a_storage_plugin() {
+        fn assert_storage<T: fb_sdk::StoragePlugin>() {}
         assert_storage::<PgStore>();
     }
 }

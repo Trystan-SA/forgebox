@@ -1,5 +1,3 @@
-//! The server: router, middleware stack, listener, graceful shutdown.
-
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -17,32 +15,22 @@ use crate::ports::EventSource;
 use crate::routes;
 use crate::state::{AppState, Deps};
 
-/// Time given to in-flight requests after shutdown starts.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
-/// Longest a request may take to be answered (Go `WriteTimeout`).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-/// Largest request body accepted. Go had no limit; an unbounded body is a
-/// memory exhaustion vector.
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Server failures.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The listen address could not be bound.
     #[error("listen on {addr}: {source}")]
     Bind {
-        /// Address that was requested.
         addr: String,
-        /// Underlying error.
         #[source]
         source: std::io::Error,
     },
-    /// The HTTP server failed.
     #[error("http: {0}")]
     Serve(#[source] std::io::Error),
 }
 
-/// The gateway: HTTP API, WebSocket hub and dashboard.
 pub struct Server {
     listen_addr: String,
     state: AppState,
@@ -50,9 +38,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// Builds a server. `events` feeds the WebSocket hub (a
-    /// `fb_events::Subscription` in production); `listen_addr` is
-    /// `host:port` or Go-style `:port` (all interfaces).
     pub fn new(listen_addr: impl Into<String>, events: Box<dyn EventSource>, deps: Deps) -> Self {
         let (hub, hub_task) = Hub::new(events, 0);
         Self {
@@ -62,14 +47,10 @@ impl Server {
         }
     }
 
-    /// The router (with state applied) and the hub loop that must be running
-    /// for WebSocket clients to receive events. [`Server::run`] does both.
     pub fn into_parts(self) -> (Router, HubTask) {
         (build_router(self.state), self.hub_task)
     }
 
-    /// Serves until `shutdown` is cancelled, then stops accepting, gives
-    /// in-flight requests [`SHUTDOWN_GRACE`], and returns.
     pub async fn run(self, shutdown: CancellationToken) -> Result<(), Error> {
         let addr = normalize_listen_addr(&self.listen_addr);
         let listener = TcpListener::bind(&addr)
@@ -109,7 +90,6 @@ impl Server {
     }
 }
 
-/// `:8420` listens on all interfaces, as Go's `ListenAndServe` does.
 pub fn normalize_listen_addr(addr: &str) -> String {
     if addr.starts_with(':') {
         format!("0.0.0.0{addr}")

@@ -1,12 +1,10 @@
 @use 'variables' as *;
 
-// --- Responsive ---
 @mixin sm { @media (min-width: $bp-sm) { @content; } }
 @mixin md { @media (min-width: $bp-md) { @content; } }
 @mixin lg { @media (min-width: $bp-lg) { @content; } }
 @mixin xl { @media (min-width: $bp-xl) { @content; } }
 
-// --- Layout ---
 @mixin flex-center {
 	display: flex;
 	align-items: center;
@@ -19,7 +17,6 @@
 	justify-content: space-between;
 }
 
-// --- Components ---
 @mixin card {
 	background: $neutral-0;
 	border: 1px solid $neutral-200;
@@ -89,7 +86,6 @@
 	border-radius: $radius-full;
 }
 
-// --- Scrollbar ---
 @mixin scrollbar-thin {
 	scrollbar-width: thin;
 	scrollbar-color: $neutral-300 transparent;
@@ -106,7 +102,6 @@
 	}
 }
 
-// --- Truncate ---
 @mixin truncate {
 	overflow: hidden;
 	text-overflow: ellipsis;

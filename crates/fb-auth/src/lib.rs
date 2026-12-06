@@ -1,28 +1,33 @@
-//! Password hashing utilities (bcrypt, compatible with the Go `internal/auth`).
-
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// bcrypt cost used for new hashes (Go `bcrypt.DefaultCost`).
 const DEFAULT_COST: u32 = 10;
 
-/// Errors from password hashing.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// bcrypt rejected the password or failed to hash it.
     #[error("hash password: {0}")]
     Hash(#[source] bcrypt::BcryptError),
+    #[error("the stored password hash cannot be checked: {0}")]
+    Verify(String),
 }
 
-/// Returns a bcrypt hash of `password`.
 pub fn hash_password(password: &str) -> Result<String, Error> {
     bcrypt::hash(password, DEFAULT_COST).map_err(Error::Hash)
 }
 
-/// Reports whether `password` matches the bcrypt `hash`; malformed hashes yield `false`.
-#[must_use]
-pub fn check_password(hash: &str, password: &str) -> bool {
-    bcrypt::verify(password, hash).unwrap_or(false)
+pub fn check_password(hash: &str, password: &str) -> Result<bool, Error> {
+    bcrypt::verify(password, hash).map_err(|err| Error::Verify(unreadable(&err)))
+}
+
+fn unreadable(err: &bcrypt::BcryptError) -> String {
+    use bcrypt::BcryptError;
+    match err {
+        BcryptError::InvalidHash(_) => "it is not a bcrypt hash".to_owned(),
+        BcryptError::InvalidPrefix(_) => "its prefix is not 2a, 2b, 2x or 2y".to_owned(),
+        BcryptError::InvalidCost(_) => "its cost is not a number".to_owned(),
+        BcryptError::InvalidBase64(_) => "its salt or digest is not bcrypt base64".to_owned(),
+        other => other.to_string(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,19 +131,38 @@ mod tests {
         ];
         for (name, pw, check, want) in cases {
             let hash = hash_password(pw).unwrap();
-            assert_eq!(check_password(&hash, check), want, "{name}");
+            assert_eq!(check_password(&hash, check).unwrap(), want, "{name}");
         }
     }
 
-    #[test]
-    fn check_password_invalid_hash() {
-        assert!(!check_password("not-a-valid-bcrypt-hash", "anything"));
+    #[rstest]
+    #[case::not_bcrypt("not-a-valid-bcrypt-hash", "it is not a bcrypt hash")]
+    #[case::empty("", "it is not a bcrypt hash")]
+    #[case::truncated("$2a$10$r0oow.lQh4DqbHy0nWpuC", "it is not a bcrypt hash")]
+    #[case::unknown_prefix(
+        "$9z$10$r0oow.lQh4DqbHy0nWpuC.nKTj4KnPlphv.95akKFvVjP49eTo.K.",
+        "its prefix is not 2a, 2b, 2x or 2y"
+    )]
+    #[case::cost_not_a_number(
+        "$2a$xx$r0oow.lQh4DqbHy0nWpuC.nKTj4KnPlphv.95akKFvVjP49eTo.K.",
+        "its cost is not a number"
+    )]
+    fn a_hash_that_cannot_be_read_is_an_error_that_never_shows_the_hash(
+        #[case] hash: &str,
+        #[case] reason: &str,
+    ) {
+        let err = check_password(hash, "anything").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("the stored password hash cannot be checked: {reason}")
+        );
+        assert!(std::error::Error::source(&err).is_none());
     }
 
     #[test]
     fn verifies_hashes_produced_by_go() {
-        assert!(check_password(GO_HASH, "correct-horse-battery-staple"));
-        assert!(!check_password(GO_HASH, "wrong"));
-        assert!(check_password(GO_HASH_UNICODE, "пароль123"));
+        assert!(check_password(GO_HASH, "correct-horse-battery-staple").unwrap());
+        assert!(!check_password(GO_HASH, "wrong").unwrap());
+        assert!(check_password(GO_HASH_UNICODE, "пароль123").unwrap());
     }
 }

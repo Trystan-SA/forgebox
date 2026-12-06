@@ -1,6 +1,3 @@
-// Global toast queue used for transient user feedback (save confirmations,
-// non-fatal errors). Mount <Toasts /> once in the app layout to render them;
-// call `pushToast` from anywhere to enqueue a message.
 export type ToastKind = 'success' | 'error' | 'info';
 
 export interface Toast {

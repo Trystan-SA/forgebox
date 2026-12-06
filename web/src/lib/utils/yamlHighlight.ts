@@ -1,15 +1,3 @@
-// YAML syntax highlighter for read-only previews in the dashboard.
-//
-// This is NOT a YAML parser — it does not validate structure, handle flow
-// style, anchors, multi-document streams, or block scalars robustly. It is a
-// deliberately small line-oriented tokenizer whose only job is to colorize the
-// YAML served by the backend (e.g. GET /automations/{id}/yaml) so a reader can
-// scan the document visually.
-//
-// Used by: `YamlPreviewModal.svelte` and any future "preview as YAML" modals
-// for apps, agents, or other backend-owned resources. The backend is always
-// the source of truth for the YAML format itself — this file only colors the
-// output it returns.
 export type YamlTokKind =
 	| 'indent'
 	| 'marker'

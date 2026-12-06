@@ -3,7 +3,9 @@
 	import type { WorkbenchSession } from '#lib/api/types';
 	import { getWorkbenchSession, startWorkbenchSession, stopWorkbenchSession } from '#lib/api/client';
 	import Terminal from '#lib/components/work/Terminal.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { extendStreak, failureMessage, NO_STREAK } from '#lib/work/errors';
 	import {
 		canStart,
 		canStop,
@@ -26,24 +28,26 @@
 	let loading = $state(true);
 	let busy = $state(false);
 	let retry = $state(0);
-	let failed = false;
+	let streak = NO_STREAK;
+	let loadError = $state<string | null>(null);
+	let refreshError = $state<string | null>(null);
 
 	const steps = $derived(stepStatuses(session));
 	const failedStep = $derived(failure(session));
 
-	function message(err: unknown, fallback: string): string {
-		return err instanceof Error ? err.message : fallback;
-	}
-
-	onMount(async () => {
+	async function load() {
+		loading = true;
+		loadError = null;
 		try {
 			session = await getWorkbenchSession(unitId);
 		} catch (err) {
-			pushToast(message(err, 'Session not loaded'), 'error', 5000);
+			loadError = failureMessage('Session not loaded', err);
 		} finally {
 			loading = false;
 		}
-	});
+	}
+
+	onMount(load);
 
 	$effect(() => {
 		retry;
@@ -52,10 +56,13 @@
 		const timer = setTimeout(async () => {
 			try {
 				session = await getWorkbenchSession(unitId);
-				failed = false;
+				streak = NO_STREAK;
+				refreshError = null;
 			} catch (err) {
-				if (!failed) pushToast(message(err, 'Session not loaded'), 'error', 5000);
-				failed = true;
+				refreshError = failureMessage('Session not refreshed', err);
+				const next = extendStreak(streak);
+				streak = next.streak;
+				if (next.toast) pushToast(refreshError, 'error', 5000);
 				retry += 1;
 			}
 		}, delay);
@@ -67,7 +74,7 @@
 		try {
 			session = await startWorkbenchSession(unitId);
 		} catch (err) {
-			pushToast(message(err, 'Not started'), 'error', 5000);
+			pushToast(failureMessage('Not started', err), 'error', 5000);
 		} finally {
 			busy = false;
 		}
@@ -78,7 +85,7 @@
 		try {
 			session = await stopWorkbenchSession(unitId);
 		} catch (err) {
-			pushToast(message(err, 'Not stopped'), 'error', 5000);
+			pushToast(failureMessage('Not stopped', err), 'error', 5000);
 		} finally {
 			busy = false;
 		}
@@ -88,6 +95,8 @@
 <section class="session" aria-label="Session">
 	{#if loading}
 		<p class="session__note">Loading</p>
+	{:else if loadError}
+		<LoadError message={loadError} onaction={load} />
 	{:else}
 		<header class="session__bar">
 			{#if canStart(session)}
@@ -102,6 +111,10 @@
 				</a>
 			{/if}
 		</header>
+
+		{#if refreshError}
+			<p class="session__refresh-error" role="status">{refreshError}. Retrying.</p>
+		{/if}
 
 		{#if failedStep}
 			<div class="session__failed" role="alert">
@@ -169,6 +182,11 @@
 		&__open {
 			margin-left: auto;
 			text-decoration: none;
+		}
+
+		&__refresh-error {
+			font-size: $text-xs;
+			color: $error-700;
 		}
 
 		&__failed {

@@ -1,5 +1,3 @@
-//! `file_write` tool: creates or overwrites a file, creating parent directories.
-
 use async_trait::async_trait;
 use serde::Deserialize;
 use tokio::fs::{DirBuilder, OpenOptions};
@@ -8,7 +6,6 @@ use tokio::io::AsyncWriteExt;
 use super::gofs::{dir, path_error, reason};
 use super::{CancellationToken, Tool, ToolError, ToolResult, parse_input};
 
-/// Creates or overwrites files.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FileWriteTool;
 
@@ -62,7 +59,6 @@ impl Tool for FileWriteTool {
     }
 }
 
-/// `os.WriteFile(path, data, 0o644)`: create or truncate.
 pub(crate) async fn write_file(path: &str, data: &[u8]) -> std::io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)

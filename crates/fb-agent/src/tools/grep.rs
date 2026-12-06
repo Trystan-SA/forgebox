@@ -1,13 +1,10 @@
-//! `grep` tool: searches file contents by shelling out to ripgrep (`rg`).
-
 use async_trait::async_trait;
 use serde::Deserialize;
 use tokio::process::Command;
 
-use super::bash::run_captured;
+use super::bash::{Captured, run_captured};
 use super::{CancellationToken, Tool, ToolError, ToolResult, parse_input};
 
-/// Searches file contents using ripgrep.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GrepTool;
 
@@ -17,7 +14,6 @@ struct Input {
     pattern: String,
     path: String,
     glob: String,
-    /// File type filter (for example `go`, `py`).
     r#type: String,
 }
 
@@ -54,16 +50,29 @@ impl Tool for GrepTool {
 
         let out = run_captured(cmd, ctx).await;
         if !out.success {
-            if out.code == 1 {
+            if out.code == 1 && out.problems.is_empty() {
                 return Ok(ToolResult::ok("no matches found"));
             }
-            return Ok(ToolResult::error(format!(
-                "grep error: {}",
-                String::from_utf8_lossy(&out.stderr)
-            )));
+            return Ok(ToolResult::error(format!("grep error: {}", failure(&out))));
         }
         Ok(ToolResult::ok(String::from_utf8_lossy(&out.stdout)))
     }
+}
+
+fn failure(out: &Captured) -> String {
+    let mut reasons = Vec::new();
+    if out.killed {
+        reasons.push("cancelled, rg was killed".to_owned());
+    }
+    reasons.extend(out.problems.iter().cloned());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !stderr.trim().is_empty() {
+        reasons.push(stderr.into_owned());
+    }
+    if reasons.is_empty() {
+        return format!("rg exited with code {} and printed nothing", out.code);
+    }
+    reasons.join("\n")
 }
 
 #[cfg(test)]
@@ -100,6 +109,35 @@ mod tests {
     async fn invalid_json_is_hard_error() {
         let res = GrepTool.execute(&CancellationToken::new(), b"{bad").await;
         assert!(res.is_err());
+    }
+
+    #[rstest::rstest]
+    #[case::not_started(
+        -1,
+        false,
+        &["rg could not start: No such file or directory (os error 2)"],
+        "",
+        "rg could not start: No such file or directory (os error 2)"
+    )]
+    #[case::cancelled(-1, true, &[], "", "cancelled, rg was killed")]
+    #[case::stderr(2, false, &[], "regex parse error\n", "regex parse error\n")]
+    #[case::silent(2, false, &[], "", "rg exited with code 2 and printed nothing")]
+    fn a_failed_search_says_why(
+        #[case] code: i32,
+        #[case] killed: bool,
+        #[case] problems: &[&str],
+        #[case] stderr: &str,
+        #[case] expected: &str,
+    ) {
+        let out = Captured {
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+            code,
+            success: false,
+            killed,
+            problems: problems.iter().map(|p| (*p).to_owned()).collect(),
+        };
+        assert_eq!(failure(&out), expected);
     }
 
     #[tokio::test]

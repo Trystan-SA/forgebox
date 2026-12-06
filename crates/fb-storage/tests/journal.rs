@@ -1,4 +1,3 @@
-//! Queue, claim, journal and approval tests against a live PostgreSQL.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -108,7 +107,6 @@ async fn only_one_worker_wins_a_claim() {
 async fn heartbeat_and_journal_are_fenced_by_the_claim() {
     let s = store().await;
     let task_id = pending_task(&s).await;
-    // Not claimed yet: nothing can be written.
     let err = s
         .append_step(&step(
             &task_id,
@@ -185,7 +183,6 @@ async fn finish_derives_the_totals_from_the_steps() {
     assert_eq!(task.result, "done");
     assert_eq!((task.tokens_in, task.tokens_out), (9, 3));
     assert!((task.cost - 0.75).abs() < f64::EPSILON);
-    // A finished task cannot be written to nor claimed again.
     assert!(!s.finish(&task_id, "w-1", &outcome).await.unwrap());
     assert!(s.claim(&task_id, "w-3").await.unwrap().is_none());
 }
@@ -223,7 +220,6 @@ async fn a_lost_worker_is_interrupted_and_its_task_claimable_again() {
         s.get_task(&task_id).await.unwrap().status,
         TaskStatus::Interrupted
     );
-    // The old worker is fenced out.
     assert!(!s.heartbeat(&task_id, "w-1").await.unwrap());
     assert!(
         s.append_step(&step(
@@ -249,7 +245,6 @@ async fn a_lost_worker_is_interrupted_and_its_task_claimable_again() {
         .unwrap();
     assert!(!again.contains(&task_id));
 
-    // Resumable: claimed again by any worker, journal intact.
     let resumed = s.claim(&task_id, "w-3").await.unwrap().unwrap();
     assert_eq!(resumed.id, task_id);
     assert_eq!(s.list_steps(&task_id).await.unwrap().len(), steps.len());

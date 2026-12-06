@@ -2,11 +2,9 @@
 @use 'mixins' as *;
 @use 'reset';
 
-// --- Base element styles ---
 h1 { font-size: $text-2xl; font-weight: $font-bold; color: $neutral-900; }
 h2 { font-size: $text-lg; font-weight: $font-semibold; color: $neutral-900; }
 
-// --- Utility classes (minimal set) ---
 .btn-primary {
 	@include btn;
 	background: $primary-600;

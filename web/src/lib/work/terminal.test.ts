@@ -46,15 +46,20 @@ describe('parseServerFrame', () => {
 		['{"type":"auth_ok"}', { type: 'auth_ok' }],
 		['{"type":"exit","payload":{"code":0}}', { type: 'exit', code: 0 }],
 		['{"type":"exit","payload":{"code":130}}', { type: 'exit', code: 130 }],
-		['{"type":"exit"}', null],
-		['{"type":"exit","payload":{"code":"x"}}', null],
-		['{"type":"other","payload":{}}', null],
-		['not json', null],
-		['null', null],
-		['42', null],
-		['', null]
+		['{"type":"exit"}', { type: 'unreadable', reason: 'exit without a code' }],
+		['{"type":"exit","payload":{"code":"x"}}', { type: 'unreadable', reason: 'exit without a code' }],
+		['{"type":"other","payload":{}}', { type: 'unreadable', reason: 'unknown type "other"' }],
+		['{"payload":{}}', { type: 'unreadable', reason: 'unknown type "undefined"' }],
+		['null', { type: 'unreadable', reason: 'not an object' }],
+		['42', { type: 'unreadable', reason: 'not an object' }]
 	])('%s', (text, expected) => {
 		expect(parseServerFrame(text)).toEqual(expected);
+	});
+
+	it.each([['not json'], ['']])('gives the parser reason for %j', (text) => {
+		const frame = parseServerFrame(text);
+		expect(frame.type).toBe('unreadable');
+		expect(frame.type === 'unreadable' && frame.reason.length > 0).toBe(true);
 	});
 });
 

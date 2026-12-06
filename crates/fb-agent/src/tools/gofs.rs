@@ -1,13 +1,9 @@
-//! Helpers reproducing Go's `path/filepath` and `os` error text on Unix.
-
 use std::io;
 
-/// Formats an I/O error like Go's `*PathError`: `op path: lower-case reason`.
 pub(crate) fn path_error(op: &str, path: &str, err: &io::Error) -> String {
     format!("{op} {path}: {}", reason(err))
 }
 
-/// Go's `syscall.Errno` text: the libc message, lower-cased, without Rust's suffix.
 pub(crate) fn reason(err: &io::Error) -> String {
     let text = err.to_string();
     let text = match text.rfind(" (os error ") {
@@ -21,7 +17,6 @@ pub(crate) fn reason(err: &io::Error) -> String {
     }
 }
 
-/// `filepath.Clean`.
 pub(crate) fn clean(path: &str) -> String {
     if path.is_empty() {
         return ".".to_string();
@@ -49,7 +44,6 @@ pub(crate) fn clean(path: &str) -> String {
     }
 }
 
-/// `filepath.Join` for two elements.
 pub(crate) fn join(a: &str, b: &str) -> String {
     let parts: Vec<&str> = [a, b].into_iter().filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {
@@ -59,7 +53,6 @@ pub(crate) fn join(a: &str, b: &str) -> String {
     }
 }
 
-/// `filepath.Split`: directory (with trailing separator) and file name.
 pub(crate) fn split(path: &str) -> (&str, &str) {
     match path.rfind('/') {
         Some(i) => path.split_at(i + 1),
@@ -67,12 +60,10 @@ pub(crate) fn split(path: &str) -> (&str, &str) {
     }
 }
 
-/// `filepath.Dir`.
 pub(crate) fn dir(path: &str) -> String {
     clean(split(path).0)
 }
 
-/// Syntax error in a glob pattern (`filepath.ErrBadPattern`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("syntax error in pattern")]
 pub(crate) struct BadPattern;
@@ -81,7 +72,6 @@ fn has_meta(path: &str) -> bool {
     path.contains(['*', '?', '[', '\\'])
 }
 
-/// `filepath.Match` on Unix.
 pub(crate) fn matches(pattern: &str, name: &str) -> Result<bool, BadPattern> {
     let mut pattern: &[char] = &pattern.chars().collect::<Vec<_>>();
     let mut name: &[char] = &name.chars().collect::<Vec<_>>();
@@ -168,7 +158,6 @@ fn get_esc(chunk: &[char]) -> Result<(char, &[char]), BadPattern> {
     Ok((r, rest))
 }
 
-/// Returns the unmatched remainder of `s` when `chunk` matches its prefix.
 fn match_chunk<'a>(
     mut chunk: &[char],
     mut s: &'a [char],
@@ -244,12 +233,33 @@ fn match_chunk<'a>(
     Ok(if failed { None } else { Some(s) })
 }
 
-/// `filepath.Glob` on Unix.
-pub(crate) fn glob(pattern: &str) -> Result<Vec<String>, BadPattern> {
-    glob_with_depth(pattern, 0)
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Globbed {
+    pub matches: Vec<String>,
+    pub unreadable: Vec<String>,
 }
 
-fn glob_with_depth(pattern: &str, depth: usize) -> Result<Vec<String>, BadPattern> {
+pub(crate) fn glob(pattern: &str) -> Result<Globbed, BadPattern> {
+    let mut unreadable = Vec::new();
+    let matches = glob_with_depth(pattern, 0, &mut unreadable)?;
+    Ok(Globbed {
+        matches,
+        unreadable,
+    })
+}
+
+fn absent(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+fn glob_with_depth(
+    pattern: &str,
+    depth: usize,
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<String>, BadPattern> {
     if depth == 10_000 {
         return Err(BadPattern);
     }
@@ -257,20 +267,25 @@ fn glob_with_depth(pattern: &str, depth: usize) -> Result<Vec<String>, BadPatter
     if !has_meta(pattern) {
         return Ok(match std::fs::symlink_metadata(pattern) {
             Ok(_) => vec![pattern.to_string()],
-            Err(_) => Vec::new(),
+            Err(err) => {
+                if !absent(&err) {
+                    unreadable.push(path_error("lstat", pattern, &err));
+                }
+                Vec::new()
+            }
         });
     }
     let (dir, file) = split(pattern);
     let dir = clean_glob_path(dir);
     if !has_meta(&dir) {
-        return glob_dir(&dir, file);
+        return glob_dir(&dir, file, unreadable);
     }
     if dir == pattern {
         return Err(BadPattern);
     }
     let mut out = Vec::new();
-    for d in glob_with_depth(&dir, depth + 1)? {
-        out.extend(glob_dir(&d, file)?);
+    for d in glob_with_depth(&dir, depth + 1, unreadable)? {
+        out.extend(glob_dir(&d, file, unreadable)?);
     }
     Ok(out)
 }
@@ -283,21 +298,38 @@ fn clean_glob_path(path: &str) -> String {
     }
 }
 
-fn glob_dir(dir: &str, pattern: &str) -> Result<Vec<String>, BadPattern> {
+fn glob_dir(
+    dir: &str,
+    pattern: &str,
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<String>, BadPattern> {
     let mut out = Vec::new();
-    let Ok(meta) = std::fs::metadata(dir) else {
-        return Ok(out);
+    let meta = match std::fs::metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) => {
+            if !absent(&err) {
+                unreadable.push(path_error("stat", dir, &err));
+            }
+            return Ok(out);
+        }
     };
     if !meta.is_dir() {
         return Ok(out);
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(out);
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            unreadable.push(path_error("open", dir, &err));
+            return Ok(out);
+        }
     };
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => names.push(entry.file_name().to_string_lossy().into_owned()),
+            Err(err) => unreadable.push(path_error("readdirent", dir, &err)),
+        }
+    }
     names.sort();
     for name in names {
         if matches(pattern, &name)? {

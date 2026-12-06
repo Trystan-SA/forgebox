@@ -1,31 +1,17 @@
-//! Go-compatible duration parsing and formatting (`time.ParseDuration`,
-//! `Duration.String`), and a serde adapter for YAML string durations.
-
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serializer};
 
-/// Error returned by [`parse`], with the same messages as Go's `time.ParseDuration`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
-    /// The input was not a valid duration.
     #[error("time: invalid duration {0:?}")]
     Invalid(String),
-    /// A number was missing its unit.
     #[error("time: missing unit in duration {0:?}")]
     MissingUnit(String),
-    /// The unit is not one of `ns`, `us`, `µs`, `μs`, `ms`, `s`, `m`, `h`.
     #[error("time: unknown unit {unit:?} in duration {input:?}")]
-    UnknownUnit {
-        /// The unit text found.
-        unit: String,
-        /// The full input.
-        input: String,
-    },
-    /// The duration does not fit in 63 bits of nanoseconds.
+    UnknownUnit { unit: String, input: String },
     #[error("time: invalid duration {0:?}")]
     Overflow(String),
-    /// The duration is negative and cannot be a [`std::time::Duration`].
     #[error("negative duration {0:?} is not supported")]
     Negative(String),
 }
@@ -83,10 +69,6 @@ fn leading_fraction(s: &str) -> (u64, f64, &str) {
     (v, scale, &s[end..])
 }
 
-/// Parses a duration string exactly as Go's `time.ParseDuration` does.
-///
-/// Negative non-zero results are rejected with [`ParseError::Negative`]
-/// because [`std::time::Duration`] is unsigned.
 pub fn parse(input: &str) -> Result<Duration, ParseError> {
     let invalid = || ParseError::Invalid(input.to_string());
     let mut s = input;
@@ -181,7 +163,6 @@ fn frac_string(value: u64, digits: usize) -> String {
     }
 }
 
-/// Formats a duration exactly as Go's `time.Duration.String` does.
 #[must_use]
 pub fn format(d: Duration) -> String {
     let ns = d.as_nanos().min(u128::from(u64::MAX >> 1));
@@ -212,17 +193,13 @@ pub fn format(d: Duration) -> String {
     out
 }
 
-/// serde adapter (`#[serde(with = "fb_config::duration::serde_go")]`): YAML
-/// strings in, Go-formatted strings out. Integers are rejected, as in Go.
 pub mod serde_go {
     use super::{Deserialize, Deserializer, Duration, Serializer, format, parse};
 
-    /// Serializes as a Go duration string.
     pub fn serialize<S: Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&format(*d))
     }
 
-    /// Deserializes from a Go duration string.
     pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Duration, D::Error> {
         let text = String::deserialize(de)?;
         parse(&text).map_err(serde::de::Error::custom)

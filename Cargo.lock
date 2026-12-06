@@ -877,6 +877,7 @@ dependencies = [
  "async-trait",
  "memchr",
  "reqwest 0.12.28",
+ "rstest",
  "rustls",
  "rustls-native-certs",
  "rustls-rustcrypto",
@@ -901,23 +902,6 @@ dependencies = [
  "rstest",
  "sha2",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "fb-brain"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "fb-sdk",
- "regex",
- "reqwest 0.13.5",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "uuid",
- "wiremock",
 ]
 
 [[package]]
@@ -978,6 +962,7 @@ dependencies = [
  "fb-workbench",
  "getrandom 0.3.4",
  "mockall",
+ "rstest",
  "serde",
  "serde_json",
  "sqlx",
@@ -1011,7 +996,6 @@ dependencies = [
  "bytes",
  "chrono",
  "fb-auth",
- "fb-brain",
  "fb-config",
  "fb-crypto",
  "fb-engine",
@@ -1289,7 +1273,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "fb-brain",
  "fb-config",
  "fb-crypto",
  "fb-engine",

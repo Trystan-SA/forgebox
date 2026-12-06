@@ -1,10 +1,3 @@
-//! ForgeBox plugin SDK: the traits and record types shared by providers,
-//! channels, tools and storage backends.
-//!
-//! Cancellation: Go's `context.Context` is replaced by dropping the future (or
-//! stream) returned by an async method.
-
-pub mod brain;
 pub mod channel;
 pub mod error;
 pub mod llmbase;
@@ -14,10 +7,6 @@ pub mod storage;
 pub mod tool;
 mod util;
 
-pub use brain::{
-    BrainFile, BrainFileWithMeta, BrainGraph, BrainLink, BrainRecord, BrainStore, DreamChange,
-    DreamProposal, DreamProposalStatus, GraphCluster, GraphNode,
-};
 pub use channel::{ChannelPlugin, InboundMessage, MessageHandler, OutboundMessage};
 pub use error::{Error, ErrorKind, Result, SharedError};
 pub use plugin::{Plugin, PluginMeta, PluginType};
@@ -45,7 +34,6 @@ mod tests {
         _: Arc<dyn ChannelPlugin>,
         _: Arc<dyn ToolPlugin>,
         _: Arc<dyn StoragePlugin>,
-        _: Arc<dyn BrainStore>,
         _: Arc<dyn llmbase::auth::Auth>,
     ) {
     }

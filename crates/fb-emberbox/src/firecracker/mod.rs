@@ -3,6 +3,7 @@ mod api;
 #[cfg(test)]
 mod fake;
 
+use std::future::Future;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,6 +16,7 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde_json::Value;
 use tokio::process::{Child, Command};
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -129,7 +131,13 @@ struct Vm {
 
 impl Drop for Vm {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.work_dir);
+        match std::fs::remove_dir_all(&self.work_dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                warn!(dir = %self.work_dir.display(), error = %err, "work dir of a dropped microVM not removed");
+            }
+        }
     }
 }
 
@@ -145,46 +153,55 @@ impl FirecrackerBackend {
         Self { config, launcher }
     }
 
-    async fn drive_boot(&self, vm: &Vm, memory_mb: u32, vcpus: u32) -> Result<(), Error> {
+    async fn drive_boot(
+        &self,
+        vm: &Vm,
+        memory_mb: u32,
+        vcpus: u32,
+        progress: &watch::Sender<Progress>,
+    ) -> Result<(), Error> {
         let (kernel, rootfs) = self.config.validated()?;
-        api::wait_for_socket(&vm.api_path, SOCKET_INTERVAL).await;
+        api::wait_for_socket(&vm.api_path, SOCKET_INTERVAL, progress).await;
         let client = api::Client::new(&vm.api_path);
-        let step = |name: &'static str| move |err: Error| step_error(name, err);
-        client
-            .machine_config(&api::MachineConfig {
-                vcpu_count: vcpus,
-                mem_size_mib: memory_mb,
-            })
-            .await
-            .map_err(step("set machine-config"))?;
-        client
-            .boot_source(&api::BootSource {
-                kernel_image_path: kernel.display().to_string(),
-                boot_args: self.config.kernel_boot_args.clone(),
-            })
-            .await
-            .map_err(step("set boot-source"))?;
-        client
-            .drive(&api::Drive {
-                drive_id: "rootfs".to_owned(),
-                path_on_host: rootfs.display().to_string(),
-                is_root_device: true,
-                is_read_only: !self.config.rootfs_read_write,
-            })
-            .await
-            .map_err(step("set drive rootfs"))?;
-        client
-            .vsock(&api::Vsock {
-                guest_cid: self.config.guest_cid,
-                uds_path: vm.uds_path.display().to_string(),
-            })
-            .await
-            .map_err(step("set vsock"))?;
-        client
-            .start_instance()
-            .await
-            .map_err(step("start instance"))?;
-        agent_client::wait_for_agent(&vm.uds_path, self.config.agent_port, AGENT_INTERVAL).await;
+        let machine = api::MachineConfig {
+            vcpu_count: vcpus,
+            mem_size_mib: memory_mb,
+        };
+        put_step(
+            progress,
+            "set machine-config",
+            client.machine_config(&machine),
+        )
+        .await?;
+        let source = api::BootSource {
+            kernel_image_path: kernel.display().to_string(),
+            boot_args: self.config.kernel_boot_args.clone(),
+        };
+        put_step(progress, "set boot-source", client.boot_source(&source)).await?;
+        let drive = api::Drive {
+            drive_id: "rootfs".to_owned(),
+            path_on_host: rootfs.display().to_string(),
+            is_root_device: true,
+            is_read_only: !self.config.rootfs_read_write,
+        };
+        put_step(progress, "set drive rootfs", client.drive(&drive)).await?;
+        let vsock = api::Vsock {
+            guest_cid: self.config.guest_cid,
+            uds_path: vm.uds_path.display().to_string(),
+        };
+        put_step(progress, "set vsock", client.vsock(&vsock)).await?;
+        put_step(progress, "start instance", client.start_instance()).await?;
+        progress.send_replace(Progress::waiting(format!(
+            "the agent never came up on vsock port {}",
+            self.config.agent_port
+        )));
+        agent_client::wait_for_agent(
+            &vm.uds_path,
+            self.config.agent_port,
+            AGENT_INTERVAL,
+            progress,
+        )
+        .await;
         Ok(())
     }
 
@@ -198,21 +215,26 @@ impl FirecrackerBackend {
             if let Some(group) = group {
                 signal_group(group, Signal::SIGTERM);
             }
-            if tokio::time::timeout(self.config.stop_timeout, child.wait())
-                .await
-                .is_err()
-            {
-                warn!(timeout = ?self.config.stop_timeout, "VMM did not exit after SIGTERM, sending SIGKILL");
-                if let Some(group) = group {
-                    signal_group(group, Signal::SIGKILL);
+            match tokio::time::timeout(self.config.stop_timeout, child.wait()).await {
+                Ok(Ok(status)) => debug!(%status, "VMM exited"),
+                Ok(Err(err)) => {
+                    warn!(dir = %vm.work_dir.display(), error = %err, "waiting for the VMM after SIGTERM failed");
                 }
-                let _ = child.wait().await;
+                Err(_elapsed) => {
+                    warn!(timeout = ?self.config.stop_timeout, "VMM did not exit after SIGTERM, sending SIGKILL");
+                    if let Some(group) = group {
+                        signal_group(group, Signal::SIGKILL);
+                    }
+                    if let Err(err) = child.wait().await {
+                        warn!(dir = %vm.work_dir.display(), error = %err, "waiting for the VMM after SIGKILL failed");
+                    }
+                }
             }
         }
         if let Err(err) = tokio::fs::remove_dir_all(&vm.work_dir).await
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            debug!(dir = %vm.work_dir.display(), error = %err, "remove work dir failed");
+            warn!(dir = %vm.work_dir.display(), error = %err, "work dir of a destroyed microVM not removed");
         }
     }
 }
@@ -224,10 +246,48 @@ fn step_error(step: &str, err: Error) -> Error {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Progress {
+    waiting_for: String,
+    last_error: Option<String>,
+}
+
+impl Progress {
+    pub(crate) fn waiting(waiting_for: impl Into<String>) -> Self {
+        Self {
+            waiting_for: waiting_for.into(),
+            last_error: None,
+        }
+    }
+
+    pub(crate) fn failed_attempt(progress: &watch::Sender<Self>, err: impl std::fmt::Display) {
+        let text = err.to_string();
+        progress.send_modify(|now| now.last_error = Some(text));
+    }
+
+    fn timed_out(&self, limit: Duration) -> String {
+        match &self.last_error {
+            Some(err) => format!("{} within {limit:?}; last attempt: {err}", self.waiting_for),
+            None => format!("{} within {limit:?}", self.waiting_for),
+        }
+    }
+}
+
+async fn put_step(
+    progress: &watch::Sender<Progress>,
+    step: &'static str,
+    call: impl Future<Output = Result<(), Error>>,
+) -> Result<(), Error> {
+    progress.send_replace(Progress::waiting(format!("the VMM never answered {step}")));
+    call.await.map_err(|err| step_error(step, err))
+}
+
 fn signal_group(group: Pid, signal: Signal) {
     match killpg(group, signal) {
         Ok(()) | Err(Errno::ESRCH) => {}
-        Err(err) => debug!(?signal, error = %err, "signal to the VMM group failed"),
+        Err(err) => {
+            warn!(?signal, group = group.as_raw(), error = %err, "signal to the VMM group failed")
+        }
     }
 }
 
@@ -271,9 +331,13 @@ impl Backend for FirecrackerBackend {
             }
         };
         *vm.child.lock().await = Some(child);
+        let (progress, seen) = watch::channel(Progress::waiting(format!(
+            "the VMM never opened its API socket {}",
+            vm.api_path.display()
+        )));
         let booted = tokio::time::timeout(
             self.config.boot_timeout,
-            self.drive_boot(&vm, memory_mb, vcpus),
+            self.drive_boot(&vm, memory_mb, vcpus, &progress),
         )
         .await;
         match booted {
@@ -282,12 +346,10 @@ impl Backend for FirecrackerBackend {
                 self.terminate(&vm).await;
                 return Err(err);
             }
-            Err(_) => {
+            Err(_elapsed) => {
                 self.terminate(&vm).await;
-                return Err(Error::Boot(format!(
-                    "the agent never came up on vsock port {} within {:?}",
-                    self.config.agent_port, self.config.boot_timeout
-                )));
+                let reason = seen.borrow().timed_out(self.config.boot_timeout);
+                return Err(Error::Boot(reason));
             }
         }
         info!(vm_id = %id, agent_port = self.config.agent_port, boot_ms = started.elapsed().as_millis(), "microVM ready");
@@ -553,6 +615,78 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Boot(_)), "{err:?}");
         assert_eq!(vm_dirs(rig.dir.path()), 0);
+    }
+
+    struct Silent;
+
+    #[async_trait]
+    impl Launcher for Silent {
+        async fn launch(&self, _api_path: &Path, _log: std::fs::File) -> Result<Child, Error> {
+            Command::new("sleep")
+                .arg("600")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .process_group(0)
+                .spawn()
+                .map_err(|err| Error::Boot(format!("silent vmm: {err}")))
+        }
+    }
+
+    enum Vmm {
+        Agent(AgentMode),
+        Silent,
+    }
+
+    #[rstest]
+    #[case::agent_absent(
+        Vmm::Agent(AgentMode::Absent),
+        &[
+            "the agent never came up on vsock port 10000 within 600ms; last attempt: agent: dial vsock uds ",
+            "No such file or directory",
+        ]
+    )]
+    #[case::agent_refuses(
+        Vmm::Agent(AgentMode::Refuses),
+        &["the agent never came up on vsock port 10000 within 600ms; last attempt: agent: vsock CONNECT refused"]
+    )]
+    #[case::no_api_socket(
+        Vmm::Silent,
+        &[
+            "the VMM never opened its API socket ",
+            "within 600ms; last attempt: connect ",
+            "No such file or directory",
+        ]
+    )]
+    #[tokio::test]
+    async fn a_boot_that_times_out_names_what_it_waited_for_and_the_last_error(
+        #[case] vmm: Vmm,
+        #[case] expected: &[&str],
+    ) {
+        let dir = tempfile::Builder::new().prefix("ebx-").tempdir().unwrap();
+        let launcher: Arc<dyn Launcher> = match vmm {
+            Vmm::Agent(mode) => Arc::new(FakeVmm::with(None, mode)),
+            Vmm::Silent => Arc::new(Silent),
+        };
+        let config = FirecrackerConfig {
+            kernel_path: Some(dir.path().join("k")),
+            rootfs_path: Some(dir.path().join("r")),
+            work_root: dir.path().to_owned(),
+            boot_timeout: Duration::from_millis(600),
+            stop_timeout: Duration::from_secs(2),
+            ..FirecrackerConfig::default()
+        };
+        let backend = FirecrackerBackend::with_launcher(config, launcher);
+        let err = backend
+            .boot(&AllocRequest::default())
+            .await
+            .unwrap_err()
+            .to_string();
+        for fragment in expected {
+            assert!(err.contains(fragment), "{fragment:?} in {err:?}");
+        }
+        assert_eq!(vm_dirs(dir.path()), 0);
     }
 
     #[tokio::test]

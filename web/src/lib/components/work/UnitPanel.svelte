@@ -4,6 +4,7 @@
 	import { getUnit, sendUnit, updateUnit } from '#lib/api/client';
 	import { pushToast } from '#lib/stores/toasts.svelte';
 	import { lastTake, origin } from '#lib/work/units';
+	import { failureMessage } from '#lib/work/errors';
 
 	interface Props {
 		unit: Unit;
@@ -34,13 +35,9 @@
 		try {
 			take = lastTake((await getUnit(unit.id)).history);
 		} catch (err) {
-			pushToast(message(err, 'History not loaded'), 'error', 5000);
+			pushToast(failureMessage('History not loaded', err), 'error', 5000);
 		}
 	});
-
-	function message(err: unknown, fallback: string): string {
-		return err instanceof Error ? err.message : fallback;
-	}
 
 	async function save(): Promise<boolean> {
 		const patch: UpdateUnitRequest = {};
@@ -56,7 +53,7 @@
 			onchange(await updateUnit(unit.id, patch));
 			return true;
 		} catch (err) {
-			pushToast(message(err, 'Not saved'), 'error', 5000);
+			pushToast(failureMessage('Not saved', err), 'error', 5000);
 			return false;
 		}
 	}
@@ -68,7 +65,7 @@
 			if (!(await save())) return;
 			onsent(await sendUnit(unit.id, { factory_id: factoryId, line_id: lineId }));
 		} catch (err) {
-			pushToast(message(err, 'Not sent'), 'error', 5000);
+			pushToast(failureMessage('Not sent', err), 'error', 5000);
 		} finally {
 			busy = false;
 		}

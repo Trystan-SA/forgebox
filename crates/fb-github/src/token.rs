@@ -3,7 +3,7 @@ use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustls_pki_types::PrivateKeyDer;
-use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::pem::{self, PemObject};
 use serde::Serialize;
 
 use crate::error::Error;
@@ -21,14 +21,28 @@ struct Claims<'a> {
     iss: &'a str,
 }
 
+fn refused_key(reason: impl Into<String>) -> Error {
+    Error::Key {
+        reason: reason.into(),
+    }
+}
+
+fn unreadable_pem(err: &pem::Error) -> String {
+    match err {
+        pem::Error::Base64Decode(_) => "its body is not base64".to_owned(),
+        other => other.to_string(),
+    }
+}
+
 fn key_pair(pem: &Secret) -> Result<RsaKeyPair, Error> {
-    let der = PrivateKeyDer::from_pem_slice(pem.expose().as_bytes()).map_err(|_| Error::Key)?;
+    let der = PrivateKeyDer::from_pem_slice(pem.expose().as_bytes())
+        .map_err(|err| refused_key(unreadable_pem(&err)))?;
     match &der {
         PrivateKeyDer::Pkcs1(key) => RsaKeyPair::from_der(key.secret_pkcs1_der()),
         PrivateKeyDer::Pkcs8(key) => RsaKeyPair::from_pkcs8(key.secret_pkcs8_der()),
-        _ => return Err(Error::Key),
+        _ => return Err(refused_key("it is not a PKCS#1 or PKCS#8 key")),
     }
-    .map_err(|_| Error::Key)
+    .map_err(|rejected| refused_key(format!("the key was rejected: {rejected}")))
 }
 
 pub(crate) fn app_token(client_id: &str, pem: &Secret, now: u64) -> Result<Secret, Error> {
@@ -38,7 +52,9 @@ pub(crate) fn app_token(client_id: &str, pem: &Secret, now: u64) -> Result<Secre
         exp: now.saturating_add(LIFETIME_SECS),
         iss: client_id,
     })
-    .map_err(|_| Error::Sign)?;
+    .map_err(|err| Error::Sign {
+        reason: format!("encode the claims: {err}"),
+    })?;
     let message = format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(HEADER),
@@ -51,7 +67,9 @@ pub(crate) fn app_token(client_id: &str, pem: &Secret, now: u64) -> Result<Secre
         message.as_bytes(),
         &mut signature,
     )
-    .map_err(|_| Error::Sign)?;
+    .map_err(|err| Error::Sign {
+        reason: format!("the RSA signer refused: {err}"),
+    })?;
     Ok(Secret::new(format!(
         "{message}.{}",
         URL_SAFE_NO_PAD.encode(signature)
@@ -146,14 +164,39 @@ pub(crate) mod tests {
     }
 
     #[rstest]
-    #[case::empty("")]
-    #[case::not_pem("not a key")]
-    #[case::not_a_key("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")]
-    #[case::not_rsa_pkcs1("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n")]
-    #[case::certificate("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")]
-    fn anything_but_an_rsa_private_key_is_refused(#[case] pem: &str) {
+    #[case::empty("", "no items found")]
+    #[case::not_pem("not a key", "no items found")]
+    #[case::not_a_key(
+        "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        "the key was rejected: "
+    )]
+    #[case::not_rsa_pkcs1(
+        "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
+        "the key was rejected: "
+    )]
+    #[case::certificate(
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        "no items found"
+    )]
+    #[case::body_not_base64(
+        "-----BEGIN PRIVATE KEY-----\nsecret-key-material!\n-----END PRIVATE KEY-----\n",
+        "its body is not base64"
+    )]
+    fn anything_but_an_rsa_private_key_is_refused_with_the_reason(
+        #[case] pem: &str,
+        #[case] reason: &str,
+    ) {
         let refused = app_token("id", &Secret::new(pem), 1_800_000_000);
-        assert!(matches!(refused, Err(Error::Key)), "{refused:?}");
+        let Err(Error::Key { reason: got }) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(got.starts_with(reason), "{got}");
+        let text = refused.unwrap_err().to_string();
+        assert!(
+            text.starts_with("the app's private key is not an RSA key in PEM: "),
+            "{text}"
+        );
+        assert!(!text.contains("secret-key-material"), "{text}");
     }
 
     #[test]

@@ -1,49 +1,20 @@
-//! A small YAML writer that reproduces the output of `gopkg.in/yaml.v3`
-//! (indent 2) for the documents the gateway emits: block mappings and
-//! sequences, flow sequences of integers, and scalars.
-//!
-//! `GET /api/v1/automations/{id}/yaml` is part of the API (specs 7.2.2), and
-//! the text a human reads or diffs must not change with the language of the
-//! backend. Serde-based YAML crates differ from yaml.v3 in sequence
-//! indentation, key order, quoting and folding, so the pieces of yaml.v3 that
-//! decide those are ported here: the natural key sort, the scalar resolver
-//! (which strings need quotes), libyaml's scalar analysis and style choice,
-//! and the plain, single-quoted, double-quoted and literal writers.
-//!
-//! yaml.v3 never folds long lines (verified against the Go output), so no
-//! line breaking is done here.
-//!
-//! Not ported: the document-end marker libyaml may add after a `|+` scalar,
-//! and non-UTF-8 strings (not representable in Rust).
-
 use serde_json::Value;
 
 const INDENT: usize = 2;
 
-/// A node of the document to write.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
-    /// `null`.
     Null,
-    /// `true` or `false`.
     Bool(bool),
-    /// A number, written like Go's `strconv.FormatFloat(f, 'g', -1, 64)`.
     Float(f64),
-    /// An integer.
     Int(i64),
-    /// A string.
     Str(String),
-    /// A block sequence (`[]` when empty).
     Seq(Vec<Node>),
-    /// A block mapping in the given order (`{}` when empty).
     Map(Vec<(String, Node)>),
-    /// A flow sequence of integers: `[1, 2]`.
     FlowInts(Vec<i64>),
 }
 
 impl Node {
-    /// Converts decoded JSON the way Go's `map[string]any` is encoded: object
-    /// keys sorted with yaml.v3's natural order, every number a float64.
     pub fn from_json(value: &Value) -> Self {
         match value {
             Value::Null => Self::Null,
@@ -63,7 +34,6 @@ impl Node {
     }
 }
 
-/// Sorts mapping entries with the key order of yaml.v3 (`keyList.Less`).
 pub fn sort_keys(entries: &mut [(String, Node)]) {
     entries.sort_by(|a, b| {
         if key_less(&a.0, &b.0) {
@@ -76,8 +46,6 @@ pub fn sort_keys(entries: &mut [(String, Node)]) {
     });
 }
 
-/// Port of yaml.v3 `keyList.Less` for string keys: letters compare by code
-/// point, runs of digits compare by numeric value.
 fn key_less(a: &str, b: &str) -> bool {
     let ar: Vec<char> = a.chars().collect();
     let br: Vec<char> = b.chars().collect();
@@ -138,8 +106,6 @@ fn key_less(a: &str, b: &str) -> bool {
     ar.len() < br.len()
 }
 
-/// Formats a float like Go's `strconv.FormatFloat(f, 'g', -1, 64)`, with the
-/// yaml.v3 spellings of the special values.
 pub fn format_float(f: f64) -> String {
     if f.is_nan() {
         return ".nan".to_owned();
@@ -150,7 +116,6 @@ pub fn format_float(f: f64) -> String {
     if f == 0.0 {
         return if f.is_sign_negative() { "-0" } else { "0" }.to_owned();
     }
-    // `{:e}` yields the shortest round-trip digits: "d.ddde<exp>".
     let sci = format!("{f:e}");
     let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
@@ -160,8 +125,6 @@ pub fn format_float(f: f64) -> String {
     };
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let sign = if neg { "-" } else { "" };
-    // Go: shortest formatting switches to %e when exp < -4 || exp >= 21 for
-    // `%v`, but strconv's 'g' uses eprec = 6 when the precision is shortest.
     let eprec = 6;
     if exp < -4 || exp >= eprec {
         let mut out = String::from(sign);
@@ -176,7 +139,7 @@ pub fn format_float(f: f64) -> String {
         return out;
     }
     let mut out = String::from(sign);
-    let point = exp + 1; // digits before the decimal point
+    let point = exp + 1;
     if point <= 0 {
         out.push_str("0.");
         for _ in 0..(-point) {
@@ -199,12 +162,6 @@ pub fn format_float(f: f64) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Scalar resolution: does a plain string read back as something else?
-// ---------------------------------------------------------------------------
-
-/// True when `s`, written unquoted, would not read back as a string
-/// (yaml.v3 `resolve` plus `isBase60Float` and `isOldBool`).
 fn needs_quotes(s: &str) -> bool {
     if s.is_empty() {
         return true;
@@ -236,7 +193,6 @@ fn is_old_bool(s: &str) -> bool {
     )
 }
 
-/// `^[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?$`
 fn is_base60_float(s: &str) -> bool {
     if !s.contains(':') {
         return false;
@@ -256,7 +212,6 @@ fn is_base60_float(s: &str) -> bool {
     let mut groups = 0;
     while i < b.len() && b[i] == b':' {
         i += 1;
-        // [0-5]?[0-9]
         if i < b.len()
             && (b'0'..=b'5').contains(&b[i])
             && i + 1 < b.len()
@@ -284,7 +239,6 @@ fn is_base60_float(s: &str) -> bool {
 
 fn resolves_to_non_string(s: &str) -> bool {
     let first = s.as_bytes()[0];
-    // resolveTable: hints exist only for these first bytes.
     match first {
         b'+'
         | b'-'
@@ -352,7 +306,6 @@ fn resolves_to_non_string(s: &str) -> bool {
     }
 }
 
-/// `strconv.ParseInt(s, 0, 64)` or `ParseUint(s, 0, 64)` succeeds.
 fn parse_int_base0(s: &str) -> bool {
     let (neg, rest) = match s.as_bytes().first() {
         Some(b'-') => (true, &s[1..]),
@@ -389,7 +342,6 @@ fn parse_int_base0(s: &str) -> bool {
     }
 }
 
-/// `^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`
 fn is_yaml_float(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
@@ -436,8 +388,6 @@ fn is_yaml_float(s: &str) -> bool {
     i == b.len() && s.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
-/// yaml.v3 `parseTimestamp`: four digits, a dash, then one of the allowed
-/// layouts with a valid calendar date and time.
 fn is_timestamp(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
@@ -449,7 +399,6 @@ fn is_timestamp(s: &str) -> bool {
     }
     let year: u32 = s[..4].parse().unwrap_or(0);
     let rest = &s[5..];
-    // month "-" day then optionally a time.
     let (month, rest) = take_num(rest, 2);
     let Some(rest) = rest.strip_prefix('-') else {
         return false;
@@ -491,8 +440,6 @@ fn is_timestamp(s: &str) -> bool {
     if rest.is_empty() {
         return true;
     }
-    // Zone: Z, or +hh:mm / -hh:mm (the "Z07:00" layout), optionally after a
-    // space for the "2006-1-2 15:4:5.999999999" layout (not allowed).
     if rest == "Z" {
         return true;
     }
@@ -508,7 +455,6 @@ fn is_timestamp(s: &str) -> bool {
     zr.is_empty() && matches!((zh, zm), (Some(h), Some(m)) if h < 24 && m < 60)
 }
 
-/// Takes one or two leading digits.
 fn take_num(s: &str, max: usize) -> (Option<u32>, &str) {
     let n = s.bytes().take(max).take_while(u8::is_ascii_digit).count();
     if n == 0 {
@@ -531,10 +477,6 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// libyaml scalar analysis and style selection
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Style {
     Plain,
@@ -555,8 +497,6 @@ fn is_break(c: char) -> bool {
     matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
-/// libyaml `is_printable` (tab is handled apart): DEL, C1 controls, U+FEFF, U+FFFE, U+FFFF and
-/// everything outside the BMP are special characters.
 fn is_printable(c: char) -> bool {
     let u = u32::from(c);
     u == 0x0A
@@ -710,8 +650,6 @@ fn analyze(value: &str) -> Analysis {
     a
 }
 
-/// The style yaml.v3 asks for (`stringv`), after libyaml's downgrades
-/// (`yaml_emitter_select_scalar_style`) in block context.
 fn choose_style(value: &str, simple_key: bool) -> Style {
     let requested = if value.contains('\n') {
         Style::Literal
@@ -742,10 +680,6 @@ fn choose_style(value: &str, simple_key: bool) -> Style {
     style
 }
 
-// ---------------------------------------------------------------------------
-// Writer
-// ---------------------------------------------------------------------------
-
 struct Writer {
     out: String,
 }
@@ -757,8 +691,6 @@ impl Writer {
         }
     }
 
-    /// Writes a scalar after a key's colon, a sequence dash or at the start
-    /// of a document. `content_indent` is the indent of continuation lines.
     fn scalar(&mut self, value: &str, content_indent: usize, simple_key: bool) {
         match choose_style(value, simple_key) {
             Style::Plain => self.plain(value),
@@ -772,9 +704,6 @@ impl Writer {
         self.out.push_str(value);
     }
 
-    /// libyaml `write_single_quoted_scalar`. Only a line separator such as
-    /// U+2028 gets here with a break in it (a value with `\n` is a literal
-    /// or double-quoted); it is written as is and the next line is indented.
     fn single_quoted(&mut self, value: &str, indent: usize) {
         self.out.push('\'');
         let mut breaks = false;
@@ -847,10 +776,6 @@ impl Writer {
         self.out.push('"');
     }
 
-    /// libyaml `write_literal_scalar`. The line break that ends the header
-    /// is written lazily, by the first line of text or by the first break of
-    /// the value, so a value that starts with a break loses it, exactly as
-    /// in yaml.v3 (the Go output is the reference).
     fn literal(&mut self, value: &str, indent: usize) {
         self.out.push('|');
         let chars: Vec<char> = value.chars().collect();
@@ -888,8 +813,6 @@ impl Writer {
         }
     }
 
-    /// Ends the current line (unless a literal scalar already did) and
-    /// indents the next one.
     fn newline_indent(&mut self, indent: usize) {
         if !self.out.ends_with('\n') {
             self.out.push('\n');
@@ -897,9 +820,6 @@ impl Writer {
         self.spaces(indent);
     }
 
-    /// A mapping key. libyaml writes a key as `key:` only when it is a
-    /// single line of at most 128 bytes; otherwise it uses the complex form
-    /// `? key` on one line and `: value` on the next.
     fn key(&mut self, key: &str, indent: usize) {
         let simple = key.len() <= 128 && !key.chars().any(is_break);
         if simple {
@@ -943,7 +863,6 @@ impl Writer {
         }
     }
 
-    /// Value after `key:` of a mapping whose keys sit at `indent`.
     fn value(&mut self, value: &Node, indent: usize) {
         match value {
             Node::Map(entries) if !entries.is_empty() => {
@@ -956,7 +875,6 @@ impl Writer {
         }
     }
 
-    /// A value written on the same line as its key or dash.
     fn inline_value(&mut self, value: &Node, content_indent: usize) {
         self.out.push(' ');
         match value {
@@ -981,9 +899,6 @@ impl Writer {
     }
 }
 
-/// Serialises a document whose root is a mapping, like
-/// `yaml.NewEncoder(buf).Encode(doc)` with `SetIndent(2)`; the result ends
-/// with a newline.
 pub fn to_string(root: &[(String, Node)]) -> String {
     let mut w = Writer { out: String::new() };
     if root.is_empty() {

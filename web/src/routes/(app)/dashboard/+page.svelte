@@ -2,8 +2,11 @@
 	import { onMount, tick } from 'svelte';
 	import { createTask, getTask } from '#lib/api/client';
 	import { currentUser } from '#lib/stores/auth';
-	import { loadProviders, providersStore } from '#lib/stores/providers.svelte';
+	import { loadProviders, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
 	import ModelSelector from '#lib/components/ModelSelector.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
+	import { failureMessage } from '#lib/work/errors';
+	import { LAST_MODEL_KEY, readLastModel } from '#lib/utils/lastModel';
 
 	interface ChatMessage {
 		id: string;
@@ -11,9 +14,8 @@
 		content: string;
 		status?: 'pending' | 'running' | 'completed' | 'failed';
 		taskId?: string;
+		refreshError?: string;
 	}
-
-	const STORAGE_KEY = 'forgebox.chat.lastModel';
 
 	let input = $state('');
 	let provider = $state('');
@@ -23,30 +25,21 @@
 	let messagesEl: HTMLDivElement;
 
 	onMount(() => {
-		// Restore the user's last picked (provider, model) before providers
-		// arrive. If the saved pair no longer exists in the list, the
-		// ModelSelector's snap-to-default effect will fall back to the first
-		// provider's strongest model per specs/3.3.3.
-		try {
-			const saved = localStorage.getItem(STORAGE_KEY);
-			if (saved) {
-				const parsed = JSON.parse(saved);
-				if (typeof parsed?.provider === 'string' && typeof parsed?.model === 'string') {
-					provider = parsed.provider;
-					model = parsed.model;
-				}
-			}
-		} catch {
-			/* ignore malformed storage */
+		const saved = readLastModel(localStorage.getItem(LAST_MODEL_KEY));
+		if (saved) {
+			provider = saved.provider;
+			model = saved.model;
 		}
 		void loadProviders();
 	});
 
 	$effect(() => {
 		if (provider && model) {
-			localStorage.setItem(STORAGE_KEY, JSON.stringify({ provider, model }));
+			localStorage.setItem(LAST_MODEL_KEY, JSON.stringify({ provider, model }));
 		}
 	});
+
+	const providersMissing = $derived(providersStore.error !== null && providersStore.providers.length === 0);
 
 	async function scrollToBottom() {
 		await tick();
@@ -65,6 +58,7 @@
 
 			try {
 				const task = await getTask(taskId);
+				messages[msgIndex] = { ...messages[msgIndex], refreshError: undefined };
 				if (task.status === 'completed') {
 					messages[msgIndex] = {
 						...messages[msgIndex],
@@ -80,14 +74,21 @@
 					};
 					return;
 				}
-			} catch {
-				/* keep polling */
+			} catch (err) {
+				messages[msgIndex] = {
+					...messages[msgIndex],
+					refreshError: failureMessage('Status not refreshed', err)
+				};
 			}
 		}
 
+		const lastError = messages[msgIndex].refreshError;
 		messages[msgIndex] = {
 			...messages[msgIndex],
-			content: 'Task timed out waiting for response.',
+			content: lastError
+				? `Task timed out waiting for response. ${lastError}`
+				: 'Task timed out waiting for response.',
+			refreshError: undefined,
 			status: 'failed'
 		};
 	}
@@ -136,7 +137,7 @@
 		} catch (err) {
 			messages[assistantIndex] = {
 				...messages[assistantIndex],
-				content: err instanceof Error ? err.message : 'Failed to send',
+				content: failureMessage('Task not sent', err),
 				status: 'failed'
 			};
 			sending = false;
@@ -181,7 +182,11 @@
 					</button>
 				</form>
 				<div class="chat__model">
-					<ModelSelector providers={providersStore.providers} bind:provider bind:model disabled={sending} compact />
+					{#if providersMissing && providersStore.error}
+						<LoadError message={providersStore.error} busy={providersStore.loading} onaction={() => refreshProviders()} />
+					{:else}
+						<ModelSelector providers={providersStore.providers} bind:provider bind:model disabled={sending} compact />
+					{/if}
 				</div>
 			</div>
 		{:else}
@@ -206,9 +211,14 @@
 									<span></span><span></span><span></span>
 								</span>
 							{:else if msg.role === 'assistant' && msg.status === 'running'}
-								<span class="msg__running">
-									<span class="msg__spinner"></span>
-									Running task...
+								<span class="msg__status">
+									<span class="msg__running">
+										<span class="msg__spinner"></span>
+										Running task...
+									</span>
+									{#if msg.refreshError}
+										<span class="msg__refresh-error" role="status">{msg.refreshError}. Retrying.</span>
+									{/if}
 								</span>
 							{:else}
 								{msg.content}
@@ -223,7 +233,11 @@
 	{#if messages.length > 0}
 		<div class="chat__footer">
 			<div class="chat__model chat__model--inline">
-				<ModelSelector providers={providersStore.providers} bind:provider bind:model disabled={sending} compact />
+				{#if providersMissing && providersStore.error}
+					<LoadError message={providersStore.error} busy={providersStore.loading} onaction={() => refreshProviders()} />
+				{:else}
+					<ModelSelector providers={providersStore.providers} bind:provider bind:model disabled={sending} compact />
+				{/if}
 			</div>
 			<form class="chat__input" onsubmit={handleSubmit}>
 				<textarea
@@ -416,6 +430,17 @@
 			white-space: pre-wrap;
 			word-break: break-word;
 			color: $error-600;
+		}
+
+		&__status {
+			display: flex;
+			flex-direction: column;
+			gap: $space-2;
+		}
+
+		&__refresh-error {
+			font-size: $text-xs;
+			color: $error-700;
 		}
 
 		&__running {

@@ -100,10 +100,10 @@ describe('afterFailure', () => {
 	it.each([
 		[0, { kind: 'wait', wait: { interval: 5, failures: 1 } }],
 		[1, { kind: 'wait', wait: { interval: 5, failures: 2 } }],
-		[2, { kind: 'stop', message: 'GitHub is not answering. Try again.' }],
-		[5, { kind: 'stop', message: 'GitHub is not answering. Try again.' }]
+		[2, { kind: 'stop', message: 'GitHub is not answering: cannot reach the server. Try again.' }],
+		[5, { kind: 'stop', message: 'GitHub is not answering: cannot reach the server. Try again.' }]
 	])('after %i failures', (failures, expected) => {
-		expect(afterFailure({ interval: 5, failures })).toEqual(expected);
+		expect(afterFailure({ interval: 5, failures }, 'cannot reach the server')).toEqual(expected);
 	});
 
 	it('allows two failures in a row', () => {

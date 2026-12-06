@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::env::VarError;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,93 +13,62 @@ use crate::duration::serde_go;
 const DEFAULT_HEADER: &str =
     "# ForgeBox configuration\n# See https://docs.forgebox.dev/configuration for all options\n\n";
 
-/// Settings of one provider or channel (free-form key/value map).
 pub type ProviderSettings = BTreeMap<String, serde_json::Value>;
 
-/// Errors from loading or writing configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The config file exists but could not be read.
     #[error("read config: {path}: {source}")]
     Read {
-        /// File that failed to read.
         path: PathBuf,
-        /// Underlying I/O error.
         #[source]
         source: std::io::Error,
     },
-    /// The config file is not valid YAML or has mistyped values.
     #[error("parse config: {0}")]
     Parse(#[source] serde_norway::Error),
-    /// The default config could not be serialized.
     #[error("marshal config: {0}")]
     Marshal(#[source] serde_norway::Error),
-    /// The config file could not be written.
     #[error("write config: {path}: {source}")]
     Write {
-        /// File that failed to write.
         path: PathBuf,
-        /// Underlying I/O error.
         #[source]
         source: std::io::Error,
     },
+    #[error("environment variable {name} is not valid UTF-8")]
+    EnvNotUnicode { name: String },
 }
 
-/// Top-level ForgeBox configuration.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Gateway server.
     pub server: Server,
-    /// Firecracker VM orchestrator.
     pub vm: Vm,
-    /// Per-provider settings, keyed by provider name.
     pub providers: BTreeMap<String, ProviderSettings>,
-    /// Per-channel settings, keyed by channel name.
     pub channels: BTreeMap<String, ProviderSettings>,
-    /// Authentication.
     pub auth: Auth,
-    /// Storage backend.
     pub storage: Storage,
-    /// Observability.
     pub telemetry: Telemetry,
-    /// Brain knowledge base.
-    pub brain: Brain,
     pub workbench: Workbench,
 }
 
-/// Gateway server settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Server {
-    /// HTTP listen address.
     pub listen: String,
-    /// gRPC listen address.
     pub grpc_listen: String,
 }
 
-/// Firecracker VM orchestrator settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vm {
-    /// `"local"` (dev, no VMs) or `"firecracker"` (production).
     pub mode: String,
-    /// Path to the Firecracker binary.
     pub firecracker_bin: String,
-    /// Path to the kernel image.
     pub kernel: String,
-    /// Path to the root filesystem image.
     pub rootfs: String,
-    /// Number of pre-warmed VMs.
     pub pool_size: i64,
-    /// Default memory per VM, in MB.
     pub default_memory_mb: i64,
-    /// Default vCPUs per VM.
     pub default_vcpus: i64,
-    /// Default task timeout.
     #[serde(with = "serde_go")]
     pub default_timeout: Duration,
-    /// Whether VMs get network access.
     pub network_access: bool,
 }
 
@@ -127,26 +98,19 @@ impl Default for Workbench {
     }
 }
 
-/// Authentication settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Auth {
-    /// `"oidc"`, `"apikey"` or `"local"`.
     pub method: String,
-    /// OpenID Connect settings; omitted from output when all empty.
     #[serde(skip_serializing_if = "Oidc::is_empty")]
     pub oidc: Oidc,
 }
 
-/// OpenID Connect settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Oidc {
-    /// Issuer URL.
     pub issuer: String,
-    /// OAuth client id.
     pub client_id: String,
-    /// OAuth client secret.
     pub client_secret: String,
 }
 
@@ -156,36 +120,18 @@ impl Oidc {
     }
 }
 
-/// PostgreSQL storage settings, shared with the brain feature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Storage {
-    /// PostgreSQL connection string.
     pub dsn: String,
 }
 
-/// Observability settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Telemetry {
-    /// OTLP exporter endpoint.
     pub otlp_endpoint: String,
-    /// Whether metrics are enabled.
     pub metrics: bool,
-    /// Whether traces are enabled.
     pub traces: bool,
-}
-
-/// Brain knowledge base embedding settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Brain {
-    /// Default embedding provider.
-    pub embedding_provider: String,
-    /// Default embedding model.
-    pub embedding_model: String,
-    /// Cron expression for the dream job.
-    pub dream_schedule: String,
 }
 
 impl Default for Server {
@@ -240,23 +186,11 @@ impl Default for Telemetry {
     }
 }
 
-impl Default for Brain {
-    fn default() -> Self {
-        Self {
-            embedding_provider: String::new(),
-            embedding_model: String::new(),
-            dream_schedule: "0 2 * * *".into(),
-        }
-    }
-}
-
-/// Mirrors yaml.v3 decoding into pre-filled structs: a `null` section or
-/// scalar keeps its default, a `null` provider/channel becomes an empty map.
 fn normalize(root: Yaml) -> Yaml {
     let Yaml::Mapping(mut top) = root else {
         return root;
     };
-    for key in ["server", "vm", "auth", "storage", "telemetry", "brain"] {
+    for key in ["server", "vm", "auth", "storage", "telemetry"] {
         if let Some(section) = top.get_mut(key) {
             drop_nulls(section);
         }
@@ -292,29 +226,27 @@ fn drop_nulls(section: &mut Yaml) {
 }
 
 impl Config {
-    /// Returns the built-in defaults.
     #[must_use]
     pub fn defaults() -> Self {
         Self::default()
     }
 
-    /// Loads `path` over the defaults, then applies process environment overrides.
-    ///
-    /// A missing file yields the defaults plus environment overrides.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Read`] if the file exists but cannot be read, [`Error::Parse`]
-    /// if it is not valid configuration YAML.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
-        Self::load_with_env(path, |k| std::env::var(k).ok())
+        Self::load_with_env_results(path, |k| std::env::var(k))
     }
 
-    /// Like [`Config::load`] with an injectable environment lookup.
-    ///
-    /// # Errors
-    ///
-    /// Same as [`Config::load`].
+    fn load_with_env_results(
+        path: impl AsRef<Path>,
+        lookup: impl Fn(&str) -> Result<String, VarError>,
+    ) -> Result<Self, Error> {
+        let refused = RefCell::new(None);
+        let cfg = Self::load_with_env(path, |name| unicode_or_note(lookup(name), name, &refused))?;
+        match refused.into_inner() {
+            Some(name) => Err(Error::EnvNotUnicode { name }),
+            None => Ok(cfg),
+        }
+    }
+
     pub fn load_with_env(
         path: impl AsRef<Path>,
         lookup: impl Fn(&str) -> Option<String>,
@@ -339,11 +271,6 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Parses YAML text over the defaults without touching the environment.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Parse`] on invalid YAML or mistyped values.
     pub fn from_yaml(data: &str) -> Result<Self, Error> {
         let mut cfg = Self::defaults();
         cfg.merge_yaml(data)?;
@@ -363,11 +290,6 @@ impl Config {
         Ok(())
     }
 
-    /// Writes the default configuration to `path` (mode 0600 on Unix) with a header comment.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Marshal`] or [`Error::Write`].
     pub fn write_default(path: impl AsRef<Path>) -> Result<(), Error> {
         let path = path.as_ref();
         let body = serde_norway::to_string(&Self::defaults()).map_err(Error::Marshal)?;
@@ -388,12 +310,15 @@ impl Config {
             .map_err(write_err)
     }
 
-    /// Applies `FORGEBOX_*` and provider API key overrides from the process environment.
-    pub fn apply_env_overrides(&mut self) {
-        self.apply_env_overrides_with(|k| std::env::var(k).ok());
+    pub fn apply_env_overrides(&mut self) -> Result<(), Error> {
+        let refused = RefCell::new(None);
+        self.apply_env_overrides_with(|name| unicode_or_note(std::env::var(name), name, &refused));
+        match refused.into_inner() {
+            Some(name) => Err(Error::EnvNotUnicode { name }),
+            None => Ok(()),
+        }
     }
 
-    /// Applies environment overrides using `lookup`; empty values count as unset.
     pub fn apply_env_overrides_with(&mut self, lookup: impl Fn(&str) -> Option<String>) {
         let get = |key: &str| lookup(key).filter(|v| !v.is_empty());
         if let Some(v) = get("FORGEBOX_LISTEN") {
@@ -408,14 +333,11 @@ impl Config {
         if let Some(v) = get("FORGEBOX_VM_MODE") {
             self.vm.mode = v;
         }
-        if let Some(v) = get("FORGEBOX_DATABASE_URL")
-            .or_else(|| get("DATABASE_URL"))
-            .or_else(|| get("FORGEBOX_BRAIN_POSTGRES_DSN"))
-        {
+        if let Some(v) = get("FORGEBOX_DATABASE_URL").or_else(|| get("DATABASE_URL")) {
             self.storage.dsn = v;
         }
         for (name, env_key) in [
-            ("anthropic", "ANTHROPIC_API_KEY"),
+            ("anthropic-api", "ANTHROPIC_API_KEY"),
             ("openai", "OPENAI_API_KEY"),
             ("google", "GOOGLE_API_KEY"),
         ] {
@@ -425,6 +347,21 @@ impl Config {
                     .or_default()
                     .insert("api_key".to_string(), serde_json::Value::String(v));
             }
+        }
+    }
+}
+
+fn unicode_or_note(
+    value: Result<String, VarError>,
+    name: &str,
+    refused: &RefCell<Option<String>>,
+) -> Option<String> {
+    match value {
+        Ok(value) => Some(value),
+        Err(VarError::NotPresent) => None,
+        Err(VarError::NotUnicode(_)) => {
+            refused.borrow_mut().get_or_insert_with(|| name.to_owned());
+            None
         }
     }
 }
@@ -478,6 +415,12 @@ mod tests {
     }
 
     #[test]
+    fn a_brain_section_left_in_the_file_is_ignored() {
+        let cfg = Config::from_yaml("brain:\n  embedding_model: m\n  dream_schedule:\n").unwrap();
+        assert_eq!(cfg, Config::defaults());
+    }
+
+    #[test]
     fn defaults_match_go() {
         let cfg = Config::defaults();
         assert_eq!(cfg.server.listen, ":8420");
@@ -491,7 +434,6 @@ mod tests {
         assert_eq!(cfg.auth.method, "local");
         assert!(cfg.telemetry.metrics);
         assert!(cfg.telemetry.traces);
-        assert_eq!(cfg.brain.dream_schedule, "0 2 * * *");
         assert!(cfg.providers.is_empty());
         assert!(cfg.channels.is_empty());
     }
@@ -510,6 +452,45 @@ mod tests {
             env(&[("FORGEBOX_LISTEN", ":1")]),
         )
         .unwrap();
+        assert_eq!(cfg.server.listen, ":1");
+    }
+
+    #[test]
+    fn a_variable_that_is_not_unicode_is_named_and_never_shown() {
+        for name in [
+            "FORGEBOX_LISTEN",
+            "FORGEBOX_VM_MODE",
+            "FORGEBOX_DATABASE_URL",
+            "DATABASE_URL",
+            "ANTHROPIC_API_KEY",
+        ] {
+            let lookup = |key: &str| {
+                if key == name {
+                    Err(VarError::NotUnicode("secret-value".into()))
+                } else {
+                    Err(VarError::NotPresent)
+                }
+            };
+            let err = Config::load_with_env_results("/nonexistent/path/forgebox.yaml", lookup)
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::EnvNotUnicode { name: got } if got == name),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!("environment variable {name} is not valid UTF-8")
+            );
+        }
+    }
+
+    #[test]
+    fn variables_that_are_unicode_or_unset_load() {
+        let lookup = |key: &str| match key {
+            "FORGEBOX_LISTEN" => Ok(":1".to_owned()),
+            _ => Err(VarError::NotPresent),
+        };
+        let cfg = Config::load_with_env_results("/nonexistent/path/forgebox.yaml", lookup).unwrap();
         assert_eq!(cfg.server.listen, ":1");
     }
 
@@ -611,19 +592,6 @@ mod tests {
                 |c| assert_eq!(c.storage.dsn, "postgres://primary"),
             ),
             (
-                "DATABASE_URL takes precedence over brain DSN",
-                vec![
-                    ("DATABASE_URL", "postgres://fallback"),
-                    ("FORGEBOX_BRAIN_POSTGRES_DSN", "postgres://brain"),
-                ],
-                |c| assert_eq!(c.storage.dsn, "postgres://fallback"),
-            ),
-            (
-                "FORGEBOX_BRAIN_POSTGRES_DSN",
-                vec![("FORGEBOX_BRAIN_POSTGRES_DSN", "postgres://brain")],
-                |c| assert_eq!(c.storage.dsn, "postgres://brain"),
-            ),
-            (
                 "empty value is unset",
                 vec![
                     ("FORGEBOX_DATABASE_URL", ""),
@@ -632,9 +600,17 @@ mod tests {
                 |c| assert_eq!(c.storage.dsn, "postgres://x"),
             ),
             (
+                "the removed brain DSN alias is not read",
+                vec![("FORGEBOX_BRAIN_POSTGRES_DSN", "postgres://brain")],
+                |c| assert_eq!(c.storage, Storage::default()),
+            ),
+            (
                 "ANTHROPIC_API_KEY sets provider",
                 vec![("ANTHROPIC_API_KEY", "sk-ant-test")],
-                |c| assert_eq!(c.providers["anthropic"]["api_key"], "sk-ant-test"),
+                |c| {
+                    assert_eq!(c.providers["anthropic-api"]["api_key"], "sk-ant-test");
+                    assert!(!c.providers.contains_key("anthropic"));
+                },
             ),
             (
                 "OPENAI_API_KEY sets provider",
@@ -693,8 +669,6 @@ mod tests {
         let err = Config::load_with_env(&path, env(&[])).unwrap_err();
         assert!(err.to_string().contains("parse config"), "{err}");
 
-        // Go rejects the example because `telemetry.metrics` is a map where
-        // the struct wants a bool. Without the telemetry section it loads.
         let text = std::fs::read_to_string(&path).unwrap();
         let (head, _) = text.split_once("# -- Telemetry").unwrap();
         let cfg = Config::from_yaml(head).unwrap();
@@ -708,25 +682,22 @@ mod tests {
         assert_eq!(cfg.vm.default_memory_mb, 512);
         assert_eq!(cfg.vm.default_vcpus, 2);
 
-        // The example uses keys the Go structs do not have (http_addr, cpus,
-        // memory_mb, ...); Go ignores them, so defaults must remain.
         assert_eq!(cfg.server, Server::default());
         assert_eq!(cfg.storage, Storage::default());
         assert_eq!(cfg.telemetry, Telemetry::default());
-        assert_eq!(cfg.brain, Brain::default());
         assert_eq!(cfg.auth.method, "local");
         assert_eq!(cfg.auth.oidc.issuer, "");
 
         assert_eq!(
             cfg.providers.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["anthropic", "ollama", "openai"]
+            ["anthropic-api", "ollama", "openai"]
         );
         assert_eq!(
-            cfg.providers["anthropic"]["model"],
+            cfg.providers["anthropic-api"]["model"],
             "claude-sonnet-4-20250514"
         );
-        assert_eq!(cfg.providers["anthropic"]["max_tokens"], 8192);
-        assert_eq!(cfg.providers["anthropic"]["api_key"], "");
+        assert_eq!(cfg.providers["anthropic-api"]["max_tokens"], 8192);
+        assert_eq!(cfg.providers["anthropic-api"]["api_key"], "");
         assert_eq!(cfg.providers["openai"]["model"], "gpt-4o");
         assert_eq!(
             cfg.providers["ollama"]["endpoint"],

@@ -1,5 +1,3 @@
-//! JSON POST helper with retry on transient failures.
-
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -11,18 +9,13 @@ use crate::error::{Error, Result};
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_RETRY_DELAY: Duration = Duration::from_millis(200);
 
-/// Options for [`HttpRunner`]. Zero durations select the defaults.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HttpOptions {
-    /// Per-attempt timeout; default 120s.
     pub timeout: Duration,
-    /// Additional attempts after the first; 0 disables retries.
     pub max_retries: u32,
-    /// Delay between attempts; default 200ms.
     pub retry_delay: Duration,
 }
 
-/// Performs JSON POST requests with retry on transient failures.
 #[derive(Debug, Clone)]
 pub struct HttpRunner {
     client: reqwest::Client,
@@ -31,7 +24,6 @@ pub struct HttpRunner {
 }
 
 impl HttpRunner {
-    /// Builds a runner from options.
     pub fn new(opts: HttpOptions) -> Result<Self> {
         let timeout = if opts.timeout.is_zero() {
             DEFAULT_TIMEOUT
@@ -57,10 +49,6 @@ impl HttpRunner {
         })
     }
 
-    /// Sends a POST with the given headers and body. The body is replayed on
-    /// retries. Retries on 5xx and network errors up to `max_retries` times;
-    /// 4xx responses are returned for classification. Dropping the future
-    /// cancels the request and any pending retry delay.
     pub async fn do_post(
         &self,
         url: &str,
@@ -92,9 +80,15 @@ impl HttpRunner {
             };
             let status = resp.status();
             if status.is_server_error() {
-                // Drain so the connection can be reused.
-                let _ = resp.bytes().await;
-                last_err = Some(Error::Transient(format!("http {}", status.as_u16())));
+                let code = status.as_u16();
+                last_err = Some(match resp.bytes().await {
+                    Ok(body) => classify_http_error(status, &body)
+                        .unwrap_or_else(|| Error::Transient(format!("http {code}"))),
+                    Err(err) => Error::Transient(format!(
+                        "http {code}; the body could not be read: {}",
+                        err.without_url()
+                    )),
+                });
                 continue;
             }
             return Ok(resp);
@@ -103,7 +97,6 @@ impl HttpRunner {
     }
 }
 
-/// Maps an HTTP status and body to an SDK error. Returns `None` for 2xx.
 pub fn classify_http_error(status: StatusCode, body: &[u8]) -> Option<Error> {
     let code = status.as_u16();
     if (200..300).contains(&code) {
@@ -206,6 +199,36 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind(), Some(ErrorKind::Transient));
         assert_eq!(srv.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_last_server_error_carries_what_the_server_said() {
+        let cases = [
+            (
+                503,
+                "overloaded, retry later",
+                "http 503: overloaded, retry later",
+            ),
+            (500, "", "http 500: "),
+        ];
+        for (status, body, want) in cases {
+            let srv = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .mount(&srv)
+                .await;
+            let runner = HttpRunner::new(HttpOptions {
+                max_retries: 0,
+                ..Default::default()
+            })
+            .unwrap();
+            let err = runner
+                .do_post(&srv.uri(), &HeaderMap::new(), "{}")
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind(), Some(ErrorKind::Transient), "{status}");
+            assert!(err.to_string().contains(want), "{status}: {err}");
+        }
     }
 
     #[test]

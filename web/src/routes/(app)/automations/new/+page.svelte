@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { createAutomation } from '#lib/api/client';
 	import { goto } from '$app/navigation';
+	import { failureMessage } from '#lib/work/errors';
 
 	let name = $state('');
 	let description = $state('');
@@ -23,7 +24,7 @@
 			});
 			goto(`/automations/${automation.id}`);
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to create';
+			error = failureMessage('Workflow not created', err);
 		} finally {
 			loading = false;
 		}

@@ -1,8 +1,3 @@
-//! Multi-layered permission checker.
-//!
-//! Every tool invocation passes through [`Checker::check`] before execution.
-//! Layers: org policies (admin-defined), then RBAC. Every decision is audited.
-
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -10,41 +5,28 @@ use fb_sdk::{AuditEntry, AuditStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// An org-level permission rule.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Policy {
-    /// Role this policy applies to (`"*"` for all). Not evaluated yet.
     pub role: String,
-    /// Tool name this policy applies to (`"*"` for all).
     pub tool: String,
-    /// `"allow"` or `"deny"`.
     pub action: String,
-    /// Human-readable explanation.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
 }
 
-/// Outcome of a permission check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// The call may proceed.
     Allow,
-    /// The call is refused; `reason` may be empty (a policy without a reason).
-    Deny {
-        /// Why the call was refused.
-        reason: String,
-    },
+    Deny { reason: String },
 }
 
 impl Decision {
-    /// True for [`Decision::Allow`].
     #[must_use]
     pub fn is_allowed(&self) -> bool {
         matches!(self, Self::Allow)
     }
 
-    /// The deny reason, or `""` when allowed (Go's `(allowed, reason)` pair).
     #[must_use]
     pub fn reason(&self) -> &str {
         match self {
@@ -54,16 +36,14 @@ impl Decision {
     }
 }
 
-/// Evaluates permissions for tool invocations.
 pub struct Checker {
-    #[allow(dead_code)] // Go keeps it for the RBAC TODO; not read yet.
+    #[allow(dead_code)]
     auth_cfg: fb_config::Auth,
     store: Arc<dyn AuditStore>,
     org_policies: Vec<Policy>,
 }
 
 impl Checker {
-    /// Creates a checker with no org policies.
     #[must_use]
     pub fn new(auth_cfg: fb_config::Auth, store: Arc<dyn AuditStore>) -> Self {
         Self {
@@ -73,29 +53,20 @@ impl Checker {
         }
     }
 
-    /// Replaces the organization-level policies.
     pub fn set_org_policies(&mut self, policies: Vec<Policy>) {
         self.org_policies = policies;
     }
 
-    /// Decides whether `user_id` may invoke `tool_name`; audits the decision.
-    /// `input` is accepted for parity with Go and is not inspected.
-    pub async fn check(&self, user_id: &str, tool_name: &str, input: &Value) -> Decision {
-        let _ = input;
-
-        // Layer 1: org policies (admin-defined).
+    pub async fn check(&self, user_id: &str, tool_name: &str, _input: &Value) -> Decision {
         if let Err(reason) = self.check_org_policies(tool_name) {
             self.audit(user_id, tool_name, "deny", &reason).await;
             return Decision::Deny { reason };
         }
 
-        // Layer 2: RBAC.
         if let Err(reason) = Self::check_rbac(user_id) {
             self.audit(user_id, tool_name, "deny", &reason).await;
             return Decision::Deny { reason };
         }
-
-        // Layer 3 (destructive tools need elevated roles) is evaluated by the engine.
 
         self.audit(user_id, tool_name, "allow", "passed all checks")
             .await;
@@ -112,8 +83,6 @@ impl Checker {
     }
 
     fn check_rbac(user_id: &str) -> Result<(), String> {
-        // TODO: look up the user's role from the store and check it against
-        // tool requirements. For now every authenticated user is allowed.
         if user_id.is_empty() || user_id == "anonymous" {
             return Err("authentication required".to_owned());
         }
@@ -132,7 +101,15 @@ impl Checker {
             ..AuditEntry::default()
         };
         if let Err(error) = self.store.log_audit_entry(&entry).await {
-            tracing::warn!(%error, "failed to log audit entry");
+            tracing::warn!(
+                %error,
+                audit_id = %entry.id,
+                user_id,
+                tool,
+                decision,
+                reason,
+                "failed to log audit entry, the decision stands"
+            );
         }
     }
 }
@@ -199,7 +176,6 @@ mod tests {
 
     #[tokio::test]
     async fn check_table() {
-        // (name, policies, user, tool, allowed, reason)
         let cases = [
             (
                 "allows authenticated user",
@@ -249,7 +225,6 @@ mod tests {
                 true,
                 "",
             ),
-            // Branches the Go tests do not reach.
             (
                 "org policy deny wins over auth failure",
                 vec![policy("bash", "deny", "blocked")],

@@ -9,6 +9,7 @@
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
 	import { lineName } from '#lib/work/units';
+	import { failureMessage } from '#lib/work/errors';
 
 	let units = $state<Unit[]>([]);
 	let factories = $state<Factory[]>([]);
@@ -30,7 +31,7 @@
 				listFactories(projectId)
 			]);
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Workbench not loaded';
+			error = failureMessage('Workbench not loaded', err);
 		} finally {
 			loading = false;
 		}
@@ -45,7 +46,7 @@
 			title = '';
 			await goto(`/workbench?unit=${unit.id}`);
 		} catch (err) {
-			pushToast(err instanceof Error ? err.message : 'Not opened', 'error', 5000);
+			pushToast(failureMessage('Not opened', err), 'error', 5000);
 		} finally {
 			busy = false;
 		}

@@ -1,6 +1,3 @@
-//! Vendor-agnostic primitives for LLM provider plugins: HTTP transport, SSE
-//! parsing, streaming pumps and credential strategies.
-
 pub mod auth;
 pub mod http;
 pub mod sse;

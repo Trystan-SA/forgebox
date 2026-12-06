@@ -41,11 +41,6 @@ fn workbench(state: &AppState) -> Result<&Arc<dyn WorkbenchApi>, ApiError> {
         .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE))
 }
 
-fn failed(err: &impl std::fmt::Display, message: &'static str) -> ApiError {
-    tracing::error!(error = %err, "{message}");
-    ApiError::internal(message)
-}
-
 fn preview_url(state: &AppState, caller: &Caller, session: &Session) -> String {
     if !session.preview_ready() {
         return String::new();
@@ -62,7 +57,11 @@ fn preview_url(state: &AppState, caller: &Caller, session: &Session) -> String {
     ) {
         Ok(token) => format!("{}/~{token}/", preview::path(&session.id)),
         Err(err) => {
-            tracing::error!(error = %err, "failed to seal a preview token");
+            tracing::error!(
+                session_id = %session.id,
+                error = %crate::http::cause(&err),
+                "preview_url left empty: the preview token cannot be sealed"
+            );
             String::new()
         }
     }
@@ -98,7 +97,7 @@ pub(super) async fn start(
         request
             .agent
             .parse()
-            .map_err(|_| ApiError::bad_request("agent must be copilot"))?
+            .map_err(|err| ApiError::bad_request(format!("agent must be copilot ({err})")))?
     };
     match api.start(&unit_id, &caller.user_id, agent).await {
         Ok(session) => Ok(render(&state, &caller, StatusCode::CREATED, &session)),
@@ -108,7 +107,7 @@ pub(super) async fn start(
             Err(ApiError::conflict(format!("no {agent} connection")))
         }
         Err(StartError::Active(_)) => Err(ApiError::conflict("a session is already active")),
-        Err(err) => Err(failed(&err, "failed to start the session")),
+        Err(err) => Err(ApiError::internal("failed to start the session", &err)),
     }
 }
 
@@ -122,7 +121,7 @@ pub(super) async fn get_one(
     match api.session_of_unit(&unit_id).await {
         Ok(Some(session)) => Ok(render(&state, &caller, StatusCode::OK, &session)),
         Ok(None) => Err(ApiError::not_found(NO_SESSION)),
-        Err(err) => Err(failed(&err, "failed to get the session")),
+        Err(err) => Err(ApiError::internal("failed to get the session", &err)),
     }
 }
 
@@ -137,6 +136,6 @@ pub(super) async fn stop(
         Ok(session) => Ok(render(&state, &caller, StatusCode::OK, &session)),
         Err(StopError::NoUnit) => Err(ApiError::not_found("unit of work not found")),
         Err(StopError::NoActive) => Err(ApiError::conflict("no active session")),
-        Err(err) => Err(failed(&err, "failed to stop the session")),
+        Err(err) => Err(ApiError::internal("failed to stop the session", &err)),
     }
 }

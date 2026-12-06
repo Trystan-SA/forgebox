@@ -1,9 +1,3 @@
-//! The engine on PostgreSQL: a task goes from `pending` through the journal to
-//! `completed`, and a task whose worker disappeared is resumed by another one.
-//!
-//! Run with `FORGEBOX_TEST_DATABASE_URL=postgres://... cargo test -p
-//! fb-engine --features integration`. Not run yet (no database in the
-//! environment that wrote them), only compiled.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -24,7 +18,6 @@ use fb_vm::{AllocRequest, ExecResult};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-/// Asks for one `bash` call, then answers "done".
 struct Scripted;
 
 #[async_trait]
@@ -204,7 +197,6 @@ async fn a_task_runs_to_completion_and_leaves_its_journal() {
 async fn a_lost_worker_is_detected_and_its_task_resumed_elsewhere() {
     let pg = store().await;
     let id = pending(&pg).await;
-    // Worker A claims, writes its start, and dies without a trace.
     let claimed = pg.claim(&id, "w-dead").await.unwrap().unwrap();
     assert_eq!(claimed.id, id);
     tokio::time::sleep(Duration::from_millis(400)).await;

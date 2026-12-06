@@ -1,14 +1,9 @@
-//! Host-side built-in tool definitions sent to the LLM.
-//!
-//! Execution happens inside the VM (`fb-agent`); these only carry the schema.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use fb_sdk::{Plugin, ToolExecResult, ToolPlugin, ToolSchema};
 use serde_json::{Map, Value, json};
 
-/// A host-side tool definition.
 #[derive(Debug, Clone)]
 pub(crate) struct BuiltinTool {
     pub(crate) name: String,
@@ -45,7 +40,6 @@ fn destructive(mut t: BuiltinTool) -> BuiltinTool {
     t
 }
 
-/// The 15 built-in tool definitions, in Go registration order.
 pub(crate) fn builtin_tools() -> Vec<BuiltinTool> {
     vec![
         tool(
@@ -112,23 +106,6 @@ pub(crate) fn builtin_tools() -> Vec<BuiltinTool> {
             object_schema(
                 json!({"url": string_prop("Absolute http(s) URL to fetch.")}),
                 &["url"],
-            ),
-        ),
-        tool(
-            "brain",
-            "Search, read, and write to your persistent memory. Actions: search (query your memory), read (get a specific file), write (create or update a file), list (list all files), delete (remove a file).",
-            object_schema(
-                json!({
-                    "action": {
-                        "type": "string",
-                        "enum": ["search", "read", "write", "list", "delete"],
-                        "description": "Memory operation to perform.",
-                    },
-                    "query": string_prop("Search query (action=search)."),
-                    "path": string_prop("File path (action=read|write|delete)."),
-                    "content": string_prop("File contents (action=write)."),
-                }),
-                &["action"],
             ),
         ),
         tool(
@@ -215,7 +192,6 @@ pub(crate) fn builtin_tools() -> Vec<BuiltinTool> {
     ]
 }
 
-/// Wraps the definitions as registrable tool plugins.
 pub(crate) fn builtin_tool_plugins() -> Vec<Arc<dyn ToolPlugin>> {
     builtin_tools()
         .into_iter()

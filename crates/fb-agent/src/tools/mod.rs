@@ -1,5 +1,3 @@
-//! Tool implementations that run inside the VM, plus the [`Tool`] trait and [`Registry`].
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -22,17 +20,13 @@ pub mod web_fetch;
 
 pub use registry::Registry;
 
-/// Output of a tool execution.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolResult {
-    /// Text returned to the LLM.
     pub content: String,
-    /// Whether the content describes a failure.
     pub is_error: bool,
 }
 
 impl ToolResult {
-    /// A successful result.
     pub fn ok(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
@@ -40,7 +34,6 @@ impl ToolResult {
         }
     }
 
-    /// A failed result (reported to the LLM, not a transport error).
     pub fn error(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
@@ -49,32 +42,22 @@ impl ToolResult {
     }
 }
 
-/// Hard failure of a tool (as opposed to an error [`ToolResult`]).
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
-    /// The input is not valid JSON for the tool.
     #[error("invalid input: {0}")]
     InvalidInput(#[source] serde_json::Error),
-    /// A blocking task panicked or was cancelled.
     #[error("internal error: {0}")]
     Join(#[source] tokio::task::JoinError),
 }
 
-/// An in-VM tool implementation.
-///
-/// `ctx` is cancelled when the request timeout expires or the agent shuts down;
-/// `input` is the raw JSON document received from the LLM.
 #[async_trait]
 pub trait Tool: Send + Sync {
-    /// Tool identifier used in requests.
     fn name(&self) -> &str;
 
-    /// Runs the tool.
     async fn execute(&self, ctx: &CancellationToken, input: &[u8])
     -> Result<ToolResult, ToolError>;
 }
 
-/// Builds a registry holding the 14 built-in tools.
 pub fn default_registry() -> Registry {
     let mut registry = Registry::new();
     let tools: Vec<Arc<dyn Tool>> = vec![
@@ -99,7 +82,6 @@ pub fn default_registry() -> Registry {
     registry
 }
 
-/// Parses tool input like Go's `json.Unmarshal` into a struct: JSON `null` is a no-op.
 pub(crate) fn parse_input<T: DeserializeOwned>(input: &[u8]) -> Result<T, ToolError> {
     let bytes = if input.trim_ascii() == b"null" {
         b"{}"

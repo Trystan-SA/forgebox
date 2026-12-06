@@ -1,13 +1,19 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import type { AgentRole, Provider } from '#lib/api/types';
-	import { getAgent, updateAgent, listProviders } from '#lib/api/client';
-	import { listBrainFiles } from '#lib/api/brain';
+	import type { AgentRole } from '#lib/api/types';
+	import { ApiError, getAgent, updateAgent } from '#lib/api/client';
+	import { decodeTools } from '#lib/api/tools';
 	import ModelSelector from '#lib/components/ModelSelector.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
+	import { loadProviders, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
+	import { failureMessage } from '#lib/work/errors';
 
 	let agentId = $derived(page.params.id!);
 	let notFound = $state(false);
+	let fetching = $state(true);
+	let loadError = $state<string | null>(null);
+	let toolsError = $state<string | null>(null);
 	let name = $state('');
 	let description = $state('');
 	let role = $state<AgentRole>('worker');
@@ -16,11 +22,9 @@
 	let model = $state('');
 	let sharing = $state<'personal' | 'team' | 'org'>('personal');
 	let tools = $state<string[]>([]);
-	let providers = $state<Provider[]>([]);
 	let loading = $state(false);
 	let error = $state<string | null>(null);
 	let saved = $state(false);
-	let brainFileCount = $state(0);
 
 	const availableTools = [
 		{ id: 'bash', name: 'Shell', desc: 'Execute shell commands', icon: 'M4 17l6-6-6-6M12 19h8' },
@@ -30,21 +34,9 @@
 		{ id: 'code_interpreter', name: 'Code', desc: 'Run Python code', icon: 'M16 18l6-6-6-6M8 6l-6 6 6 6' }
 	];
 
-	function parseTools(raw: string): string[] {
-		try {
-			const parsed = JSON.parse(raw || '[]');
-			return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === 'string') : [];
-		} catch {
-			return [];
-		}
-	}
-
-	onMount(async () => {
-		try {
-			[providers] = await Promise.all([listProviders()]);
-		} catch {
-			providers = [];
-		}
+	async function load() {
+		fetching = true;
+		loadError = null;
 		try {
 			const agent = await getAgent(agentId);
 			name = agent.name;
@@ -53,19 +45,21 @@
 			systemPrompt = agent.system_prompt;
 			provider = agent.provider;
 			model = agent.model;
-			tools = parseTools(agent.tools);
+			const decoded = decodeTools(agent.tools);
+			tools = decoded.ok ? decoded.tools : [];
+			toolsError = decoded.ok ? null : `Saved tools not read: ${decoded.reason}. Saving replaces them.`;
 			sharing = agent.sharing;
-		} catch {
-			notFound = true;
-			return;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 404) notFound = true;
+			else loadError = failureMessage('Agent not loaded', err);
+		} finally {
+			fetching = false;
 		}
+	}
 
-		try {
-			const files = await listBrainFiles(agentId);
-			brainFileCount = files.length;
-		} catch {
-			brainFileCount = 0;
-		}
+	onMount(() => {
+		void loadProviders();
+		void load();
 	});
 
 	function toggleTool(id: string) {
@@ -93,7 +87,7 @@
 			saved = true;
 			setTimeout(() => { saved = false; }, 2000);
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to save';
+			error = failureMessage('Agent not saved', err);
 		} finally {
 			loading = false;
 		}
@@ -111,6 +105,18 @@
 			<a href="/agents">Back to agents</a>
 		</div>
 	</div>
+{:else if loadError}
+	<div class="cr">
+		<div class="cr__main">
+			<LoadError message={loadError} busy={fetching} onaction={load} />
+		</div>
+	</div>
+{:else if fetching}
+	<div class="cr">
+		<div class="cr__main">
+			<p class="cr__sub">Loading</p>
+		</div>
+	</div>
 {:else}
 <div class="cr">
 	<div class="cr__main">
@@ -125,7 +131,7 @@
 		</div>
 
 		{#if error}
-			<div class="cr__error">{error}</div>
+			<div class="cr__error" role="alert">{error}</div>
 		{/if}
 
 		<form class="cr__form" onsubmit={handleSubmit}>
@@ -180,7 +186,11 @@
 
 			<section class="sec">
 				<span class="sec__label">Model</span>
-				<ModelSelector {providers} bind:provider bind:model disabled={loading} compact />
+				{#if providersStore.error && providersStore.providers.length === 0}
+					<LoadError message={providersStore.error} busy={providersStore.loading} onaction={() => refreshProviders()} />
+				{:else}
+					<ModelSelector providers={providersStore.providers} bind:provider bind:model disabled={loading} compact />
+				{/if}
 			</section>
 
 			<section class="sec">
@@ -193,6 +203,9 @@
 
 			<section class="sec">
 				<span class="sec__label">Tools</span>
+				{#if toolsError}
+					<div class="cr__error" role="alert">{toolsError}</div>
+				{/if}
 				<div class="tgrid">
 					{#each availableTools as tool}
 						<button
@@ -276,16 +289,6 @@
 					</div>
 				{/if}
 			</div>
-			<a href="/agents/{agentId}/brain" class="cr__brain">
-				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<path d="M9.5 2a4.5 4.5 0 0 0-4.5 4.5v0A3.5 3.5 0 0 0 3 10v0a3.5 3.5 0 0 0 2 3.16V15a4 4 0 0 0 4 4h.5" />
-					<path d="M14.5 2a4.5 4.5 0 0 1 4.5 4.5v0A3.5 3.5 0 0 1 21 10v0a3.5 3.5 0 0 1-2 3.16V15a4 4 0 0 1-4 4h-.5" />
-					<path d="M9.5 2v20" />
-					<path d="M14.5 2v20" />
-				</svg>
-				<span class="cr__brain-label">Brain</span>
-				<span class="cr__brain-count">({brainFileCount})</span>
-			</a>
 		</div>
 	</aside>
 </div>
@@ -313,41 +316,6 @@
 		&__top-main {
 			flex: 1;
 			min-width: 0;
-		}
-
-		&__brain-label {
-			line-height: 1;
-		}
-
-		&__brain-count {
-			font-weight: $font-normal;
-			font-size: $text-xs;
-			line-height: 1;
-			opacity: 0.7;
-			transform: translateY(1px);
-		}
-
-		&__brain {
-			display: flex;
-			width: 100%;
-			align-items: center;
-			justify-content: center;
-			gap: $space-2;
-			padding: $space-3 $space-4;
-			font-size: $text-sm;
-			font-weight: $font-semibold;
-			color: #fff;
-			background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%);
-			border: 1px solid #6d28d9;
-			border-radius: $radius-lg;
-			box-shadow: 0 1px 2px rgba(109, 40, 217, 0.25), 0 0 0 1px rgba(139, 92, 246, 0.15);
-			transition: all $transition-fast;
-
-			&:hover {
-				background: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%);
-				box-shadow: 0 4px 12px rgba(109, 40, 217, 0.35);
-				transform: translateY(-1px);
-			}
 		}
 
 		&__back {
@@ -799,9 +767,7 @@
 		to { transform: rotate(360deg); }
 	}
 
-	@include md {
-		/* handled by flex already */
-	}
+	@include md {}
 
 	@media (max-width: 768px) {
 		.cr {

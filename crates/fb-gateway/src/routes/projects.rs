@@ -11,11 +11,6 @@ use crate::state::{AppState, Manager};
 
 pub(super) const NOT_FOUND: &str = "project not found";
 
-fn failed(err: &fb_storage::Error, message: &'static str) -> ApiError {
-    tracing::error!(error = %err, "{message}");
-    ApiError::internal(message)
-}
-
 pub(super) async fn known(state: &AppState, id: &str) -> Result<Project, ApiError> {
     if id.trim().is_empty() {
         return Err(ApiError::bad_request("project_id is required"));
@@ -25,14 +20,14 @@ pub(super) async fn known(state: &AppState, id: &str) -> Result<Project, ApiErro
         .work
         .get_project(id)
         .await
-        .map_err(|err| failed(&err, "failed to get project"))?
+        .map_err(|err| ApiError::internal("failed to get project", &err))?
         .ok_or_else(|| ApiError::not_found(NOT_FOUND))
 }
 
 pub(super) async fn list(State(state): State<AppState>) -> ApiResult {
     match state.deps.work.list_projects().await {
         Ok(projects) => Ok(json_response(StatusCode::OK, &projects)),
-        Err(err) => Err(failed(&err, "failed to list projects")),
+        Err(err) => Err(ApiError::internal("failed to list projects", &err)),
     }
 }
 
@@ -68,7 +63,7 @@ pub(super) async fn create(
     match state.deps.work.create_project(&project).await {
         Ok(Addition::Added) => Ok(json_response(StatusCode::CREATED, &project)),
         Ok(Addition::Duplicate) => Err(ApiError::conflict("project already added")),
-        Err(err) => Err(failed(&err, "failed to add project")),
+        Err(err) => Err(ApiError::internal("failed to add project", &err)),
     }
 }
 
@@ -86,6 +81,6 @@ pub(super) async fn remove(
         Ok(Removal::InUse) => Err(ApiError::conflict(
             "project holds units of work or factories",
         )),
-        Err(err) => Err(failed(&err, "failed to delete project")),
+        Err(err) => Err(ApiError::internal("failed to delete project", &err)),
     }
 }

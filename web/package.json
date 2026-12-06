@@ -13,15 +13,9 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@tiptap/core": "^3.22.4",
-    "@tiptap/extension-link": "^3.22.4",
-    "@tiptap/extension-placeholder": "^3.22.4",
-    "@tiptap/starter-kit": "^3.22.4",
-    "@types/d3-force": "^3.0.10",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "@xyflow/svelte": "^2.0.3",
-    "d3-force": "^3.0.0",
     "date-fns": "^4.1.0"
   },
   "devDependencies": {

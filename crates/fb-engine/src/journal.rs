@@ -1,11 +1,3 @@
-//! What the engine writes in each journal row, and how a run's state is
-//! rebuilt from the rows (specs 15.1.2, 15.2.6).
-//!
-//! The state of a run after step N comes from steps 1 to N and nothing else:
-//! [`RunState::replay`] is the only way the engine learns the conversation,
-//! whether it just started, resumes on another worker, or applies the step it
-//! has just written.
-
 use fb_sdk::{Message, ToolCall, ToolResult};
 use fb_storage::{NewStep, StepRecord, StepStatus, StepType};
 use serde::{Deserialize, Serialize};
@@ -14,19 +6,14 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 use crate::events::Cost;
 
-/// Input of an LLM response step: the request sent, by reference to the
-/// journal for the messages (specs 15.1.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LlmInput {
     pub model: String,
     pub max_tokens: i64,
-    /// Names of the tools offered.
     pub tools: Vec<String>,
-    /// The messages are those rebuilt from the steps up to this position.
     pub history_through: i64,
 }
 
-/// Output of an LLM response step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LlmOutput {
     pub content: String,
@@ -35,7 +22,6 @@ pub(crate) struct LlmOutput {
     pub stop_reason: String,
 }
 
-/// Input of a tool call step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ToolInput {
     pub tool_call_id: String,
@@ -43,24 +29,16 @@ pub(crate) struct ToolInput {
     pub input: Value,
 }
 
-/// How a tool call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ToolOutcome {
-    /// The sandbox ran the tool (its result may still be an error result).
     Executed,
-    /// The sandbox could not run the tool.
     ExecutionError,
-    /// The permission check refused the call.
     PermissionDenied,
-    /// A person (or the timeout) declined it.
     Declined,
-    /// In doubt after an interruption and destructive: not run again without
-    /// a human decision (specs 15.4.4).
     NotRerun,
 }
 
-/// Output of a tool call step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ToolOutput {
     pub content: String,
@@ -70,7 +48,6 @@ pub(crate) struct ToolOutput {
     pub duration_ms: Option<i64>,
 }
 
-/// Input of a permission decision step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PermissionInput {
     pub tool_call_id: String,
@@ -78,14 +55,12 @@ pub(crate) struct PermissionInput {
     pub user_id: String,
 }
 
-/// Output of a permission decision step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PermissionOutput {
     pub allowed: bool,
     pub reason: String,
 }
 
-/// Input of a human decision step: the question asked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct DecisionInput {
     pub approval_id: String,
@@ -94,7 +69,6 @@ pub(crate) struct DecisionInput {
     pub input: Value,
 }
 
-/// Output of a human decision step: who answered and what.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct DecisionOutput {
     pub approved: bool,
@@ -102,24 +76,17 @@ pub(crate) struct DecisionOutput {
     pub timed_out: bool,
 }
 
-/// What a control step records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ControlEvent {
-    /// A worker began the run.
     Start,
-    /// A worker continued an interrupted run.
     Resume,
-    /// The run was cut short.
     Interruption,
 }
 
-/// Output of a control step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ControlOutput {
     pub event: ControlEvent,
-    /// Who or what caused it, for an interruption (`worker_lost`,
-    /// `orchestrator`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
     pub reason: String,
@@ -141,45 +108,31 @@ fn decode<T: for<'de> Deserialize<'de>>(
         .map_err(|e| Error::journal(task_id, format!("step {position}: {what}: {e}")))
 }
 
-/// A tool call of the current turn and what is known about it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallState {
     pub call: ToolCall,
-    /// Set once a finished tool call step exists.
     pub result: Option<ToolResult>,
-    /// A started row exists without a finished one: the tool may have run
-    /// (specs 15.2.3).
     pub in_doubt: bool,
 }
 
-/// The tool calls of the last LLM response, until all have results.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OpenTurn {
     pub calls: Vec<CallState>,
 }
 
-/// The state of a run, rebuilt from its journal.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RunState {
     task_id: String,
-    /// The conversation so far, as sent to the provider.
     pub messages: Vec<Message>,
-    /// Tool calls waiting for results.
     pub open: Option<OpenTurn>,
-    /// The text of an LLM response that asked for no tool: the run is done.
     pub final_output: Option<String>,
-    /// Tokens and cost of every step, across workers.
     pub cost: Cost,
-    /// Tool calls the sandbox ran.
     pub tool_uses: usize,
-    /// LLM responses since the last start or resume.
     pub iterations: usize,
-    /// Position of the last step applied.
     pub last_position: i64,
 }
 
 impl RunState {
-    /// State of a run that has no step yet.
     pub(crate) fn new(task_id: &str, prompt: &str) -> Self {
         Self {
             task_id: task_id.to_owned(),
@@ -197,7 +150,6 @@ impl RunState {
         }
     }
 
-    /// Rebuilds the state from the whole journal.
     pub(crate) fn replay(task_id: &str, prompt: &str, steps: &[StepRecord]) -> Result<Self> {
         let mut state = Self::new(task_id, prompt);
         for record in steps {
@@ -206,7 +158,6 @@ impl RunState {
         Ok(state)
     }
 
-    /// Applies one step. Steps must arrive in position order.
     pub(crate) fn apply(&mut self, position: i64, step: &NewStep) -> Result<()> {
         if position <= self.last_position {
             return Err(Error::journal(
@@ -258,8 +209,6 @@ impl RunState {
                 }
             }
             (StepType::ToolCall, status) => self.apply_tool_call(position, step, status)?,
-            // Permission and human decisions, skills and workflow nodes do
-            // not change the conversation.
             _ => {}
         }
         Ok(())

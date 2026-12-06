@@ -4,6 +4,7 @@
 	import type { Automation } from '#lib/api/types';
 	import { createFactory, listAutomations } from '#lib/api/client';
 	import { projectStore } from '#lib/stores/projects.svelte';
+	import { failureMessage } from '#lib/work/errors';
 
 	let automations = $state<Automation[]>([]);
 	let loading = $state(true);
@@ -16,7 +17,7 @@
 		try {
 			automations = await listAutomations();
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Workflows not loaded';
+			error = failureMessage('Workflows not loaded', err);
 		} finally {
 			loading = false;
 		}
@@ -38,7 +39,7 @@
 			});
 			await goto(`/factory?factory=${factory.id}`);
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Factory not created';
+			error = failureMessage('Factory not created', err);
 		} finally {
 			busy = false;
 		}

@@ -1,8 +1,9 @@
 <script lang="ts">
 	import type { Node } from '@xyflow/svelte';
 	import { onMount } from 'svelte';
-	import { loadProviders, providersStore } from '#lib/stores/providers.svelte';
+	import { loadProviders, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
 	import ModelSelector from '#lib/components/ModelSelector.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
 
 	interface Props {
 		node: Node;
@@ -23,8 +24,6 @@
 		onupdate(node.id, { ...data });
 	}
 
-	// Mirror data.provider / data.model into local state so we can use
-	// ModelSelector's bind:value pattern, then push changes back via update().
 	let aiProvider = $state('');
 	let aiModel = $state('');
 
@@ -367,7 +366,11 @@
 		{#if node.type === 'aiStep'}
 			<div class="panel__field">
 				<span class="panel__label">Model</span>
-				<ModelSelector providers={providersStore.providers} bind:provider={aiProvider} bind:model={aiModel} compact />
+				{#if providersStore.error && providersStore.providers.length === 0}
+					<LoadError message={providersStore.error} busy={providersStore.loading} onaction={() => refreshProviders()} />
+				{:else}
+					<ModelSelector providers={providersStore.providers} bind:provider={aiProvider} bind:model={aiModel} compact />
+				{/if}
 			</div>
 			<label class="panel__field">
 				<span class="panel__label">Prompt</span>

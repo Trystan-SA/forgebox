@@ -1,11 +1,9 @@
-//! Shared state of the handlers and the caller identity.
-
 use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
-use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fb_crypto::SecretBox;
 use fb_engine::Approvals;
@@ -16,16 +14,12 @@ use crate::dashboard::Dashboard;
 use crate::http::ApiError;
 use crate::hub::Hub;
 use crate::ports::{
-    Accounts, BrainApi, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work, WorkbenchApi,
+    Accounts, GitHub, Store, TaskDispatcher, TaskTokenResolver, Work, WorkbenchApi,
 };
 use crate::setup_guard::SetupGuard;
 
-/// Caller id when no bearer token is sent.
 pub const ANONYMOUS: &str = "anonymous";
-/// Caller id of every bearer token that is not a task token (the Go stub,
-/// see specs 4.2.2: tokens are not validated).
 pub const AUTHENTICATED_USER: &str = "authenticated-user";
-/// Prefix of the WebSocket fan-out key derived from a bearer token.
 pub const AUDIENCE_PREFIX: &str = "tok:";
 
 pub struct SharedApp {
@@ -55,10 +49,7 @@ impl SharedApp {
     }
 }
 
-/// What the handlers need, built once at startup. Every field is immutable
-/// configuration or a handle to shared infrastructure (specs 14.2.4).
 pub struct Deps {
-    /// All the REST stores.
     pub store: Arc<dyn Store>,
     pub work: Arc<dyn Work>,
     pub workbench: Option<Arc<dyn WorkbenchApi>>,
@@ -67,26 +58,15 @@ pub struct Deps {
     pub github_connections: Arc<dyn GitHubConnectionStore>,
     pub github: Arc<dyn GitHub>,
     pub shared_app: Option<SharedApp>,
-    /// Providers and tools.
     pub registry: Arc<Registry>,
-    /// Brain feature; `None` answers 503 on the brain routes.
-    pub brain: Option<Arc<dyn BrainApi>>,
-    /// Key for provider secrets; `None` answers 503 on provider creation.
     pub secret_box: Option<Arc<SecretBox>>,
-    /// Resolves `fbtask_…` tokens; `None` makes them invalid.
     pub task_tokens: Option<Arc<dyn TaskTokenResolver>>,
-    /// Human decisions on destructive tool calls; `None` drops inbound
-    /// `tool_approval` messages.
     pub approvals: Option<Approvals>,
-    /// Runs new tasks in this process; `None` leaves them to the workers.
     pub dispatcher: Option<Arc<dyn TaskDispatcher>>,
-    /// Value of `FORGEBOX_FIRST_PASSWORD`; `None` disables `POST /api/v1/setup`.
     pub first_password: Option<String>,
-    /// Static files of the dashboard, served under `/`.
     pub dashboard: Option<Dashboard>,
 }
 
-/// Cloneable handle to the dependencies and the hub.
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) deps: Arc<Deps>,
@@ -104,21 +84,9 @@ impl AppState {
     }
 }
 
-/// The identity of the caller, resolved from the `Authorization` header like
-/// the Go `userID`: no bearer token is `anonymous`, a task token is the user
-/// it was issued for, any other token is `authenticated-user`.
-///
-/// Extraction fails with 401 `invalid token` for a token with the task-token
-/// prefix that does not resolve. Go let such a request through with an empty
-/// user id, which the list handlers read as "no filter", exposing every
-/// user's records to anyone sending `Bearer fbtask_x`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
-    /// Owner id stored on the records the caller creates and used to filter
-    /// the lists.
     pub user_id: String,
-    /// WebSocket fan-out key for events about the caller's tasks; empty when
-    /// nobody could be listening.
     pub audience: String,
 }
 
@@ -143,10 +111,7 @@ impl Caller {
                     user_id,
                 }),
                 Ok(None) => Err(ApiError::invalid_token()),
-                Err(err) => {
-                    tracing::error!(error = %err, "resolve task token");
-                    Err(ApiError::invalid_token())
-                }
+                Err(err) => Err(ApiError::internal("failed to check the task token", &*err)),
             };
         }
         Ok(Self {
@@ -169,10 +134,7 @@ impl FromRequestParts<AppState> for Manager {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let header = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok());
+        let header = authorization(&parts.headers).map_err(IntoResponse::into_response)?;
         let token = header
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim)
@@ -191,14 +153,25 @@ impl FromRequestParts<AppState> for Manager {
             Ok(Some(_)) => Err(ApiError::new(StatusCode::FORBIDDEN, MANAGERS_ONLY).into_response()),
             Ok(None) => Err(ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN).into_response()),
             Err(err) => {
-                tracing::error!(error = %err, "resolve the role of a caller");
-                Err(ApiError::internal("failed to check the caller").into_response())
+                Err(ApiError::internal("failed to check the caller", &*err).into_response())
             }
         }
     }
 }
 
-/// The hub key a WebSocket authenticated with `token` registers under.
+pub(crate) fn authorization(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    headers
+        .get(AUTHORIZATION)
+        .map(|value| {
+            value.to_str().map_err(|err| {
+                ApiError::bad_request(format!(
+                    "the Authorization header must be visible ASCII ({err})"
+                ))
+            })
+        })
+        .transpose()
+}
+
 pub fn audience_for_token(token: &str) -> String {
     let token = token.trim();
     if token.is_empty() {
@@ -215,10 +188,7 @@ impl FromRequestParts<AppState> for Caller {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let header = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok());
+        let header = authorization(&parts.headers).map_err(IntoResponse::into_response)?;
         Self::resolve(header, state.deps.task_tokens.as_ref())
             .await
             .map_err(IntoResponse::into_response)

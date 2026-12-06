@@ -1,30 +1,30 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { listProviders, createTask, streamTask, cancelTask } from '#lib/api/client';
-	import type { Provider, TaskEvent } from '#lib/api/types';
+	import { createTask, streamTask, cancelTask } from '#lib/api/client';
+	import type { TaskEvent } from '#lib/api/types';
 	import TaskStream from '#lib/components/TaskStream.svelte';
 	import ModelSelector from '#lib/components/ModelSelector.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
+	import { loadProviders, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { failureMessage } from '#lib/work/errors';
 
 	let prompt = $state('');
 	let provider = $state('');
 	let model = $state('');
 	let memoryMb = $state(512);
 	let networkAccess = $state(false);
-	let providers = $state<Provider[]>([]);
 	let events = $state<TaskEvent[]>([]);
 	let isRunning = $state(false);
+	let cancelling = $state(false);
 	let taskId = $state<string | null>(null);
 	let cost = $state<number | null>(null);
 	let duration = $state<string | null>(null);
 	let error = $state<string | null>(null);
 	let stopFn: (() => void) | null = null;
 
-	onMount(async () => {
-		try {
-			providers = await listProviders();
-		} catch {
-			// ignore
-		}
+	onMount(() => {
+		void loadProviders();
 	});
 
 	async function handleRun() {
@@ -46,35 +46,32 @@
 			});
 			taskId = res.task_id;
 
-			stopFn = streamTask(
-				res.task_id,
-				(event) => {
-					events = [...events, event];
-					if (event.type === 'done') {
-						isRunning = false;
-						duration = `${((Date.now() - start) / 1000).toFixed(1)}s`;
-					}
-				},
-				(err) => {
-					error = err.message;
+			stopFn = streamTask(res.task_id, (event) => {
+				events = [...events, event];
+				if (event.type === 'done') {
 					isRunning = false;
+					duration = `${((Date.now() - start) / 1000).toFixed(1)}s`;
 				}
-			);
+			});
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to create task';
+			error = failureMessage('Task not started', err);
 			isRunning = false;
 		}
 	}
 
 	async function handleCancel() {
-		if (!taskId) return;
-		stopFn?.();
+		if (!taskId || cancelling) return;
+		cancelling = true;
 		try {
 			await cancelTask(taskId);
-		} catch {
-			// ignore
+			stopFn?.();
+			stopFn = null;
+			isRunning = false;
+		} catch (err) {
+			pushToast(failureMessage('Task not cancelled', err), 'error', 5000);
+		} finally {
+			cancelling = false;
 		}
-		isRunning = false;
 	}
 </script>
 
@@ -93,14 +90,18 @@
 	></textarea>
 
 	<div class="settings">
-		<ModelSelector
-			{providers}
-			bind:provider
-			bind:model
-			disabled={isRunning}
-			allowAuto
-			compact
-		/>
+		{#if providersStore.error && providersStore.providers.length === 0}
+			<LoadError message={providersStore.error} busy={providersStore.loading} onaction={() => refreshProviders()} />
+		{:else}
+			<ModelSelector
+				providers={providersStore.providers}
+				bind:provider
+				bind:model
+				disabled={isRunning}
+				allowAuto
+				compact
+			/>
+		{/if}
 
 		<select class="settings__select" bind:value={memoryMb} disabled={isRunning}>
 			{#each [256, 512, 1024, 2048] as mb}
@@ -116,14 +117,14 @@
 
 	<div class="actions">
 		{#if isRunning}
-			<button class="btn-danger" onclick={handleCancel}>Cancel</button>
+			<button class="btn-danger" onclick={handleCancel} disabled={cancelling}>Cancel</button>
 		{:else}
 			<button class="btn-primary" onclick={handleRun} disabled={!prompt.trim()}>Run</button>
 		{/if}
 	</div>
 
 	{#if error}
-		<p class="error-msg">Error: {error}</p>
+		<p class="error-msg" role="alert">{error}</p>
 	{/if}
 
 	<TaskStream {events} {isRunning} />

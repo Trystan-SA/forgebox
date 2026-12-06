@@ -3,8 +3,6 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use super::Auth;
 use crate::error::{Error, Result};
 
-/// Injects a single header carrying an API key (Anthropic `x-api-key`,
-/// OpenAI `Authorization: Bearer`, Google `x-goog-api-key`, ...).
 #[derive(Debug, Clone)]
 pub struct ApiKeyAuth {
     header: String,
@@ -12,7 +10,6 @@ pub struct ApiKeyAuth {
 }
 
 impl ApiKeyAuth {
-    /// Sets `header` to `value` on every `apply`.
     pub fn new(header: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             header: header.into(),

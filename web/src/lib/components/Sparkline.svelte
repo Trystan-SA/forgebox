@@ -1,9 +1,3 @@
-<!--
-	Tiny SVG line chart for short timeseries (currently last-7-days
-	provider usage). Pure presentational — the parent supplies the values
-	and labels. Renders an inline <svg> sized via CSS so it stretches to
-	the card width.
--->
 <script lang="ts">
 	interface Props {
 		points: number[];

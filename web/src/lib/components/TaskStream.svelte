@@ -2,6 +2,8 @@
 	import type { TaskEvent } from '#lib/api/types';
 	import ToolApprovalCard from '#lib/components/ToolApprovalCard.svelte';
 	import { sendMessage } from '#lib/stores/socket.svelte';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { toolInputArgs } from '#lib/api/tools';
 	import { renderMarkdown } from '#lib/utils/markdown';
 
 	interface Props {
@@ -11,15 +13,6 @@
 
 	let { events, isRunning }: Props = $props();
 	let container: HTMLDivElement | undefined = $state();
-
-	function safeJSONParse(s: string): Record<string, unknown> {
-		try {
-			const v = JSON.parse(s);
-			return typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
-		} catch {
-			return {};
-		}
-	}
 
 	const resolutions = $derived.by(() => {
 		const acc: Record<string, { approved: boolean }> = {};
@@ -56,11 +49,12 @@
 	});
 
 	function handleApproval(decision: 'approve' | 'deny', approvalId: string) {
-		sendMessage('tool_approval', { approval_id: approvalId, decision });
+		if (!sendMessage('tool_approval', { approval_id: approvalId, decision })) {
+			pushToast('Decision not sent: not connected. Try again once connected.', 'error', 5000);
+		}
 	}
 
 	$effect(() => {
-		// Scroll to bottom on new events
 		if (events.length && container) {
 			container.scrollTop = container.scrollHeight;
 		}
@@ -104,14 +98,12 @@
 					<div class="stream__approval">
 						<ToolApprovalCard
 							toolName={item.event.tool_call?.name ?? 'unknown'}
-							inputArgs={item.event.tool_call ? safeJSONParse(item.event.tool_call.input) : {}}
+							inputArgs={item.event.tool_call ? toolInputArgs(item.event.tool_call.input) : {}}
 							approvalId={item.event.approval_id ?? ''}
 							resolved={item.event.approval_id ? resolutions[item.event.approval_id] ?? null : null}
 							onresolve={handleApproval}
 						/>
 					</div>
-				{:else if item.event.type === 'tool_approval_resolved'}
-					<!-- Resolution is reflected via the resolutions store on the matching pending event; nothing to render here. -->
 				{:else if item.event.type === 'error'}
 					<div class="stream__error">
 						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

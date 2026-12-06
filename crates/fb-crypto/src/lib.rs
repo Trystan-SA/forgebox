@@ -1,20 +1,14 @@
-//! Authenticated encryption for secrets at rest.
-//!
-//! [`SecretBox`] uses AES-256-GCM. The wire format is
-//! `base64url_nopad(version || nonce(12) || ciphertext_with_tag)` and is
-//! byte-compatible with the Go `internal/crypto` package.
-
 use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::Engine;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use std::env::VarError;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-/// Environment variable holding the 32-byte master key (hex or base64).
 pub const ENV_KEY: &str = "FORGEBOX_DB_ENCRYPTION_KEY";
 
 const VERSION_1: u8 = 0x01;
@@ -36,37 +30,24 @@ const URL_NO_PAD: GeneralPurpose = engine(&alphabet::URL_SAFE, DecodePaddingMode
 const STD_PADDED: GeneralPurpose = engine(&alphabet::STANDARD, DecodePaddingMode::RequireCanonical);
 const STD_NO_PAD: GeneralPurpose = engine(&alphabet::STANDARD, DecodePaddingMode::RequireNone);
 
-/// Errors from key loading, sealing and opening.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// The key environment variable is unset or empty.
     #[error("{ENV_KEY} is not set; provide a 32-byte key as hex or base64")]
     KeyNotSet,
-    /// The configured key is not 32 bytes encoded as hex or base64.
+    #[error("{ENV_KEY} is not valid UTF-8; provide a 32-byte key as hex or base64")]
+    KeyNotUnicode,
     #[error("decode {ENV_KEY}: key must be 32 bytes encoded as hex or base64")]
     KeyEncoding,
-    /// The raw key has the wrong length.
     #[error("key must be 32 bytes, got {len}")]
-    KeyLength {
-        /// Length that was supplied.
-        len: usize,
-    },
-    /// The envelope is not valid base64url.
+    KeyLength { len: usize },
     #[error("decode envelope: {0}")]
     EnvelopeEncoding(#[source] base64::DecodeError),
-    /// The envelope is shorter than version + nonce + tag.
     #[error("envelope too short")]
     EnvelopeTooShort,
-    /// The envelope version byte is not supported.
     #[error("unsupported envelope version 0x{version:02x}")]
-    UnsupportedVersion {
-        /// Version byte found.
-        version: u8,
-    },
-    /// Authentication failed (wrong key or tampered data).
+    UnsupportedVersion { version: u8 },
     #[error("decrypt: message authentication failed")]
     Decrypt,
-    /// Encryption failed.
     #[error("encrypt: seal failed")]
     Encrypt,
     #[error("key file {path}: {source}")]
@@ -86,7 +67,6 @@ pub enum KeySource {
     Generated,
 }
 
-/// Seals and opens secrets with AES-256-GCM.
 pub struct SecretBox {
     cipher: Aes256Gcm,
 }
@@ -98,15 +78,22 @@ impl std::fmt::Debug for SecretBox {
 }
 
 impl SecretBox {
-    /// Loads the master key from [`ENV_KEY`].
     pub fn from_env() -> Result<Self, Error> {
-        let raw = Zeroizing::new(std::env::var(ENV_KEY).unwrap_or_default());
+        let raw = env_key(std::env::var(ENV_KEY))?;
         Self::from_encoded_key(&raw)
     }
 
     pub fn from_env_or_file(path: &Path) -> Result<(Self, KeySource), Error> {
-        if std::env::var(ENV_KEY).is_ok_and(|v| !v.is_empty()) {
-            return Ok((Self::from_env()?, KeySource::Env));
+        Self::from_value_or_file(std::env::var(ENV_KEY), path)
+    }
+
+    fn from_value_or_file(
+        value: Result<String, VarError>,
+        path: &Path,
+    ) -> Result<(Self, KeySource), Error> {
+        let raw = env_key(value)?;
+        if !raw.is_empty() {
+            return Ok((Self::from_encoded_key(&raw)?, KeySource::Env));
         }
         match create_key_file(path) {
             Ok(key) => Ok((Self::from_encoded_key(&key)?, KeySource::Generated)),
@@ -121,8 +108,6 @@ impl SecretBox {
         }
     }
 
-    /// Builds a box from a key given as 64 hex chars or padded/unpadded base64.
-    /// An empty string is reported as [`Error::KeyNotSet`].
     pub fn from_encoded_key(raw: &str) -> Result<Self, Error> {
         if raw.is_empty() {
             return Err(Error::KeyNotSet);
@@ -131,7 +116,6 @@ impl SecretBox {
         Self::new(&key)
     }
 
-    /// Builds a box from a raw 32-byte key.
     pub fn new(key: &[u8]) -> Result<Self, Error> {
         if key.len() != KEY_LEN {
             return Err(Error::KeyLength { len: key.len() });
@@ -141,7 +125,6 @@ impl SecretBox {
         })
     }
 
-    /// Seals `plaintext`, returning a base64url envelope safe for DB storage.
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<String, Error> {
         let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
         let sealed = self
@@ -155,7 +138,6 @@ impl SecretBox {
         Ok(URL_NO_PAD.encode(out))
     }
 
-    /// Opens an envelope produced by [`SecretBox::encrypt`] (or the Go code).
     pub fn decrypt(&self, sealed: &str) -> Result<Vec<u8>, Error> {
         let raw = URL_NO_PAD
             .decode(strip_newlines(sealed))
@@ -170,6 +152,14 @@ impl SecretBox {
         self.cipher
             .decrypt(Nonce::from_slice(nonce), ct)
             .map_err(|_| Error::Decrypt)
+    }
+}
+
+fn env_key(value: Result<String, VarError>) -> Result<Zeroizing<String>, Error> {
+    match value {
+        Ok(raw) => Ok(Zeroizing::new(raw)),
+        Err(VarError::NotPresent) => Ok(Zeroizing::new(String::new())),
+        Err(VarError::NotUnicode(_)) => Err(Error::KeyNotUnicode),
     }
 }
 
@@ -319,6 +309,36 @@ mod tests {
         std::fs::write(&path, "not-a-key").unwrap();
         let err = SecretBox::from_env_or_file(&path).unwrap_err();
         assert!(matches!(err, Error::KeyEncoding));
+    }
+
+    #[test]
+    fn the_key_variable_is_read_or_refused() {
+        let cases: [(Result<String, VarError>, Option<&str>); 4] = [
+            (Ok("abc".to_owned()), Some("abc")),
+            (Ok(String::new()), Some("")),
+            (Err(VarError::NotPresent), Some("")),
+            (Err(VarError::NotUnicode("secret-key".into())), None),
+        ];
+        for (value, want) in cases {
+            match (env_key(value), want) {
+                (Ok(raw), Some(want)) => assert_eq!(raw.as_str(), want),
+                (Err(err @ Error::KeyNotUnicode), None) => {
+                    let text = err.to_string();
+                    assert!(text.starts_with(ENV_KEY), "{text}");
+                    assert!(!text.contains("secret-key"), "{text}");
+                }
+                (got, want) => panic!("{:?} for {want:?}", got.map(|raw| raw.len())),
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_variable_that_is_not_unicode_never_falls_back_to_the_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encryption.key");
+        let refused = SecretBox::from_value_or_file(Err(VarError::NotUnicode("k".into())), &path);
+        assert!(matches!(refused, Err(Error::KeyNotUnicode)), "{refused:?}");
+        assert!(!path.exists());
     }
 
     #[test]

@@ -1,9 +1,3 @@
-//! Tasks, sessions, transcripts, audit log and users.
-//!
-//! Faithful to `storage.go`, including which columns each query reads and
-//! writes (for example `get_task` does not read `session_id`, and
-//! `update_task` does not write `started_at`).
-
 use async_trait::async_trait;
 use chrono::Utc;
 use fb_sdk::{
@@ -190,7 +184,6 @@ impl SessionStore for PgStore {
         Ok(session_row(&require(row, "session")?)?)
     }
 
-    /// Only `updated_at` is written, as in Go.
     async fn update_session(&self, session: &SessionRecord) -> fb_sdk::Result<()> {
         sqlx::query("UPDATE sessions SET updated_at = $1 WHERE id = $2")
             .bind(session.updated_at)
@@ -314,7 +307,6 @@ impl AuditStore for PgStore {
 
 const USER_COLUMNS: &str = "id, name, email, password_hash, role, disabled";
 
-/// `team_ids` is neither read nor written, as in Go.
 fn user_row(row: &PgRow) -> Result<UserRecord> {
     const C: &str = "scan user";
     Ok(UserRecord {

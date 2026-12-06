@@ -1,5 +1,3 @@
-//! Read-only provider helpers (spec 5.1.0): `list_providers` and `list_models_for_provider`.
-
 use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
@@ -10,10 +8,8 @@ use super::{CancellationToken, Tool, ToolError, ToolResult, parse_input};
 
 type Providers = Option<Vec<Option<Map<String, Value>>>>;
 
-/// Returns a slim summary of each provider (name, provider_type, builtin) without models.
 #[derive(Debug, Default, Clone)]
 pub struct ListProvidersTool {
-    /// Gateway settings; the environment is used when `None`.
     pub config: Option<ApiConfig>,
 }
 
@@ -51,10 +47,8 @@ impl Tool for ListProvidersTool {
     }
 }
 
-/// Returns the model catalog for one provider, most powerful first.
 #[derive(Debug, Default, Clone)]
 pub struct ListModelsForProviderTool {
-    /// Gateway settings; the environment is used when `None`.
     pub config: Option<ApiConfig>,
 }
 
@@ -77,14 +71,21 @@ impl Tool for ListModelsForProviderTool {
     ) -> Result<ToolResult, ToolError> {
         let provider = match parse_input::<ModelsArgs>(input) {
             Ok(args) if !args.provider.is_empty() => args.provider,
-            _ => return Ok(ToolResult::error("missing required field: provider")),
+            Ok(_) => return Ok(ToolResult::error("missing required field: provider")),
+            Err(err) => return Ok(ToolResult::error(err.to_string())),
         };
         let response = simple_call!(self.config, ctx, Method::GET, "/api/v1/providers", None);
         if response.status >= 400 {
             return Ok(passthrough(response));
         }
-        let Ok(providers) = serde_json::from_str::<Providers>(&response.body) else {
-            return Ok(ToolResult::error("could not parse providers response"));
+        let providers = match serde_json::from_str::<Providers>(&response.body) {
+            Ok(providers) => providers,
+            Err(err) => {
+                return Ok(ToolResult::error(format!(
+                    "could not parse providers response (HTTP {}): {err}",
+                    response.status
+                )));
+            }
         };
         for p in providers.unwrap_or_default().into_iter().flatten() {
             if p.get("name").and_then(Value::as_str) == Some(provider.as_str()) {
@@ -225,6 +226,50 @@ mod tests {
             assert_eq!(res.is_error, is_error, "{provider}");
             assert_eq!(res.content, want, "{provider}");
         }
+    }
+
+    #[rstest::rstest]
+    #[case::missing("{}", "missing required field: provider")]
+    #[case::empty(r#"{"provider":""}"#, "missing required field: provider")]
+    #[case::not_a_string(
+        r#"{"provider":7}"#,
+        "invalid input: invalid type: integer `7`, expected a string"
+    )]
+    #[case::not_json("{bad", "invalid input: key must be a string")]
+    #[tokio::test]
+    async fn list_models_says_what_is_wrong_with_the_provider(
+        #[case] input: &str,
+        #[case] expected: &str,
+    ) {
+        let res = ListModelsForProviderTool::default()
+            .execute(&CancellationToken::new(), input.as_bytes())
+            .await
+            .expect("execute");
+        assert!(res.is_error, "{input}");
+        assert!(
+            res.content.starts_with(expected),
+            "{input}: {}",
+            res.content
+        );
+    }
+
+    #[tokio::test]
+    async fn list_models_names_why_the_providers_response_is_unreadable() {
+        let server = serve(200, "not json").await;
+        let tool = ListModelsForProviderTool {
+            config: config(&server),
+        };
+        let res = tool
+            .execute(&CancellationToken::new(), br#"{"provider":"OpenAI"}"#)
+            .await
+            .expect("execute");
+        assert!(res.is_error);
+        assert!(
+            res.content
+                .starts_with("could not parse providers response (HTTP 200): expected ident"),
+            "{}",
+            res.content
+        );
     }
 
     #[tokio::test]

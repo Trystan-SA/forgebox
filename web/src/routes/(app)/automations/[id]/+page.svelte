@@ -2,7 +2,10 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { getAutomation, getAutomationYaml } from '#lib/api/client';
+	import { ApiError, getAutomation, getAutomationYaml } from '#lib/api/client';
+	import { decodeGraph } from '#lib/api/graph';
+	import { failureMessage } from '#lib/work/errors';
+	import LoadError from '#lib/components/LoadError.svelte';
 	import { saveAutomationGraph, saveAutomationMeta } from '#lib/api/automations';
 	import type { Automation } from '#lib/api/types';
 	import {
@@ -46,32 +49,40 @@
 	let loading = $state(true);
 	let saving = $state(false);
 	let error = $state<string | null>(null);
+	let loadError = $state<string | null>(null);
 
 	let nodes = $state.raw<Node[]>([]);
 	let edges = $state.raw<Edge[]>([]);
 
 	const defaultNodes: Node[] = [];
 
-	onMount(async () => {
+	async function load() {
 		const id = page.params.id!;
+		loading = true;
+		error = null;
+		loadError = null;
 		try {
-			automation = await getAutomation(id);
-			try {
-				nodes = JSON.parse(automation.nodes);
-				edges = JSON.parse(automation.edges);
-			} catch {
-				nodes = [];
-				edges = [];
+			const loaded = await getAutomation(id);
+			const graph = decodeGraph(loaded.nodes, loaded.edges);
+			if (!graph.ok) {
+				error = `Workflow not opened: ${graph.reason}`;
+				return;
 			}
+			automation = loaded;
+			nodes = graph.nodes as Node[];
+			edges = graph.edges as Edge[];
 			if (nodes.length === 0) {
 				nodes = [...defaultNodes];
 			}
-		} catch {
-			error = 'Workflow not found';
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 404) error = 'Workflow not found';
+			else loadError = failureMessage('Workflow not loaded', err);
 		} finally {
 			loading = false;
 		}
-	});
+	}
+
+	onMount(load);
 
 	let selectedNodeId = $state<string | null>(null);
 	const selectedNode = $derived(nodes.find((n) => n.id === selectedNodeId) ?? null);
@@ -111,8 +122,6 @@
 		{
 			label: 'AI',
 			items: [
-				// AI steps start blank; the user picks provider+model per-node
-				// in the side panel via ModelSelector. See specs/3.3.3.
 				{ type: 'aiStep', label: 'AI Step', icon: '', desc: 'Run a prompt with a configured provider', data: { provider: '', model: '', prompt: '' } }
 			]
 		},
@@ -161,7 +170,6 @@
 	function handleContextMenu(e: MouseEvent) {
 		const target = e.target as HTMLElement | null;
 		if (target?.closest('.svelte-flow__node')) {
-			// Node context menu is handled by onnodecontextmenu.
 			return;
 		}
 		e.preventDefault();
@@ -320,7 +328,7 @@
 		try {
 			yamlText = await getAutomationYaml(automation.id);
 		} catch (err) {
-			yamlError = err instanceof Error ? err.message : 'Failed to load YAML';
+			yamlError = failureMessage('YAML not loaded', err);
 		} finally {
 			yamlLoading = false;
 		}
@@ -329,8 +337,12 @@
 
 {#if loading}
 	<div class="loading">Loading editor...</div>
+{:else if loadError}
+	<div class="load-error">
+		<LoadError message={loadError} onaction={load} />
+	</div>
 {:else if error}
-	<div class="error">{error}</div>
+	<div class="error" role="alert">{error}</div>
 {:else if automation}
 	<div class="editor">
 		<div class="editor__toolbar">
@@ -551,6 +563,12 @@
 	}
 
 	.error { color: $error-600; }
+
+	.load-error {
+		max-width: 32rem;
+		margin: $space-8 auto;
+		padding: 0 $space-4;
+	}
 
 	.editor {
 		display: flex;

@@ -231,28 +231,6 @@ async fn complete_auth_error_message() {
 }
 
 #[tokio::test]
-async fn complete_gate_request() {
-    let srv = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(
-            r#"{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{}}"#,
-        ))
-        .mount(&srv)
-        .await;
-    let mut opts = api_key_opts(&srv.uri());
-    opts.gate_request = Some(Arc::new(|rq: &mut Request| rq.system.clear()));
-    let b = Provider::new(opts).unwrap();
-    let req = CompletionRequest {
-        system_prompt: "should be stripped by gate".into(),
-        ..hi()
-    };
-    b.complete(&req).await.unwrap();
-    let reqs = srv.received_requests().await.unwrap();
-    let body = String::from_utf8_lossy(&reqs[0].body);
-    assert!(!body.contains("should be stripped by gate"));
-}
-
-#[tokio::test]
 async fn stream_text_deltas() {
     let srv = MockServer::start().await;
     Mock::given(method("POST"))

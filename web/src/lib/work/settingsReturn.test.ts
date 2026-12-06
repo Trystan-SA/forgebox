@@ -10,7 +10,7 @@ describe('settingsReturn', () => {
 
 	it.each([
 		['/workbench/abc', '/workbench/abc'],
-		['/agents?tab=brain', '/agents?tab=brain'],
+		['/agents?sharing=team', '/agents?sharing=team'],
 		['/apps#top', '/apps#top']
 	])('returns to %s', (path, expected) => {
 		rememberLocation(new URL(path, 'http://localhost'));

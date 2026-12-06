@@ -263,17 +263,17 @@ async fn a_body_that_is_not_json_is_a_bad_request() {
 #[case::server_error(
     GitHubFailure::Status(500),
     StatusCode::BAD_GATEWAY,
-    "GitHub request failed"
+    "GitHub request failed: GitHub answered 500 to fake call"
 )]
 #[case::forbidden(
     GitHubFailure::Status(403),
     StatusCode::BAD_GATEWAY,
-    "GitHub request failed"
+    "GitHub request failed: GitHub answered 403 to fake call"
 )]
 #[case::unexpected_ok(
     GitHubFailure::Status(200),
     StatusCode::BAD_GATEWAY,
-    "GitHub request failed"
+    "GitHub request failed: GitHub answered 200 to fake call"
 )]
 #[tokio::test]
 async fn a_failed_exchange_stores_nothing(
@@ -423,11 +423,17 @@ async fn repositories_of_every_app_are_listed_by_name_once() {
 }
 
 #[rstest]
-#[case::unauthorized(GitHubFailure::Status(401))]
-#[case::server_error(GitHubFailure::Status(500))]
-#[case::bad_key(GitHubFailure::Key)]
+#[case::unauthorized(GitHubFailure::Status(401), "GitHub answered 401 to fake call")]
+#[case::server_error(GitHubFailure::Status(500), "GitHub answered 500 to fake call")]
+#[case::bad_key(
+    GitHubFailure::Key,
+    "the app's private key is not an RSA key in PEM: no items found"
+)]
 #[tokio::test]
-async fn one_app_github_refuses_fails_the_whole_list(#[case] failure: GitHubFailure) {
+async fn one_app_github_refuses_fails_the_whole_list(
+    #[case] failure: GitHubFailure,
+    #[case] reason: &str,
+) {
     let logs = Logs::default();
     let _guard = logs.capture();
     let app = with_key();
@@ -449,7 +455,10 @@ async fn one_app_github_refuses_fails_the_whole_list(#[case] failure: GitHubFail
     let reply = get(&app, "/api/v1/github/repositories").await;
 
     assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(reply.error(), "GitHub request failed for ForgeBox-two");
+    assert_eq!(
+        reply.error(),
+        format!("GitHub request failed for ForgeBox-two: {reason}")
+    );
     assert_nothing_hidden(&reply.text());
     assert_nothing_hidden(&logs.text());
     assert!(logs.text().contains("ForgeBox-two"), "{}", logs.text());
@@ -478,7 +487,10 @@ async fn secrets_sealed_with_another_key_are_not_sent_to_github() {
     let reply = get(&app, "/api/v1/github/repositories").await;
 
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), "failed to open GitHub App secrets");
+    assert_eq!(
+        reply.error(),
+        "failed to open the secrets of GitHub App ForgeBox-one: decrypt: message authentication failed"
+    );
     assert!(app.github.lock().keys.is_empty());
     assert_nothing_hidden(&logs.text());
 }
@@ -519,7 +531,10 @@ async fn a_store_failure_is_a_500(
     let reply = call(&app, method, path, body).await;
 
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.error(), message);
+    assert_eq!(
+        reply.error(),
+        format!("{message}: fake GitHub App store: database is down")
+    );
     assert_nothing_hidden(&reply.text());
     assert_nothing_hidden(&logs.text());
 }

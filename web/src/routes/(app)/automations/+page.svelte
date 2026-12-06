@@ -4,6 +4,8 @@
 	import type { Automation } from '#lib/api/types';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import { formatDistanceToNow } from 'date-fns';
+	import { failureMessage } from '#lib/work/errors';
+	import { pushToast } from '#lib/stores/toasts.svelte';
 
 	let automations = $state<Automation[]>([]);
 	let loading = $state(true);
@@ -13,7 +15,7 @@
 		try {
 			automations = await listAutomations();
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load';
+			error = failureMessage('Workflows not loaded', err);
 		} finally {
 			loading = false;
 		}
@@ -25,7 +27,7 @@
 			await deleteAutomation(id);
 			automations = automations.filter((a) => a.id !== id);
 		} catch (err) {
-			alert(err instanceof Error ? err.message : 'Delete failed');
+			pushToast(failureMessage('Workflow not deleted', err), 'error', 5000);
 		}
 	}
 

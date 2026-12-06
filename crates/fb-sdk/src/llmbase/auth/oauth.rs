@@ -3,8 +3,6 @@ use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use super::Auth;
 use crate::error::{Error, Result};
 
-/// Injects an OAuth bearer token via `Authorization: Bearer <token>`. An
-/// optional prefix asserts the token shape (e.g. `sk-ant-oat`) in `validate`.
 #[derive(Debug, Clone)]
 pub struct OAuthAuth {
     token: String,
@@ -12,7 +10,6 @@ pub struct OAuthAuth {
 }
 
 impl OAuthAuth {
-    /// An empty prefix disables prefix validation.
     pub fn new(token: impl Into<String>, prefix: impl Into<String>) -> Self {
         Self {
             token: token.into(),
@@ -20,7 +17,6 @@ impl OAuthAuth {
         }
     }
 
-    /// Checks the token is non-empty and starts with the prefix, if set.
     pub fn validate(&self) -> Result<()> {
         if self.token.is_empty() {
             return Err(Error::Credential("oauth token is empty".into()));

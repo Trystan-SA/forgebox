@@ -9,6 +9,26 @@ struct Claims {
     x: i64,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum SealError {
+    #[error("encode the preview claims: {0}")]
+    Claims(#[source] serde_json::Error),
+    #[error("seal the preview token: {0}")]
+    Seal(#[source] fb_crypto::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Refusal {
+    #[error("the preview token was not sealed by this server: {0}")]
+    Sealed(#[source] fb_crypto::Error),
+    #[error("the preview token does not hold preview claims")]
+    Claims,
+    #[error("the preview token is for another session")]
+    OtherSession,
+    #[error("the preview token has expired")]
+    Expired,
+}
+
 #[must_use]
 pub fn token_ttl() -> Duration {
     Duration::hours(8)
@@ -25,25 +45,31 @@ pub fn seal(
     user_id: &str,
     ttl: Duration,
     now: DateTime<Utc>,
-) -> Result<String, fb_crypto::Error> {
+) -> Result<String, SealError> {
     let claims = Claims {
         s: session_id.to_owned(),
         u: user_id.to_owned(),
         x: (now + ttl).timestamp(),
     };
-    let json = serde_json::to_vec(&claims).map_err(|_| fb_crypto::Error::Encrypt)?;
-    secret.encrypt(&json)
+    let json = serde_json::to_vec(&claims).map_err(SealError::Claims)?;
+    secret.encrypt(&json).map_err(SealError::Seal)
 }
 
-#[must_use]
 pub fn open(
     secret: &SecretBox,
     token: &str,
     session_id: &str,
     now: DateTime<Utc>,
-) -> Option<String> {
-    let claims: Claims = serde_json::from_slice(&secret.decrypt(token).ok()?).ok()?;
-    (claims.s == session_id && now.timestamp() < claims.x).then_some(claims.u)
+) -> Result<String, Refusal> {
+    let plain = secret.decrypt(token).map_err(Refusal::Sealed)?;
+    let claims: Claims = serde_json::from_slice(&plain).map_err(|_| Refusal::Claims)?;
+    if claims.s != session_id {
+        return Err(Refusal::OtherSession);
+    }
+    if now.timestamp() >= claims.x {
+        return Err(Refusal::Expired);
+    }
+    Ok(claims.u)
 }
 
 #[must_use]
@@ -88,26 +114,41 @@ mod tests {
     #[test]
     fn a_token_opens_for_its_session_until_it_expires() {
         let token = seal(&secret(), "s1", "ana", Duration::minutes(5), at(0)).unwrap();
-        assert_eq!(open(&secret(), &token, "s1", at(0)).as_deref(), Some("ana"));
-        assert_eq!(
-            open(&secret(), &token, "s1", at(299)).as_deref(),
-            Some("ana")
-        );
-        assert_eq!(open(&secret(), &token, "s1", at(300)), None);
-        assert_eq!(open(&secret(), &token, "s1", at(9_999)), None);
+        assert_eq!(open(&secret(), &token, "s1", at(0)).unwrap(), "ana");
+        assert_eq!(open(&secret(), &token, "s1", at(299)).unwrap(), "ana");
+        for later in [300, 9_999] {
+            let refused = open(&secret(), &token, "s1", at(later)).unwrap_err();
+            assert!(matches!(refused, Refusal::Expired), "{later}: {refused:?}");
+            assert_eq!(refused.to_string(), "the preview token has expired");
+        }
     }
 
     #[test]
     fn a_token_is_good_for_one_session_only() {
         let token = seal(&secret(), "s1", "ana", Duration::minutes(5), at(0)).unwrap();
-        assert_eq!(open(&secret(), &token, "s2", at(1)), None);
+        let refused = open(&secret(), &token, "s2", at(1)).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the preview token is for another session"
+        );
     }
 
     #[test]
     fn a_token_sealed_with_another_key_is_refused() {
         let token = seal(&secret(), "s1", "ana", Duration::minutes(5), at(0)).unwrap();
         let other = SecretBox::new(&[9u8; 32]).unwrap();
-        assert_eq!(open(&other, &token, "s1", at(1)), None);
+        let refused = open(&other, &token, "s1", at(1)).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the preview token was not sealed by this server: decrypt: message authentication failed"
+        );
+    }
+
+    #[test]
+    fn a_sealed_text_that_is_not_claims_is_refused() {
+        let token = secret().encrypt(b"not claims").unwrap();
+        let refused = open(&secret(), &token, "s1", at(1)).unwrap_err();
+        assert!(matches!(refused, Refusal::Claims), "{refused:?}");
     }
 
     #[rstest]
@@ -115,7 +156,8 @@ mod tests {
     #[case("garbage")]
     #[case("AAAA")]
     fn garbage_is_refused(#[case] token: &str) {
-        assert_eq!(open(&secret(), token, "s1", at(1)), None);
+        let refused = open(&secret(), token, "s1", at(1)).unwrap_err();
+        assert!(matches!(refused, Refusal::Sealed(_)), "{refused:?}");
     }
 
     #[test]

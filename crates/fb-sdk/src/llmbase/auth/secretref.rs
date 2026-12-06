@@ -1,14 +1,5 @@
 use crate::error::{Error, Result};
 
-/// Resolves a credential reference to its value.
-///
-/// - literal (`sk-...`): returned unchanged.
-/// - `env://NAME`: the environment variable; an error if empty or unset.
-/// - `file:///abs/path`: file contents, whitespace-trimmed.
-/// - `exec://command args...`: stdout of the command (split on whitespace,
-///   no shell), whitespace-trimmed. Dropping the future kills the process.
-///
-/// An empty reference is an error.
 pub async fn resolve_secret(reference: &str) -> Result<String> {
     if reference.is_empty() {
         return Err(Error::Credential("empty secret reference".into()));
@@ -61,7 +52,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let token_file = dir.join("tok");
         std::fs::write(&token_file, "file-secret\n").unwrap();
-        // PATH is always set; use it as a stable env fixture instead of mutating the environment.
         let path_value = std::env::var("PATH").unwrap();
 
         let file_ref = format!("file://{}", token_file.display());

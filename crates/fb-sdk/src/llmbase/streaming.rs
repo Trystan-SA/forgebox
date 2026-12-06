@@ -1,5 +1,3 @@
-//! Pump from an SSE byte stream to SDK stream events.
-
 use std::collections::VecDeque;
 
 use futures::StreamExt;
@@ -10,14 +8,8 @@ use super::sse::{SseEvent, SseParser};
 use crate::error::{Error, Result};
 use crate::provider::{EventStream, StreamEvent, StreamEventType};
 
-/// Converts one raw SSE event into zero or more SDK events. An empty vector
-/// skips the event; an error terminates the stream after an error event.
 pub type EventMapper = Box<dyn FnMut(SseEvent) -> Result<Vec<StreamEvent>> + Send>;
 
-/// Reads SSE events from `reader`, maps each through `mapper` and yields the
-/// results. The stream ends when the reader ends, or the mapper fails, in
-/// which case a final `Error` event is yielded first. The pump owns the reader
-/// and drops it when the stream ends or is dropped.
 pub fn stream_pump<R>(reader: R, mapper: EventMapper) -> EventStream
 where
     R: AsyncRead + Send + Unpin + 'static,
@@ -25,7 +17,6 @@ where
     pump(SseParser::new(reader).events(), mapper)
 }
 
-/// Like [`stream_pump`], over an already built SSE event stream.
 pub fn pump(events: BoxStream<'static, SseEvent>, mapper: EventMapper) -> EventStream {
     struct State {
         events: BoxStream<'static, SseEvent>,

@@ -1,7 +1,3 @@
-//! `tests/fixtures/automation_yaml/*.yaml` were produced by the Go
-//! `automationToYAML` (yaml.v3) from the `*.json` records next to them; the
-//! Rust writer must reproduce them byte for byte.
-
 use std::path::PathBuf;
 
 use fb_sdk::AutomationRecord;

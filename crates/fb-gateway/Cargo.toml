@@ -21,7 +21,6 @@ axum = { version = "0.8", features = ["ws"] }
 bytes.workspace = true
 chrono.workspace = true
 fb-auth.workspace = true
-fb-brain.workspace = true
 fb-config.workspace = true
 fb-crypto.workspace = true
 fb-engine.workspace = true

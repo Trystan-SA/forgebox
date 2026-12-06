@@ -1,5 +1,3 @@
-//! `file_read` tool: reads a file with line numbers, optional offset and limit.
-
 use async_trait::async_trait;
 use serde::Deserialize;
 use tokio::fs::File;
@@ -8,11 +6,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use super::gofs::path_error;
 use super::{CancellationToken, Tool, ToolError, ToolResult, parse_input};
 
-/// Go's `bufio.MaxScanTokenSize`: a line of this many bytes or more cannot be scanned.
 const MAX_LINE: usize = 64 * 1024;
 const DEFAULT_LIMIT: i64 = 2000;
 
-/// Reads files with optional offset and limit.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FileReadTool;
 
@@ -20,9 +16,7 @@ pub struct FileReadTool;
 #[serde(default)]
 struct Input {
     path: String,
-    /// Line number to start from (0-based: lines numbered up to `offset` are skipped).
     offset: i64,
-    /// Maximum number of lines to read.
     limit: i64,
 }
 
@@ -31,7 +25,6 @@ enum ScanError {
     Io(std::io::Error),
 }
 
-/// Reads the next line like `bufio.ScanLines`: strips `\n` and one trailing `\r`.
 async fn next_line(reader: &mut BufReader<File>) -> Result<Option<Vec<u8>>, ScanError> {
     let mut line = Vec::new();
     let n = reader

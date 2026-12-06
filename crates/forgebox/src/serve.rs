@@ -1,21 +1,19 @@
-//! `forgebox serve` and `forgebox run`: wiring of the crates.
-
+use std::env::VarError;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
-use fb_brain::{Embedder, MockEmbedder, OpenAiEmbedder};
+use anyhow::{Context, anyhow, bail};
 use fb_config::Config;
 use fb_engine::{Approvals, Engine, TaskOptions};
 use fb_events::Bus;
 use fb_gateway::{
-    BrainApi, Dashboard, Deps, EventPublisher, LiveBrain, Server, SharedApp, StoreAccounts,
-    TaskDispatcher, TaskTokenResolver, Worker, WorkerConfig,
+    Dashboard, Deps, EventPublisher, Server, SharedApp, StoreAccounts, TaskDispatcher,
+    TaskTokenResolver, Worker, WorkerConfig,
 };
 use fb_permissions::Checker;
 use fb_plugins::Registry;
-use fb_sdk::{BrainStore, TaskRecord, TaskStatus, TaskStore, UserStore};
+use fb_sdk::{TaskRecord, TaskStatus, TaskStore, UserStore};
 use fb_storage::PgStore;
 use fb_tasktoken::TokenStore;
 use fb_vm::Orchestrator;
@@ -24,15 +22,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cli::Role;
 
-/// Period of the maintenance jobs (brain archive purge, token purge). Both
-/// are idempotent, so every replica may run them (specs 14.2.6).
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const KEY_FILE_NAME: &str = "encryption.key";
 const SHARED_CLIENT_ID: &str = "Iv23liFUmF1kIvfFHB28";
 const SHARED_APP_SLUG: &str = "forgeboxai";
 const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// Subscription buffer of the event bus; 0 selects the bus default.
 const BUS_BUFFER: usize = 0;
 
 struct Base {
@@ -67,7 +62,6 @@ async fn open(cfg: Config) -> anyhow::Result<Base> {
     })
 }
 
-/// Cancelled on SIGINT or SIGTERM.
 fn shutdown_on_signal() -> anyhow::Result<CancellationToken> {
     let token = CancellationToken::new();
     let mut sigint = signal(SignalKind::interrupt()).context("install SIGINT handler")?;
@@ -84,8 +78,6 @@ fn shutdown_on_signal() -> anyhow::Result<CancellationToken> {
     Ok(token)
 }
 
-/// `Listen` of the form `:8420` means all interfaces; VMs on the same host
-/// reach the gateway through 127.0.0.1.
 fn api_base_url(listen: &str) -> String {
     if listen.starts_with(':') {
         format!("http://127.0.0.1{listen}")
@@ -99,40 +91,29 @@ fn worker_id() -> String {
     format!("{host}-{}", uuid::Uuid::new_v4().simple())
 }
 
-fn embedder(cfg: &Config) -> anyhow::Result<Arc<dyn Embedder>> {
-    let provider = if cfg.brain.embedding_provider.is_empty() {
-        "openai"
-    } else {
-        cfg.brain.embedding_provider.as_str()
-    };
-    let model = if cfg.brain.embedding_model.is_empty() {
-        "text-embedding-3-small"
-    } else {
-        cfg.brain.embedding_model.as_str()
-    };
-    let api_key = cfg
-        .providers
-        .get(provider)
-        .and_then(|settings| settings.get("api_key"))
-        .and_then(|value| value.as_str())
-        .unwrap_or_default();
-    if api_key.is_empty() {
-        tracing::warn!("brain: no embedding API key found, using mock embedder");
-        return Ok(Arc::new(MockEmbedder::new(1536)));
-    }
-    let embedder = OpenAiEmbedder::new(api_key, model).context("brain embedder")?;
-    tracing::info!(provider, model, "brain embedder configured");
-    Ok(Arc::new(embedder))
-}
-
 const CLIENT_ID_VARIABLE: &str = "FORGEBOX_GITHUB_CLIENT_ID";
 const APP_SLUG_VARIABLE: &str = "FORGEBOX_GITHUB_APP_SLUG";
+const FIRST_PASSWORD_VARIABLE: &str = "FORGEBOX_FIRST_PASSWORD";
 
-fn shared_app(lookup: impl Fn(&str) -> Option<String>) -> Option<SharedApp> {
-    SharedApp::from_parts(
-        &lookup(CLIENT_ID_VARIABLE).unwrap_or_else(|| SHARED_CLIENT_ID.to_owned()),
-        &lookup(APP_SLUG_VARIABLE).unwrap_or_else(|| SHARED_APP_SLUG.to_owned()),
-    )
+fn variable(name: &str, value: Result<String, VarError>) -> anyhow::Result<Option<String>> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(VarError::NotUnicode(_)) => Err(anyhow!("{name} is not valid UTF-8")),
+    }
+}
+
+fn env_variable(name: &str) -> anyhow::Result<Option<String>> {
+    variable(name, std::env::var(name))
+}
+
+fn shared_app(
+    lookup: impl Fn(&str) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<Option<SharedApp>> {
+    Ok(SharedApp::from_parts(
+        &lookup(CLIENT_ID_VARIABLE)?.unwrap_or_else(|| SHARED_CLIENT_ID.to_owned()),
+        &lookup(APP_SLUG_VARIABLE)?.unwrap_or_else(|| SHARED_APP_SLUG.to_owned()),
+    ))
 }
 
 fn dashboard() -> Option<Dashboard> {
@@ -142,9 +123,7 @@ fn dashboard() -> Option<Dashboard> {
     }
     #[cfg(not(feature = "embed-dashboard"))]
     {
-        let dir =
-            std::env::var("FORGEBOX_DASHBOARD_DIR").unwrap_or_else(|_| "web/build".to_owned());
-        let found = Dashboard::from_dir(dir);
+        let found = Dashboard::from_dir(dashboard_dir(std::env::var_os(DASHBOARD_DIR_VARIABLE)));
         if found.is_none() {
             tracing::info!("dashboard not served: no web/build (set FORGEBOX_DASHBOARD_DIR)");
         }
@@ -152,34 +131,30 @@ fn dashboard() -> Option<Dashboard> {
     }
 }
 
-/// Hourly: purge archived brain files and expired task tokens.
-async fn maintenance(
-    shutdown: CancellationToken,
-    brain: Arc<fb_brain::Service>,
-    tokens: Arc<TokenStore>,
-) {
+#[cfg(not(feature = "embed-dashboard"))]
+const DASHBOARD_DIR_VARIABLE: &str = "FORGEBOX_DASHBOARD_DIR";
+
+#[cfg(not(feature = "embed-dashboard"))]
+fn dashboard_dir(value: Option<std::ffi::OsString>) -> std::path::PathBuf {
+    value.map_or_else(|| "web/build".into(), std::path::PathBuf::from)
+}
+
+async fn maintenance(shutdown: CancellationToken, tokens: Arc<TokenStore>) {
     let mut tick = tokio::time::interval(MAINTENANCE_INTERVAL);
     loop {
         tokio::select! {
             () = shutdown.cancelled() => return,
             _ = tick.tick() => {}
         }
-        match tokio::time::timeout(
-            MAINTENANCE_TIMEOUT,
-            brain.purge_archived(fb_brain::ARCHIVE_RETENTION),
-        )
-        .await
-        {
-            Ok(Ok(0)) => {}
-            Ok(Ok(purged)) => tracing::info!(purged, "brain archive cleanup"),
-            Ok(Err(err)) => tracing::error!(error = %err, "brain archive cleanup failed"),
-            Err(_) => tracing::error!("brain archive cleanup timed out"),
-        }
         match tokio::time::timeout(MAINTENANCE_TIMEOUT, tokens.purge_expired()).await {
             Ok(Ok(0)) => {}
             Ok(Ok(purged)) => tracing::info!(purged, "task token cleanup"),
             Ok(Err(err)) => tracing::error!(error = %err, "task token cleanup failed"),
-            Err(_) => tracing::error!("task token cleanup timed out"),
+            Err(elapsed) => tracing::error!(
+                error = %elapsed,
+                timeout_secs = MAINTENANCE_TIMEOUT.as_secs(),
+                "task token cleanup timed out"
+            ),
         }
     }
 }
@@ -207,9 +182,7 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
     }
     let shutdown = shutdown_on_signal()?;
 
-    let first_password = std::env::var("FORGEBOX_FIRST_PASSWORD")
-        .ok()
-        .filter(|p| !p.is_empty());
+    let first_password = env_variable(FIRST_PASSWORD_VARIABLE)?.filter(|p| !p.is_empty());
     match base.store.count_users().await {
         Err(err) => tracing::warn!(error = %err, "failed to count users"),
         Ok(0) if first_password.is_some() => {
@@ -230,15 +203,6 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
         tracing::warn!(error = %err, "failed to load DB-backed providers");
     }
 
-    let brain_store: Arc<dyn BrainStore> = base.store.clone();
-    let brain = Arc::new(fb_brain::Service::new(
-        brain_store.clone(),
-        embedder(&base.cfg)?,
-    ));
-    tracing::info!("brain feature enabled");
-
-    // Task tokens and approvals live in PostgreSQL, so any replica accepts
-    // a token and any gateway can deliver a decision (specs 14.3.5, 14.3.6).
     let tokens = Arc::new(TokenStore::new(&base.store));
     let approvals = Approvals::new(base.store.clone());
     let bus = Arc::new(
@@ -247,7 +211,7 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
             .context("start event bus")?,
     );
 
-    tokio::spawn(maintenance(shutdown.clone(), brain.clone(), tokens.clone()));
+    tokio::spawn(maintenance(shutdown.clone(), tokens.clone()));
 
     let engine = Arc::new(Engine::new(fb_engine::Config {
         worker_id: worker_id(),
@@ -304,7 +268,6 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
                 None
             };
         let task_tokens: Arc<dyn TaskTokenResolver> = tokens.clone();
-        let brain_api: Arc<dyn BrainApi> = Arc::new(LiveBrain::new(brain.clone(), brain_store));
         let server = Server::new(
             base.cfg.server.listen.clone(),
             Box::new(bus.subscribe()),
@@ -318,9 +281,8 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
                 github: Arc::new(
                     fb_github::Client::new(fb_github::API).context("build the GitHub client")?,
                 ),
-                shared_app: shared_app(|name| std::env::var(name).ok()),
+                shared_app: shared_app(env_variable)?,
                 registry: base.registry.clone(),
-                brain: Some(brain_api),
                 secret_box: Some(secret_box),
                 task_tokens: Some(task_tokens),
                 approvals: Some(approvals),
@@ -341,7 +303,6 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
             shutdown.cancel();
             outcome = Err(err);
         } else {
-            // One role ending (a signal) ends the process.
             shutdown.cancel();
         }
     }
@@ -353,8 +314,6 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
     outcome
 }
 
-/// One-shot task: records it, runs it on this process, prints the result.
-/// No gateway runs, so task tokens and approvals are off (Go parity).
 pub async fn run_once(
     config_path: &str,
     prompt: &str,
@@ -408,7 +367,6 @@ pub async fn run_once(
     Ok(())
 }
 
-/// Go picked an arbitrary map entry; the sorted first is deterministic.
 fn first_provider(cfg: &Config) -> String {
     cfg.providers.keys().next().cloned().unwrap_or_default()
 }
@@ -423,21 +381,71 @@ mod tests {
         assert_eq!(api_base_url("10.0.0.1:80"), "http://10.0.0.1:80");
     }
 
-    fn environment(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    fn environment(pairs: &[(&str, &str)]) -> impl Fn(&str) -> anyhow::Result<Option<String>> {
         let pairs: Vec<(String, String)> = pairs
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
         move |name| {
-            pairs
+            Ok(pairs
                 .iter()
                 .find(|(key, _)| key == name)
-                .map(|(_, value)| value.clone())
+                .map(|(_, value)| value.clone()))
         }
     }
 
-    fn pair(app: Option<SharedApp>) -> Option<(String, String)> {
-        app.map(|app| (app.client_id, app.slug))
+    fn pair(app: anyhow::Result<Option<SharedApp>>) -> Option<(String, String)> {
+        app.unwrap().map(|app| (app.client_id, app.slug))
+    }
+
+    #[rstest::rstest]
+    #[case(Ok("v".to_owned()), Ok(Some("v")))]
+    #[case(Ok(String::new()), Ok(Some("")))]
+    #[case(Err(VarError::NotPresent), Ok(None))]
+    #[case(
+        Err(VarError::NotUnicode("secret-value".into())),
+        Err("FORGEBOX_FIRST_PASSWORD is not valid UTF-8")
+    )]
+    fn a_variable_is_read_unset_or_refused_by_name(
+        #[case] value: Result<String, VarError>,
+        #[case] want: Result<Option<&str>, &str>,
+    ) {
+        let got = variable(FIRST_PASSWORD_VARIABLE, value).map_err(|e| e.to_string());
+        assert_eq!(
+            got.as_ref().map(Option::as_deref).map_err(String::as_str),
+            want
+        );
+    }
+
+    #[test]
+    fn a_shared_app_variable_that_cannot_be_read_stops_the_start() {
+        for name in [CLIENT_ID_VARIABLE, APP_SLUG_VARIABLE] {
+            let refused = shared_app(|key| {
+                if key == name {
+                    variable(key, Err(VarError::NotUnicode("x".into())))
+                } else {
+                    Ok(None)
+                }
+            })
+            .map(|_| ())
+            .unwrap_err();
+            assert_eq!(refused.to_string(), format!("{name} is not valid UTF-8"));
+        }
+    }
+
+    #[cfg(all(unix, not(feature = "embed-dashboard")))]
+    #[test]
+    fn the_dashboard_directory_is_taken_as_given_even_when_not_unicode() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let raw = std::ffi::OsString::from_vec(b"/srv/d\xffsh".to_vec());
+        let cases = [
+            (None, std::path::PathBuf::from("web/build")),
+            (Some("ui/dist".into()), std::path::PathBuf::from("ui/dist")),
+            (Some(raw.clone()), std::path::PathBuf::from(raw)),
+        ];
+        for (value, want) in cases {
+            assert_eq!(dashboard_dir(value.clone()), want, "{value:?}");
+        }
     }
 
     #[test]
@@ -468,7 +476,10 @@ mod tests {
     #[test]
     fn an_empty_value_switches_the_shared_app_off() {
         for name in ["FORGEBOX_GITHUB_CLIENT_ID", "FORGEBOX_GITHUB_APP_SLUG"] {
-            assert!(shared_app(environment(&[(name, "")])).is_none(), "{name}");
+            assert!(
+                shared_app(environment(&[(name, "")])).unwrap().is_none(),
+                "{name}"
+            );
         }
     }
 

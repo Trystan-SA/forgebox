@@ -42,9 +42,10 @@ Open-source AI automation platform in Rust. Runs AI-generated tasks inside Firec
 
 ```
 crates/                 Cargo workspace (fb-sdk, fb-config, fb-crypto, fb-auth, fb-storage,
-                        fb-providers, fb-brain, fb-permissions, fb-plugins, fb-engine,
+                        fb-providers, fb-permissions, fb-plugins, fb-engine,
                         fb-events, fb-tasktoken, fb-sessions, fb-telemetry, fb-vm,
-                        fb-github, fb-gateway, fb-agent, forgebox)
+                        fb-emberbox, fb-workbench, fb-github, fb-gateway, fb-agent,
+                        forgebox)
 pkg/proto/              language-neutral .proto contracts
 web/                    admin dashboard (embedded in gateway binary)
 rootfs/                 microVM rootfs Dockerfiles + scripts

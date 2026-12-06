@@ -3,21 +3,29 @@
 	import type { App } from '#lib/api/types';
 	import { listApps, deleteApp } from '#lib/api/client';
 	import EmptyState from '#lib/components/EmptyState.svelte';
+	import LoadError from '#lib/components/LoadError.svelte';
+	import { decodeTools } from '#lib/api/tools';
+	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { failureMessage } from '#lib/work/errors';
 	import { formatDistanceToNow } from 'date-fns';
 
 	let apps = $state<App[]>([]);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 
-	onMount(async () => {
+	async function load() {
+		loading = true;
+		error = null;
 		try {
 			apps = await listApps();
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load apps';
+			error = failureMessage('Apps not loaded', err);
 		} finally {
 			loading = false;
 		}
-	});
+	}
+
+	onMount(load);
 
 	async function handleDelete(id: string) {
 		if (!confirm('Delete this app?')) return;
@@ -25,7 +33,7 @@
 			await deleteApp(id);
 			apps = apps.filter((a) => a.id !== id);
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to delete app';
+			pushToast(failureMessage('App not deleted', err), 'error', 5000);
 		}
 	}
 
@@ -51,11 +59,6 @@
 		return 'Draft';
 	}
 
-	function parseTools(tools: string): string[] {
-		try { return JSON.parse(tools); }
-		catch { return []; }
-	}
-
 	function toolLabel(t: string) {
 		if (t === 'database') return 'Database';
 		if (t === 'api') return 'API';
@@ -74,12 +77,14 @@
 	</div>
 
 	{#if error}
-		<div class="page__error">{error}</div>
+		<div class="page__error">
+			<LoadError message={error} onaction={load} />
+		</div>
 	{/if}
 
 	{#if loading}
 		<p class="page__loading">Loading...</p>
-	{:else if apps.length === 0}
+	{:else if apps.length === 0 && !error}
 		<EmptyState
 			title="No apps yet"
 			description="Apps are internal tools built with AI. They run in isolated VMs with access to databases, APIs, and AI models."
@@ -91,6 +96,7 @@
 	{:else}
 		<div class="grid">
 			{#each apps as app}
+				{@const decoded = decodeTools(app.tools)}
 				<a href="/apps/{app.id}" class="card">
 					<div class="card__top">
 						<div class="card__title-row">
@@ -102,9 +108,13 @@
 						{/if}
 						<div class="card__meta-row">
 							<span class="card__badge card__badge--{app.sharing}">{sharingLabel(app.sharing)}</span>
-							{#each parseTools(app.tools) as tool}
-								<span class="card__chip">{toolLabel(tool)}</span>
-							{/each}
+							{#if decoded.ok}
+								{#each decoded.tools as tool}
+									<span class="card__chip">{toolLabel(tool)}</span>
+								{/each}
+							{:else}
+								<span class="card__chip card__chip--error" title={decoded.reason}>Tools unreadable</span>
+							{/if}
 						</div>
 					</div>
 					<div class="card__bottom">
@@ -137,13 +147,7 @@
 		&__loading { color: $neutral-500; }
 
 		&__error {
-			padding: $space-3;
 			margin-bottom: $space-4;
-			font-size: $text-sm;
-			color: $error-700;
-			background: $error-50;
-			border: 1px solid $error-100;
-			border-radius: $radius-lg;
 		}
 	}
 
@@ -199,6 +203,11 @@
 			background: $neutral-100;
 			padding: 2px 6px;
 			border-radius: $radius-sm;
+
+			&--error {
+				color: $error-700;
+				background: $error-50;
+			}
 		}
 
 		&__badge {

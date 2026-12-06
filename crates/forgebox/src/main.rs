@@ -1,8 +1,3 @@
-//! ForgeBox server and CLI (port of `cmd/forgebox/main.go`).
-//!
-//! `forgebox serve` runs the gateway (HTTP API, WebSocket, dashboard) and the
-//! in-process worker; `--role` splits them (specs 14.3.1, 14.3.2).
-
 mod cli;
 mod serve;
 mod workbench;
@@ -13,7 +8,10 @@ use cli::Command;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    fb_telemetry::init_logging();
+    if let Err(err) = fb_telemetry::init_logging() {
+        eprintln!("forgebox: {err}");
+        return ExitCode::FAILURE;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match cli::parse(&args) {
         Ok(command) => command,
@@ -72,7 +70,6 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Logs the failure (the process log is the only error channel, as in Go).
 fn finish(result: anyhow::Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,

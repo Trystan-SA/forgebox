@@ -6,10 +6,12 @@
 	import { tabFromQuery, tabsFor, type TabKey } from '#lib/work/settingsTabs';
 	import { userRole } from '#lib/stores/auth';
 	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
-	import { listProviders, deleteProvider } from '#lib/api/client';
+	import { deleteProvider } from '#lib/api/client';
 	import type { Provider } from '#lib/api/types';
 	import { providerLabel } from '#lib/utils/providerLabels';
-	import { refreshProviders } from '#lib/stores/providers.svelte';
+	import { forgetProvider, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
+	import { failureMessage } from '#lib/work/errors';
+	import LoadError from '#lib/components/LoadError.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import Sparkline from '#lib/components/Sparkline.svelte';
@@ -28,26 +30,14 @@
 		{ label: 'Timeout', value: '5 minutes' },
 		{ label: 'Network Access', value: 'Disabled' }
 	];
-	let providers = $state<Provider[]>([]);
-	let loading = $state(true);
+	const providers = $derived(providersStore.providers);
 	let busyProviderId = $state<string | null>(null);
 	let pendingDelete = $state<Provider | null>(null);
 
-	onMount(async () => {
-		try {
-			providers = await listProviders();
-		} catch {
-			// ignore
-		} finally {
-			loading = false;
-		}
+	onMount(() => {
+		void refreshProviders();
 	});
 
-	// TODO(provider-usage): replace with a real fetch of last-7-day request
-	// counts once the metrics pipeline ships. Tracked in specs/3.0.0-providers.md
-	// §3.5.2 — the Sparkline contract (points: number[]) stays the same, only
-	// the data source changes. Deterministic per-provider seed so the mock
-	// chart is stable across re-renders until then.
 	function mockUsage(seedKey: string): number[] {
 		let h = 2166136261;
 		for (let i = 0; i < seedKey.length; i++) {
@@ -77,15 +67,6 @@
 		return out;
 	})();
 
-	async function refreshList() {
-		try {
-			providers = await listProviders();
-			void refreshProviders();
-		} catch {
-			// ignore
-		}
-	}
-
 	function requestDelete(p: Provider) {
 		if (!p.id || p.builtin) return;
 		pendingDelete = p;
@@ -97,11 +78,12 @@
 		busyProviderId = p.id;
 		try {
 			await deleteProvider(p.id);
+			forgetProvider(p.id);
 			pushToast('Provider deleted', 'success');
 			pendingDelete = null;
-			await refreshList();
+			void refreshProviders();
 		} catch (err) {
-			pushToast(err instanceof Error ? err.message : 'Failed to delete', 'error', 5000);
+			pushToast(failureMessage('Provider not deleted', err), 'error', 5000);
 		} finally {
 			busyProviderId = null;
 		}
@@ -177,8 +159,19 @@
 			<div class="toolbar">
 				<a href="/providers/new" class="btn-primary">Add Provider</a>
 			</div>
-			{#if loading}
-				<p class="text-muted">Loading...</p>
+			{#if providersStore.error}
+				<div class="load-error">
+					<LoadError
+						message={providersStore.error}
+						busy={providersStore.loading}
+						onaction={() => refreshProviders()}
+					/>
+				</div>
+			{/if}
+			{#if !providersStore.loaded}
+				{#if !providersStore.error}
+					<p class="text-muted">Loading</p>
+				{/if}
 			{:else if providers.length === 0}
 				<EmptyState
 					title="No providers configured"
@@ -343,6 +336,8 @@
 	.section--narrow { max-width: 28rem; }
 
 	.text-muted { color: $neutral-500; font-size: $text-sm; }
+
+	.load-error { margin-bottom: $space-4; }
 
 	.toolbar {
 		display: flex;

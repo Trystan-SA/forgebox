@@ -1,42 +1,37 @@
-//! Port of `internal/gateway/ws.go`: `GET /api/v1/ws` (specs 4.0.0).
-//!
-//! The connection upgrades unauthenticated; the first message must be
-//! `{"type":"auth","payload":{"token":"..."}}` within 10 seconds, or the
-//! socket is closed with code 4001. After `auth_ok` the client receives the
-//! events of its audience (the token is the fan-out key, specs 4.2.2), a
-//! `ping` envelope every 30 seconds, and must answer `pong`.
-//!
-//! # Ownership
-//!
-//! One task per connection owns the socket and the receiving end of its hub
-//! channel and multiplexes reading, writing and the ping timer with
-//! `select!`; nothing is shared with other connections.
-
 use std::time::Duration;
 
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use tokio::time::error::Elapsed;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use crate::state::{AppState, audience_for_token};
 
-/// Time allowed for the `auth` message.
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
-/// Interval of the server `ping` envelope.
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);
-/// Time allowed for the `pong` after a ping.
 pub const PONG_TIMEOUT: Duration = Duration::from_secs(10);
-/// Time allowed for one write.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Close code of a failed handshake.
 pub const CLOSE_AUTH_ERROR: u16 = 4001;
-/// Normal closure.
+pub const CLOSE_INTERNAL: u16 = 1011;
 const CLOSE_NORMAL: u16 = 1000;
+const CLOSE_GOING_AWAY: u16 = 1001;
+const CLOSE_REASON_MAX: usize = 123;
 
-/// What clients send: `{"type": ..., "payload": ...}`.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WriteError {
+    #[error("the client did not take the frame within {after:?}: {source}")]
+    Timeout {
+        after: Duration,
+        #[source]
+        source: Elapsed,
+    },
+    #[error("send the frame: {0}")]
+    Socket(#[source] axum::Error),
+}
+
 #[derive(Debug, Deserialize)]
 struct Inbound {
     #[serde(default, rename = "type")]
@@ -51,18 +46,14 @@ struct AuthPayload {
     token: String,
 }
 
-/// The body of a `tool_approval` message.
 #[derive(Debug, Deserialize)]
 struct ApprovalPayload {
     #[serde(default)]
     approval_id: String,
-    /// `"approve"` or `"deny"`; anything but `"approve"` denies.
     #[serde(default)]
     decision: String,
 }
 
-/// `GET /api/v1/ws`. No origin check, as in Go (`InsecureSkipVerify`): the
-/// dev dashboard on :3000 may connect straight to the gateway.
 pub(crate) async fn handle(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| serve(state, socket))
 }
@@ -72,29 +63,35 @@ async fn serve(state: AppState, mut socket: WebSocket) {
         Ok(audience) => audience,
         Err(reason) => {
             tracing::info!(error = %reason, "ws: auth failed");
-            close(&mut socket, CLOSE_AUTH_ERROR, "auth failed").await;
+            refuse(&mut socket, &reason).await;
             return;
         }
     };
-    if write(&mut socket, r#"{"type":"auth_ok"}"#.to_owned())
-        .await
-        .is_err()
-    {
+    if let Err(err) = write(&mut socket, r#"{"type":"auth_ok"}"#.to_owned()).await {
+        tracing::debug!(error = %err, "ws: auth_ok not delivered, the client is gone");
         return;
     }
-    let Some(mut client) = state.hub.register(&audience).await else {
-        close(&mut socket, 1001, "going away").await;
-        return;
+    let mut client = match state.hub.register(&audience).await {
+        Ok(client) => client,
+        Err(err) => {
+            tracing::warn!(error = %err, "ws: connection not registered");
+            close(&mut socket, CLOSE_GOING_AWAY, &err.to_string()).await;
+            return;
+        }
     };
 
     let mut ping = interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut last_pong = Instant::now();
 
-    loop {
+    let reason = loop {
         tokio::select! {
             frame = socket.recv() => match frame {
-                None | Some(Err(_) | Ok(Message::Close(_))) => break,
+                None | Some(Ok(Message::Close(_))) => break String::new(),
+                Some(Err(err)) => {
+                    tracing::debug!(error = %err, "ws: read failed, the client is gone");
+                    break String::new();
+                }
                 Some(Ok(Message::Text(text))) => {
                     on_frame(&state, &audience, text.as_bytes(), &mut last_pong).await;
                 }
@@ -104,39 +101,49 @@ async fn serve(state: AppState, mut socket: WebSocket) {
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
             },
             outbound = client.rx.recv() => match outbound {
-                // The hub dropped us: unregistered, evicted, or stopped.
-                None => break,
+                None => {
+                    tracing::debug!(conn_id = %client.id, "ws: the hub closed this connection");
+                    break String::new();
+                }
                 Some(data) => {
-                    if write(&mut socket, data).await.is_err() {
-                        break;
+                    if let Err(err) = write(&mut socket, data).await {
+                        tracing::debug!(error = %err, "ws: event not delivered, the client is gone");
+                        break String::new();
                     }
                 }
             },
             _ = ping.tick() => {
                 if last_pong.elapsed() > PING_INTERVAL + PONG_TIMEOUT {
                     tracing::debug!("ws: pong timeout");
-                    break;
+                    break format!("no pong within {}s of a ping", PONG_TIMEOUT.as_secs());
                 }
-                if write(&mut socket, r#"{"type":"ping"}"#.to_owned()).await.is_err() {
-                    break;
+                if let Err(err) = write(&mut socket, r#"{"type":"ping"}"#.to_owned()).await {
+                    tracing::debug!(error = %err, "ws: ping not delivered, the client is gone");
+                    break String::new();
                 }
             },
         }
-    }
+    };
 
     state.hub.unregister(&client).await;
-    close(&mut socket, CLOSE_NORMAL, "").await;
+    close(&mut socket, CLOSE_NORMAL, &reason).await;
 }
 
-/// Reads the first message and returns the audience key derived from its
-/// token. Any non-empty token is accepted (specs 4.2.2).
 async fn authenticate(socket: &mut WebSocket) -> Result<String, String> {
     let token = first_token(socket).await?;
     let audience = audience_for_token(&token);
     if audience.is_empty() {
-        return Err("empty token".to_owned());
+        return Err("the auth token is empty".to_owned());
     }
     Ok(audience)
+}
+
+async fn refuse(socket: &mut WebSocket, reason: &str) {
+    let frame = json!({ "type": "auth_error", "payload": { "error": reason } }).to_string();
+    if let Err(err) = write(socket, frame).await {
+        tracing::debug!(error = %err, "ws: auth_error not delivered, the client is gone");
+    }
+    close(socket, CLOSE_AUTH_ERROR, reason).await;
 }
 
 pub(crate) async fn first_token(socket: &mut WebSocket) -> Result<String, String> {
@@ -146,34 +153,47 @@ pub(crate) async fn first_token(socket: &mut WebSocket) -> Result<String, String
                 Some(Ok(Message::Text(text))) => return Ok(text.as_bytes().to_vec()),
                 Some(Ok(Message::Binary(data))) => return Ok(data.to_vec()),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_))) | None => return Err("closed before auth".to_owned()),
-                Some(Err(err)) => return Err(err.to_string()),
+                Some(Ok(Message::Close(_))) | None => {
+                    return Err("the connection closed before the auth message".to_owned());
+                }
+                Some(Err(err)) => return Err(format!("read the auth message: {err}")),
             }
         }
     })
     .await
-    .map_err(|_| "auth timeout".to_owned())??;
+    .map_err(|elapsed| {
+        format!(
+            "no auth message within {}s: {elapsed}",
+            AUTH_TIMEOUT.as_secs()
+        )
+    })??;
 
-    let message: Inbound = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    let message: Inbound = serde_json::from_slice(&data)
+        .map_err(|err| format!("the first message is not a JSON envelope: {err}"))?;
     if message.message_type != "auth" {
-        return Err("first message must be type=auth".to_owned());
+        return Err(format!(
+            "the first message must be of type auth, not {:?}",
+            message.message_type
+        ));
     }
     let payload: AuthPayload = serde_json::from_value(message.payload.unwrap_or(Value::Null))
-        .map_err(|e| e.to_string())?;
+        .map_err(|err| format!("the auth payload must be {{\"token\": \"...\"}}: {err}"))?;
     Ok(payload.token)
 }
 
-/// Handles one inbound frame after the handshake: `pong` keeps the
-/// connection alive, `tool_approval` answers a human decision, anything
-/// else (and any malformed frame) is ignored.
 async fn on_frame(state: &AppState, audience: &str, data: &[u8], last_pong: &mut Instant) {
-    let Ok(message) = serde_json::from_slice::<Inbound>(data) else {
-        return;
+    let message = match serde_json::from_slice::<Inbound>(data) {
+        Ok(message) => message,
+        Err(err) => {
+            tracing::debug!(error = %err, "ws: frame that is not a JSON envelope ignored");
+            return;
+        }
     };
     match message.message_type.as_str() {
         "pong" => *last_pong = Instant::now(),
         "tool_approval" => {
             let Some(approvals) = &state.deps.approvals else {
+                tracing::debug!("ws: tool_approval ignored, this process has no approvals service");
                 return;
             };
             let payload = message.payload.unwrap_or(Value::Null);
@@ -198,21 +218,63 @@ async fn on_frame(state: &AppState, audience: &str, data: &[u8], last_pong: &mut
                 }
             }
         }
-        _ => {}
+        other => {
+            tracing::debug!(message_type = %other, "ws: frame of an unknown type ignored");
+        }
     }
 }
 
-pub(crate) async fn write(socket: &mut WebSocket, data: String) -> Result<(), ()> {
-    match timeout(WRITE_TIMEOUT, socket.send(Message::Text(data.into()))).await {
+pub(crate) async fn send(socket: &mut WebSocket, message: Message) -> Result<(), WriteError> {
+    match timeout(WRITE_TIMEOUT, socket.send(message)).await {
         Ok(Ok(())) => Ok(()),
-        _ => Err(()),
+        Ok(Err(err)) => Err(WriteError::Socket(err)),
+        Err(source) => Err(WriteError::Timeout {
+            after: WRITE_TIMEOUT,
+            source,
+        }),
     }
 }
 
-pub(crate) async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
+pub(crate) async fn write(socket: &mut WebSocket, data: String) -> Result<(), WriteError> {
+    send(socket, Message::Text(data.into())).await
+}
+
+pub(crate) fn close_reason(reason: &str) -> &str {
+    if reason.len() <= CLOSE_REASON_MAX {
+        return reason;
+    }
+    let mut end = CLOSE_REASON_MAX;
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    &reason[..end]
+}
+
+pub(crate) async fn close(socket: &mut WebSocket, code: u16, reason: &str) {
     let frame = CloseFrame {
         code,
-        reason: reason.into(),
+        reason: close_reason(reason).into(),
     };
-    let _ = timeout(WRITE_TIMEOUT, socket.send(Message::Close(Some(frame)))).await;
+    if let Err(err) = send(socket, Message::Close(Some(frame))).await {
+        tracing::debug!(code, error = %err, "ws: close frame not delivered, the client is gone");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::short("the auth token is empty", "the auth token is empty")]
+    #[case::at_the_limit(&"a".repeat(123), &"a".repeat(123))]
+    #[case::over_the_limit(&"a".repeat(130), &"a".repeat(123))]
+    #[case::cut_inside_a_character(&format!("{}é", "a".repeat(122)), &"a".repeat(122))]
+    fn a_close_reason_fits_the_123_bytes_of_a_close_frame(
+        #[case] reason: &str,
+        #[case] sent: &str,
+    ) {
+        assert_eq!(close_reason(reason), sent);
+    }
 }

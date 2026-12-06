@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SESSION_KEYS, forgetSession, shouldSignOut } from './session';
+import { SESSION_KEYS, forgetSession, readStoredUser, shouldSignOut } from './session';
 
 describe('shouldSignOut', () => {
 	it.each([
@@ -27,5 +27,31 @@ describe('forgetSession', () => {
 
 	it('forgets the keys the sign-in stores', () => {
 		expect(SESSION_KEYS).toEqual(['forgebox_token', 'forgebox_user']);
+	});
+});
+
+describe('readStoredUser', () => {
+	const user = {
+		id: 'u1',
+		name: 'Ada',
+		email: 'ada@example.com',
+		role: 'admin',
+		created_at: '2026-01-01T00:00:00Z'
+	};
+
+	it.each([
+		['nothing stored', null, { kind: 'none' }],
+		['a stored user', JSON.stringify(user), { kind: 'user', user }],
+		['a number', '42', { kind: 'unreadable', reason: 'not a user' }],
+		['null', 'null', { kind: 'unreadable', reason: 'not a user' }],
+		['an object without id', '{"name":"Ada"}', { kind: 'unreadable', reason: 'not a user' }]
+	])('%s', (_name, raw, expected) => {
+		expect(readStoredUser(raw)).toEqual(expected);
+	});
+
+	it('gives the parser reason for text that is not JSON', () => {
+		const read = readStoredUser('{broken');
+		expect(read.kind).toBe('unreadable');
+		expect(read.kind === 'unreadable' && read.reason.length > 0).toBe(true);
 	});
 });

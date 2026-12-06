@@ -1,5 +1,3 @@
-//! The orchestrator: VM pool, active table and execution routing.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -9,92 +7,59 @@ use uuid::Uuid;
 
 use crate::local::LocalExecutor;
 
-/// VM status constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// Booted, waiting in the pool.
     Ready,
-    /// Allocated to a task.
     Running,
-    /// Being destroyed.
     Stopping,
 }
 
-/// A running Firecracker microVM (or a virtual one in local mode).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vm {
-    /// Identifier handed to the caller.
     pub id: String,
-    /// Lifecycle state.
     pub status: Status,
-    /// The request this VM currently serves.
     pub config: AllocRequest,
-    /// Boot time.
     pub booted_at: SystemTime,
-    /// vsock address of the in-VM agent (empty in local mode).
     pub agent_addr: String,
-    /// Per-allocation env vars (e.g. `FORGEBOX_API_TOKEN`).
     pub env_vars: HashMap<String, String>,
 }
 
-/// Configures a new VM allocation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AllocRequest {
-    /// Guest memory in MB; 0 means the configured default (firecracker mode).
     pub memory_mb: i64,
-    /// Guest vCPUs; 0 means the configured default (firecracker mode).
     pub vcpus: i64,
-    /// Per-call tool deadline; zero means the configured default timeout.
     pub timeout: Duration,
-    /// Whether the guest gets network access.
     pub network_access: bool,
-    /// Grants narrow egress to `FORGEBOX_API_URL` only.
     pub control_plane_access: bool,
-    /// Injected as guest env (e.g. `FORGEBOX_API_TOKEN`).
     pub env_vars: HashMap<String, String>,
 }
 
-/// Output of a tool execution.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExecResult {
-    /// Text returned to the LLM.
     pub content: String,
-    /// Whether the content describes a failure.
     pub is_error: bool,
-    /// Wall-clock duration of the tool call.
     pub duration_ms: i64,
 }
 
-/// VM boot failure. No variant exists yet: booting is a stub that cannot fail.
 #[derive(Debug, thiserror::Error)]
 pub enum BootError {}
 
-/// Failure of the call to the in-VM agent.
 #[derive(Debug, thiserror::Error)]
 pub enum AgentCallError {
-    /// The vsock transport is a stub.
     #[error("firecracker agent communication not yet implemented")]
     NotImplemented,
 }
 
-/// Orchestrator errors.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// `execute` was given an unknown (or already released) VM id.
     #[error("VM {vm_id} not found")]
-    VmNotFound {
-        /// The requested id.
-        vm_id: String,
-    },
-    /// On-demand boot failed.
+    VmNotFound { vm_id: String },
     #[error("boot VM: {0}")]
     Boot(#[source] BootError),
-    /// The in-VM agent call failed.
     #[error("agent call: {0}")]
     AgentCall(#[source] AgentCallError),
 }
 
-/// Result alias for this crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,13 +78,9 @@ struct Inner {
     cfg: fb_config::Vm,
     mode: Mode,
     local: Option<LocalExecutor>,
-    // std Mutex, held only for map operations and never across an `.await`.
     state: Mutex<State>,
 }
 
-/// Manages tool execution environments.
-///
-/// Cheap to clone; clones share the pool and active table (owned by this process only).
 #[derive(Clone)]
 pub struct Orchestrator {
     inner: Arc<Inner>,
@@ -144,17 +105,11 @@ impl Inner {
             env_vars: req.env_vars.clone(),
         };
 
-        // TODO: Firecracker SDK calls:
-        // machine, _ := firecracker.NewMachine(ctx, firecrackerCfg)
-        // machine.Start(ctx)
-        // waitForAgent(ctx, vm)
-
         Ok(vm)
     }
 
     fn destroy_vm(&self, vm: &Vm) {
         debug!(vm_id = %vm.id, "destroying VM");
-        // TODO: machine.Shutdown(ctx) + cleanup overlay + release network
     }
 
     async fn call_agent(
@@ -163,7 +118,6 @@ impl Inner {
         _tool_name: &str,
         _input: &[u8],
     ) -> std::result::Result<ExecResult, AgentCallError> {
-        // TODO: gRPC-over-vsock call to fb-agent
         Err(AgentCallError::NotImplemented)
     }
 
@@ -194,8 +148,6 @@ fn short_uuid(len: usize) -> String {
 }
 
 impl Orchestrator {
-    /// Creates an orchestrator. An empty mode or `"local"` is local mode; any other
-    /// value is firecracker mode (as in Go). Firecracker mode pre-boots `pool_size` VMs.
     pub fn new(cfg: &fb_config::Vm) -> Result<Self> {
         let mode = if cfg.mode.is_empty() || cfg.mode == "local" {
             Mode::Local
@@ -234,9 +186,6 @@ impl Orchestrator {
         })
     }
 
-    /// Assigns a VM from the pool or boots a fresh one. In local mode returns a
-    /// virtual VM id immediately. Firecracker mode spawns a pool refill task, so it
-    /// must run inside a Tokio runtime.
     pub async fn allocate(&self, req: &AllocRequest) -> Result<String> {
         let mut req = req.clone();
         if req.timeout.is_zero() {
@@ -288,10 +237,6 @@ impl Orchestrator {
         Ok(id)
     }
 
-    /// Runs a tool inside the given VM (or in-process in local mode).
-    ///
-    /// Local mode: unknown tools and tool failures are `Ok` results with `is_error`.
-    /// Firecracker mode: always `Err(Error::AgentCall(..))` until the vsock call exists.
     pub async fn execute(&self, vm_id: &str, tool_name: &str, input: &[u8]) -> Result<ExecResult> {
         let vm = self.inner.lock().active.get(vm_id).cloned();
         let Some(vm) = vm else {
@@ -310,7 +255,6 @@ impl Orchestrator {
             debug!(vm_id = %vm.id, env_count = vm.env_vars.len(), "VM env injection deferred (firecracker mode)");
         }
         let start = Instant::now();
-        // The Go per-call deadline only bounds the stubbed agent call, which returns at once.
         let mut result = self
             .inner
             .call_agent(&vm, tool_name, input)
@@ -320,7 +264,6 @@ impl Orchestrator {
         Ok(result)
     }
 
-    /// Destroys a VM and returns its resources. Unknown ids are ignored.
     pub async fn release(&self, vm_id: &str) {
         let vm = self.inner.lock().active.remove(vm_id);
         let Some(mut vm) = vm else {
@@ -337,7 +280,6 @@ impl Orchestrator {
         debug!(vm_id, "released VM");
     }
 
-    /// Stops all active VMs and drains the pool.
     pub async fn shutdown(&self) {
         let mut state = self.inner.lock();
         if self.inner.mode == Mode::Local {
@@ -357,13 +299,11 @@ impl Orchestrator {
         info!("VM orchestrator shut down");
     }
 
-    /// Returns `(pool size, active VM count)`.
     pub fn status(&self) -> (usize, usize) {
         let state = self.inner.lock();
         (state.pool.len(), state.active.len())
     }
 
-    /// The configured default per-task timeout.
     pub fn default_timeout(&self) -> Duration {
         self.inner.cfg.default_timeout
     }

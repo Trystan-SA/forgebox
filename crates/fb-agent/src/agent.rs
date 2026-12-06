@@ -1,25 +1,3 @@
-//! The in-VM agent loop: receives one tool request per connection and returns the result.
-//!
-//! # Wire protocol (host to agent, over vsock port 10000)
-//!
-//! There is no length prefix: both directions are single JSON documents, and each
-//! connection carries exactly one request and one response.
-//!
-//! 1. The host connects and writes one JSON object (the [`Request`]):
-//!    `{"tool_name": string, "input": <any JSON>, "timeout_seconds": int}`.
-//!    `input` is passed to the tool verbatim; `timeout_seconds` is optional (omitted
-//!    when zero) and a value `<= 0` means the default of 60 seconds. The agent stops
-//!    reading at the end of the JSON object (bytes after it are ignored) and does not
-//!    wait for EOF, so the host may or may not half-close after writing.
-//! 2. The agent runs the tool; the request deadline cancels the tool when it expires.
-//! 3. The agent writes one JSON object followed by `\n` (the [`Response`]):
-//!    `{"output": string, "is_error": bool, "duration_ms": int}` and closes the connection.
-//! 4. An unknown tool yields `output = "unknown tool: <name>"`, a tool hard failure
-//!    yields `output = "tool error: <reason>"`, both with `is_error = true`; otherwise
-//!    `output` / `is_error` come from the tool result.
-//! 5. A request that cannot be decoded gets no response: the agent logs it and closes
-//!    the connection.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,34 +8,25 @@ use tracing::{error, info};
 
 use crate::tools::{CancellationToken, Registry};
 
-/// Request timeout applied when the host does not give one.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Agent configuration.
 #[derive(Clone)]
 pub struct Config {
-    /// Tools the agent can run.
     pub tools: Arc<Registry>,
-    /// Working directory of the VM workspace.
     pub workdir: String,
 }
 
-/// Executes tools inside a sandboxed VM environment.
 pub struct Agent {
     tools: Arc<Registry>,
     workdir: String,
 }
 
-/// A tool execution request received from the host.
 #[derive(Debug, Deserialize)]
 pub struct Request {
-    /// Name of the tool to run.
     #[serde(default)]
     pub tool_name: String,
-    /// Raw JSON tool input; `None` when the field is absent.
     #[serde(default, deserialize_with = "deserialize_input")]
     pub input: Option<Box<RawValue>>,
-    /// Timeout in seconds; zero or negative selects the default.
     #[serde(default)]
     pub timeout_seconds: i64,
 }
@@ -66,33 +35,24 @@ fn deserialize_input<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Box<RawVa
     Box::<RawValue>::deserialize(d).map(Some)
 }
 
-/// The result sent back to the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
-    /// Tool output text.
     pub output: String,
-    /// Whether `output` describes a failure.
     pub is_error: bool,
-    /// Wall-clock execution time.
     pub duration_ms: i64,
 }
 
-/// Failure to read a request from a connection.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
-    /// The connection failed while reading.
     #[error("read request: {0}")]
     Io(#[source] std::io::Error),
-    /// The bytes are not a valid request document.
     #[error("decode request: {0}")]
     Decode(#[source] serde_json::Error),
-    /// The connection closed in the middle of the document.
     #[error("decode request: unexpected EOF")]
     UnexpectedEof,
 }
 
 impl Agent {
-    /// Creates a new in-VM agent.
     pub fn new(config: Config) -> Self {
         Self {
             tools: config.tools,
@@ -100,14 +60,10 @@ impl Agent {
         }
     }
 
-    /// Working directory the agent was configured with.
     pub fn workdir(&self) -> &str {
         &self.workdir
     }
 
-    /// Processes a single connection: one request, one response.
-    ///
-    /// `ctx` is the agent-wide shutdown token; it cancels the running tool.
     pub async fn handle_connection<S>(&self, ctx: &CancellationToken, mut conn: S)
     where
         S: AsyncRead + AsyncWrite + Unpin,
@@ -117,6 +73,14 @@ impl Agent {
             Ok(None) => return,
             Err(err) => {
                 error!(error = %err, "failed to decode request");
+                let response = Response {
+                    output: err.to_string(),
+                    is_error: true,
+                    duration_ms: 0,
+                };
+                if let Err(err) = write_response(&mut conn, &response).await {
+                    error!(error = %err, "failed to write the decode error back");
+                }
                 return;
             }
         };
@@ -141,7 +105,7 @@ impl Agent {
         response.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
 
         if let Err(err) = write_response(&mut conn, &response).await {
-            error!(error = %err, "failed to encode response");
+            error!(tool = %request.tool_name, error = %err, "failed to write response");
         }
     }
 
@@ -169,9 +133,6 @@ impl Agent {
     }
 }
 
-/// Reads one JSON request object, stopping at its closing brace.
-///
-/// Returns `Ok(None)` when the peer closed the connection without sending anything.
 pub async fn read_request<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> Result<Option<Request>, ReadError> {
@@ -196,7 +157,6 @@ pub async fn read_request<R: AsyncRead + Unpin>(
     }
 }
 
-/// Incrementally finds the end of the first top-level JSON object in a growing buffer.
 #[derive(Default)]
 struct Scanner {
     pos: usize,
@@ -207,8 +167,6 @@ struct Scanner {
 }
 
 impl Scanner {
-    /// Scans bytes not yet seen; returns the document length once the object is closed.
-    /// Anything that does not start with `{` is returned whole so that serde reports it.
     fn feed(&mut self, buf: &[u8]) -> Option<usize> {
         while self.pos < buf.len() {
             let b = buf[self.pos];
@@ -346,7 +304,7 @@ mod tests {
 
     #[tokio::test]
     async fn protocol_cases() {
-        let cases: [(&str, &str, &str, bool); 4] = [
+        let cases: [(&str, &str, &str, bool); 3] = [
             (
                 "echo",
                 r#"{"tool_name":"echo","input":{"a": [1, "}"]}}"#,
@@ -360,12 +318,6 @@ mod tests {
                 true,
             ),
             (
-                "hard error",
-                r#"{"tool_name":"failing","input":}"#,
-                "",
-                true,
-            ),
-            (
                 "tool error",
                 r#"{"tool_name":"failing"}"#,
                 "tool error: invalid input: EOF while parsing a value at line 1 column 0",
@@ -373,15 +325,33 @@ mod tests {
             ),
         ];
         for (name, request, want_output, want_error) in cases {
-            let Some(raw) = roundtrip(request.as_bytes()).await else {
-                assert_eq!(name, "hard error", "{name}: no response");
-                continue;
-            };
+            let raw = roundtrip(request.as_bytes())
+                .await
+                .unwrap_or_else(|| panic!("{name}: no response"));
             assert!(raw.ends_with('\n'), "{name}");
             let resp: Response = serde_json::from_str(&raw).expect("response json");
             assert_eq!(resp.output, want_output, "{name}");
             assert_eq!(resp.is_error, want_error, "{name}");
         }
+    }
+
+    #[rstest::rstest]
+    #[case::invalid_json(
+        r#"{"tool_name":"failing","input":}"#,
+        "decode request: expected value"
+    )]
+    #[case::truncated(r#"{"tool_name":"echo""#, "decode request: unexpected EOF")]
+    #[case::not_an_object(r#""hello""#, "decode request: invalid type: string")]
+    #[tokio::test]
+    async fn an_undecodable_request_gets_an_error_response_naming_the_cause(
+        #[case] request: &str,
+        #[case] expected: &str,
+    ) {
+        let raw = roundtrip(request.as_bytes()).await.expect("response");
+        assert!(raw.ends_with('\n'), "{raw}");
+        let resp: Response = serde_json::from_str(&raw).expect("response json");
+        assert!(resp.is_error);
+        assert!(resp.output.starts_with(expected), "{}", resp.output);
     }
 
     #[tokio::test]
@@ -399,11 +369,6 @@ mod tests {
     async fn empty_connection_gets_no_response() {
         assert!(roundtrip(b"").await.is_none());
         assert!(roundtrip(b"  \n").await.is_none());
-    }
-
-    #[tokio::test]
-    async fn truncated_request_gets_no_response() {
-        assert!(roundtrip(br#"{"tool_name":"echo""#).await.is_none());
     }
 
     #[tokio::test]

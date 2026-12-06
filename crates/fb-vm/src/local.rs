@@ -1,5 +1,3 @@
-//! In-process tool executor used by local mode.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,21 +17,15 @@ tokio::task_local! {
     static ENV: Arc<HashMap<String, String>>;
 }
 
-/// Returns the per-allocation env map attached by the local executor to the running
-/// tool call, or `None` when the allocation had no env vars (or outside a tool call).
 pub fn env_from_context() -> Option<Arc<HashMap<String, String>>> {
     ENV.try_with(Arc::clone).ok()
 }
 
-/// Runs tools directly in this process, without VM isolation.
 pub struct LocalExecutor {
     tools: Registry,
 }
 
 impl LocalExecutor {
-    /// Creates an executor with the seven built-in tools Go registers: bash, file_read,
-    /// file_write, file_edit, glob, grep, web_fetch. The management tools are not
-    /// registered, as in Go.
     pub fn new() -> Self {
         let mut tools = Registry::new();
         tools.register(Arc::new(BashTool));
@@ -51,9 +43,6 @@ impl LocalExecutor {
         Self { tools }
     }
 
-    /// Runs a tool. Tool failures and unknown tools come back as error results, never
-    /// as `Err`. `timeout` cancels the tool's token when it elapses; a tool that
-    /// ignores the token is not interrupted.
     pub async fn execute(
         &self,
         tool_name: &str,

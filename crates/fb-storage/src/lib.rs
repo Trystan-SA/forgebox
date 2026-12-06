@@ -1,33 +1,3 @@
-//! PostgreSQL storage for ForgeBox: the Rust port of
-//! `internal/storage/postgres` (specs 2.0.0, 7.4.3).
-//!
-//! # Repository traits
-//!
-//! The repository traits are the ones of `fb-sdk`, re-exported here so
-//! consumers (and their mocks) depend on traits, not on [`PgStore`]:
-//! [`TaskStore`], [`SessionStore`], [`AuditStore`], [`UserStore`],
-//! [`AutomationStore`], [`AppStore`], [`ProviderStore`], [`AgentStore`]
-//! (together [`StoragePlugin`]) and [`BrainStore`]. [`PgStore`] implements all
-//! of them on one connection pool.
-//!
-//! # Schema
-//!
-//! The schema is the Go one, statement for statement ([`MIGRATIONS`]), and
-//! `ProviderRecord::config_encrypted` is stored exactly as given, so values
-//! sealed by `fb-crypto` (or by the Go code) round-trip untouched.
-//!
-//! # Queue, claim and journal
-//!
-//! [`TaskQueue`], [`JournalStore`] and [`ApprovalStore`] are the storage side
-//! of the engine (specs 14.3.3, 15.0.0, 14.3.5). [`PgStore`] implements them.
-//! The journal is append-only: no trait method edits or deletes a step.
-//!
-//! # Not found
-//!
-//! Getters return `fb_sdk::Error::NotFound` for a missing row. Updates and
-//! deletes of a missing row succeed without effect, as in Go.
-
-mod brain;
 mod codec;
 mod content;
 mod core;
@@ -74,6 +44,6 @@ pub use work::{
 pub use work::{MockFactoryStore, MockUnitStore};
 
 pub use fb_sdk::{
-    AgentStore, AppStore, AuditStore, AutomationStore, BrainStore, ProviderStore, SessionStore,
-    StoragePlugin, TaskStore, UserStore,
+    AgentStore, AppStore, AuditStore, AutomationStore, ProviderStore, SessionStore, StoragePlugin,
+    TaskStore, UserStore,
 };

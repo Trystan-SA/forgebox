@@ -25,7 +25,7 @@
 <style lang="scss">
 	.toasts {
 		position: fixed;
-		bottom: $space-6;
+		bottom: calc(#{$statusbar-height} + #{$space-3});
 		right: $space-6;
 		z-index: 100;
 		display: flex;

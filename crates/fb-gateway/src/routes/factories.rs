@@ -53,6 +53,7 @@ async fn lines(state: &AppState, automation_ids: &[String]) -> Result<Vec<Line>,
             Ok(automation) => lines.push(Line {
                 automation_id: automation.id,
                 name: automation.name,
+                skills: Vec::new(),
             }),
             Err(fb_sdk::Error::NotFound(_)) => {
                 return Err(ApiError::bad_request(format!("unknown automation: {id}")));

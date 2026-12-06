@@ -5,7 +5,7 @@ use anyhow::Context;
 use async_trait::async_trait;
 use fb_crypto::SecretBox;
 use fb_engine::terminals::Terminals;
-use fb_engine::workbench::{Service, Settings, Workbench};
+use fb_engine::workbench::{Records, Service, Settings, Workbench};
 use fb_storage::{GitHubConnectionStore, PgStore};
 use fb_vm::{Container, GitCheckout};
 use fb_workbench::{Agent, Connections, Error, Sandbox, Token};
@@ -68,8 +68,11 @@ pub fn service(
     let connections: Arc<dyn Connections> = Arc::new(GitHubConnections::new(store.clone(), secret));
     let workbench = Arc::new(Workbench::new(
         store.clone(),
-        store.clone(),
-        store.clone(),
+        Records {
+            units: store.clone(),
+            projects: store.clone(),
+            skills: store.clone(),
+        },
         sandbox.clone(),
         Arc::new(GitCheckout::default()),
         connections.clone(),

@@ -2,8 +2,18 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Factory, Unit } from '#lib/api/types';
-	import { listFactories, listUnits, rejectUnit, takeUnit } from '#lib/api/client';
+	import type { Factory, LineSkill, Skill, Unit } from '#lib/api/types';
+	import {
+		listFactories,
+		listSkills,
+		listUnits,
+		rejectUnit,
+		setLineSkills,
+		shareSkill,
+		takeUnit
+	} from '#lib/api/client';
+	import LoadError from '#lib/components/LoadError.svelte';
+	import { ids, lineSkillsOf, withSkill, withoutSkill } from '#lib/skills/line';
 	import FactoryGraph from '#lib/components/work/FactoryGraph.svelte';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
@@ -17,6 +27,9 @@
 	let selectedId = $state<string | null>(null);
 	let reason = $state('');
 	let busy = $state(false);
+	let skills = $state<Skill[]>([]);
+	let skillsError = $state<string | null>(null);
+	let lines = $state<Record<string, { busy: boolean; status: { kind: 'saved' | 'error'; message: string } | null }>>({});
 
 	const projectId = projectStore.selectedId ?? '';
 
@@ -36,6 +49,7 @@
 	);
 
 	onMount(async () => {
+		void loadSkills();
 		try {
 			[factories, units] = await Promise.all([
 				listFactories(projectId),
@@ -47,6 +61,69 @@
 			loading = false;
 		}
 	});
+
+	async function loadSkills() {
+		skillsError = null;
+		try {
+			skills = await listSkills(projectId);
+		} catch (err) {
+			skillsError = failureMessage('Skills not loaded', err);
+		}
+	}
+
+	function lineKey(factoryId: string, lineId: string): string {
+		return `${factoryId}/${lineId}`;
+	}
+
+	function currentIds(lineId: string): string[] {
+		const line = factory?.lines?.find((l) => l.automation_id === lineId);
+		return ids(line?.skills ?? []);
+	}
+
+	async function saveLine(lineId: string, order: string[], known: Skill[]) {
+		if (!factory) return;
+		const factoryId = factory.id;
+		const key = lineKey(factoryId, lineId);
+		lines[key] = { busy: true, status: null };
+		try {
+			await setLineSkills(factoryId, lineId, order);
+			const saved = lineSkillsOf(order, known);
+			factories = factories.map((f) =>
+				f.id === factoryId
+					? {
+							...f,
+							lines: (f.lines ?? []).map((l) =>
+								l.automation_id === lineId ? { ...l, skills: saved } : l
+							)
+						}
+					: f
+			);
+			lines[key] = { busy: false, status: { kind: 'saved', message: 'Saved' } };
+		} catch (err) {
+			lines[key] = { busy: false, status: { kind: 'error', message: failureMessage('Skills not saved', err) } };
+		}
+	}
+
+	async function addSkill(lineId: string, skill: Skill, share: boolean) {
+		let known = skills;
+		if (share) {
+			const key = factory ? lineKey(factory.id, lineId) : lineId;
+			lines[key] = { busy: true, status: null };
+			try {
+				const shared = await shareSkill(skill.id);
+				known = skills.map((s) => (s.id === shared.id ? { ...s, ...shared } : s));
+				skills = known;
+			} catch (err) {
+				lines[key] = { busy: false, status: { kind: 'error', message: failureMessage('Skill not shared', err) } };
+				return;
+			}
+		}
+		await saveLine(lineId, withSkill(currentIds(lineId), skill.id), known);
+	}
+
+	async function removeSkill(lineId: string, skill: LineSkill) {
+		await saveLine(lineId, withoutSkill(currentIds(lineId), skill.id), skills);
+	}
 
 	function select(id: string) {
 		selectedId = id;
@@ -104,7 +181,21 @@
 			<a href="/factory/new" class="btn-secondary">New factory</a>
 		</div>
 
-		<FactoryGraph stations={graph} selected={selected?.id ?? null} onselect={select} />
+		{#if skillsError}
+			<LoadError message={skillsError} onaction={loadSkills} />
+		{/if}
+
+		<FactoryGraph
+			stations={graph}
+			selected={selected?.id ?? null}
+			onselect={select}
+			{skills}
+			lines={Object.fromEntries(
+				graph.map((st) => [st.id, lines[lineKey(factory.id, st.id)] ?? { busy: false, status: null }])
+			)}
+			onaddskill={addSkill}
+			onremoveskill={removeSkill}
+		/>
 
 		{#if selected}
 			<section class="factory__unit" aria-label="Selected unit of work">

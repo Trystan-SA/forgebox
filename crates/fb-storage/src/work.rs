@@ -217,6 +217,7 @@ pub enum Move {
 pub struct Line {
     pub automation_id: String,
     pub name: String,
+    pub skills: Vec<crate::skill::Ref>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -431,6 +432,7 @@ mod tests {
             lines: vec![Line {
                 automation_id: "a1".into(),
                 name: "Review".into(),
+                skills: vec![],
             }],
             created_by: "ana".into(),
             created_at: at,

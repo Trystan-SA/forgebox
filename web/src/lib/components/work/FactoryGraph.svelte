@@ -1,19 +1,43 @@
 <script lang="ts">
 	import { stateLabel, type Station } from '#lib/work/units';
+	import type { LineSkill, Skill } from '#lib/api/types';
+	import LineSkills from '#lib/components/skills/LineSkills.svelte';
+
+	interface LineStatus {
+		busy: boolean;
+		status: { kind: 'saved' | 'error'; message: string } | null;
+	}
 
 	interface Props {
 		stations: Station[];
 		selected: string | null;
 		onselect: (id: string) => void;
+		skills: Skill[];
+		lines: Record<string, LineStatus>;
+		onaddskill: (stationId: string, skill: Skill, share: boolean) => void;
+		onremoveskill: (stationId: string, skill: LineSkill) => void;
 	}
 
-	let { stations, selected, onselect }: Props = $props();
+	let { stations, selected, onselect, skills, lines, onaddskill, onremoveskill }: Props = $props();
 </script>
 
 <ol class="graph">
 	{#each stations as station (station.id)}
 		<li class="graph__col">
-			<div class="graph__node" class:graph__node--exit={station.exit}>{station.name}</div>
+			<div class="graph__node" class:graph__node--exit={station.exit}>
+				<span>{station.name}</span>
+				{#if !station.exit}
+					<LineSkills
+						line={station.name}
+						skills={station.skills}
+						available={skills}
+						busy={lines[station.id]?.busy ?? false}
+						status={lines[station.id]?.status ?? null}
+						onadd={(skill, share) => onaddskill(station.id, skill, share)}
+						onremove={(skill) => onremoveskill(station.id, skill)}
+					/>
+				{/if}
+			</div>
 			{#if station.units.length > 0}
 				<ul class="graph__units">
 					{#each station.units as unit (unit.id)}
@@ -61,7 +85,7 @@
 			flex-direction: column;
 			gap: $space-3;
 
-			@include md { flex: 0 0 11rem; }
+			@include md { flex: 0 0 12.5rem; }
 
 			& + &::before,
 			& + &::after {
@@ -104,15 +128,18 @@
 
 		&__node {
 			@include card;
-			@include flex-center;
-			height: $node-height;
-			padding: 0 $space-3;
+			display: flex;
+			flex-direction: column;
+			justify-content: center;
+			gap: $space-2;
+			min-height: $node-height;
+			padding: $space-3;
 			font-size: $text-sm;
 			font-weight: $font-semibold;
 			color: $neutral-900;
-			text-align: center;
 
 			&--exit {
+				align-items: center;
 				border-color: $success-600;
 				color: $success-700;
 			}

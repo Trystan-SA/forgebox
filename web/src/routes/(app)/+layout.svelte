@@ -81,7 +81,8 @@
 						{ name: 'All Workflows', href: '/automations', icon: '' },
 						{ name: 'Create New', href: '/automations/new', icon: '' }
 					]
-				}
+				},
+				{ name: 'Skills', href: '/skills', icon: 'M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z' }
 			]
 		}
 	]);

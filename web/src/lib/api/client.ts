@@ -30,6 +30,12 @@ import type {
 	SendUnitRequest,
 	Factory,
 	CreateFactoryRequest,
+	Skill,
+	SkillDetail,
+	SkillScope,
+	CreateSkillRequest,
+	UpdateSkillRequest,
+	UnitSkill,
 	Project,
 	CreateProjectRequest,
 	GitHubApp,
@@ -460,4 +466,56 @@ export async function openWorkbenchTerminal(
 
 export async function closeWorkbenchTerminal(unitId: string, terminalId: string): Promise<void> {
 	await request(`/units/${unitId}/session/terminals/${terminalId}`, { method: 'DELETE' });
+}
+
+export async function listSkills(projectId: string, scope?: SkillScope): Promise<Skill[]> {
+	const query = new URLSearchParams({ project_id: projectId });
+	if (scope) query.set('scope', scope);
+	return (await request<Skill[] | null>(`/skills?${query}`)) ?? [];
+}
+
+export async function createSkill(req: CreateSkillRequest): Promise<Skill> {
+	return request('/skills', { method: 'POST', body: JSON.stringify(req) });
+}
+
+export async function getSkill(id: string): Promise<SkillDetail> {
+	return request(`/skills/${id}`);
+}
+
+export async function updateSkill(id: string, req: UpdateSkillRequest): Promise<Skill> {
+	return request(`/skills/${id}`, { method: 'PUT', body: JSON.stringify(req) });
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+	await request(`/skills/${id}`, { method: 'DELETE' });
+}
+
+export async function shareSkill(id: string): Promise<Skill> {
+	return request(`/skills/${id}/share`, { method: 'POST' });
+}
+
+export async function unshareSkill(id: string): Promise<Skill> {
+	return request(`/skills/${id}/unshare`, { method: 'POST' });
+}
+
+export async function listUnitSkills(unitId: string): Promise<UnitSkill[]> {
+	return (await request<UnitSkill[] | null>(`/units/${unitId}/skills`)) ?? [];
+}
+
+export async function setUnitDisabledSkills(unitId: string, disabled: string[]): Promise<void> {
+	await request(`/units/${unitId}/skills`, {
+		method: 'PUT',
+		body: JSON.stringify({ disabled })
+	});
+}
+
+export async function setLineSkills(
+	factoryId: string,
+	automationId: string,
+	skills: string[]
+): Promise<void> {
+	await request(`/factories/${factoryId}/lines/${automationId}/skills`, {
+		method: 'PUT',
+		body: JSON.stringify({ skills })
+	});
 }

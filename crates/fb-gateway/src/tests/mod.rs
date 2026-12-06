@@ -3,6 +3,7 @@ mod fakes;
 mod github;
 mod github_shared;
 mod rest;
+mod skills;
 mod work;
 mod workbench;
 mod ws_tests;

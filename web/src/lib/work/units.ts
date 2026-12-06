@@ -1,4 +1,4 @@
-import type { Factory, Handoff, Unit, UnitState } from '#lib/api/types';
+import type { Factory, Handoff, LineSkill, Unit, UnitState } from '#lib/api/types';
 
 export type FactoryState = Exclude<UnitState, ''>;
 
@@ -34,6 +34,7 @@ export interface Station {
 	id: string;
 	name: string;
 	exit: boolean;
+	skills: LineSkill[];
 	units: Unit[];
 }
 
@@ -43,6 +44,7 @@ export function stations(factory: Factory, units: Unit[]): Station[] {
 		id: line.automation_id,
 		name: line.name,
 		exit: false,
+		skills: line.skills ?? [],
 		units: inFactory.filter((u) => u.line_id === line.automation_id && u.state !== 'done')
 	}));
 	return [
@@ -51,6 +53,7 @@ export function stations(factory: Factory, units: Unit[]): Station[] {
 			id: EXIT_STATION,
 			name: 'Done',
 			exit: true,
+			skills: [],
 			units: inFactory.filter((u) => u.state === 'done')
 		}
 	];

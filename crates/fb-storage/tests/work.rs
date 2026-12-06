@@ -69,6 +69,7 @@ async fn factory_of(s: &PgStore, project_id: &str, line_names: &[&str]) -> Facto
         lines.push(Line {
             automation_id: automation(s, name).await,
             name: (*name).to_owned(),
+            skills: vec![],
         });
     }
     let factory = Factory {

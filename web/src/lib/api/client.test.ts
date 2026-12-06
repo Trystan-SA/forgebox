@@ -2,7 +2,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	ApiError,
 	getAutomationYaml,
+	createSkill,
+	deleteSkill,
 	getWorkbenchSession,
+	listSkills,
+	listUnitSkills,
+	setLineSkills,
+	setUnitDisabledSkills,
+	shareSkill,
+	unshareSkill,
+	updateSkill,
 	listProviders,
 	startWorkbenchSession,
 	stopWorkbenchSession
@@ -96,5 +105,44 @@ describe('request failures', () => {
 	it('lets a network failure through for the caller to describe', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
 		await expect(listProviders()).rejects.toBeInstanceOf(TypeError);
+	});
+});
+
+describe('skills client', () => {
+	it.each<[string, () => Promise<unknown>, string, string, unknown]>([
+		['lists a project', () => listSkills('p1'), '/api/v1/skills?project_id=p1', 'GET', undefined],
+		['lists one scope', () => listSkills('p1', 'personal'), '/api/v1/skills?project_id=p1&scope=personal', 'GET', undefined],
+		[
+			'creates',
+			() => createSkill({ project_id: 'p1', name: 'a', description: 'd', instructions: 'i', scope: 'personal' }),
+			'/api/v1/skills',
+			'POST',
+			{ project_id: 'p1', name: 'a', description: 'd', instructions: 'i', scope: 'personal' }
+		],
+		['updates', () => updateSkill('s1', { name: 'b' }), '/api/v1/skills/s1', 'PUT', { name: 'b' }],
+		['deletes', () => deleteSkill('s1'), '/api/v1/skills/s1', 'DELETE', undefined],
+		['shares', () => shareSkill('s1'), '/api/v1/skills/s1/share', 'POST', undefined],
+		['unshares', () => unshareSkill('s1'), '/api/v1/skills/s1/unshare', 'POST', undefined],
+		['reads a worker', () => listUnitSkills('u1'), '/api/v1/units/u1/skills', 'GET', undefined],
+		['switches off for a worker', () => setUnitDisabledSkills('u1', ['s1']), '/api/v1/units/u1/skills', 'PUT', { disabled: ['s1'] }],
+		['sets a line', () => setLineSkills('f1', 'a1', ['s2', 's1']), '/api/v1/factories/f1/lines/a1/skills', 'PUT', { skills: ['s2', 's1'] }]
+	])('%s', async (_, call, path, method, body) => {
+		const fetch = reply(200, []);
+		vi.stubGlobal('fetch', fetch);
+		await call();
+		const [url, init] = fetch.mock.calls[0];
+		expect(url).toBe(path);
+		expect(init.method ?? 'GET').toBe(method);
+		expect(init.body === undefined ? undefined : JSON.parse(init.body)).toEqual(body);
+	});
+
+	it('reads a null list as empty', async () => {
+		vi.stubGlobal('fetch', reply(200, 'null'));
+		await expect(listSkills('p1')).resolves.toEqual([]);
+	});
+
+	it('carries the 409 reason', async () => {
+		vi.stubGlobal('fetch', reply(409, { error: 'skill name already used' }));
+		await expect(shareSkill('s1')).rejects.toMatchObject({ status: 409, serverMessage: 'skill name already used' });
 	});
 });

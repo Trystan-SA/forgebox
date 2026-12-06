@@ -125,10 +125,13 @@ fn embedder(cfg: &Config) -> anyhow::Result<Arc<dyn Embedder>> {
     Ok(Arc::new(embedder))
 }
 
-fn shared_app(client_id: Option<String>, slug: Option<String>) -> Option<SharedApp> {
+const CLIENT_ID_VARIABLE: &str = "FORGEBOX_GITHUB_CLIENT_ID";
+const APP_SLUG_VARIABLE: &str = "FORGEBOX_GITHUB_APP_SLUG";
+
+fn shared_app(lookup: impl Fn(&str) -> Option<String>) -> Option<SharedApp> {
     SharedApp::from_parts(
-        &client_id.unwrap_or_else(|| SHARED_CLIENT_ID.to_owned()),
-        &slug.unwrap_or_else(|| SHARED_APP_SLUG.to_owned()),
+        &lookup(CLIENT_ID_VARIABLE).unwrap_or_else(|| SHARED_CLIENT_ID.to_owned()),
+        &lookup(APP_SLUG_VARIABLE).unwrap_or_else(|| SHARED_APP_SLUG.to_owned()),
     )
 }
 
@@ -297,10 +300,7 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
                 github: Arc::new(
                     fb_github::Client::new(fb_github::API).context("build the GitHub client")?,
                 ),
-                shared_app: shared_app(
-                    std::env::var("FORGEBOX_GITHUB_CLIENT_ID").ok(),
-                    std::env::var("FORGEBOX_GITHUB_APP_SLUG").ok(),
-                ),
+                shared_app: shared_app(|name| std::env::var(name).ok()),
                 registry: base.registry.clone(),
                 brain: Some(brain_api),
                 secret_box: Some(secret_box),
@@ -405,28 +405,53 @@ mod tests {
         assert_eq!(api_base_url("10.0.0.1:80"), "http://10.0.0.1:80");
     }
 
+    fn environment(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    fn pair(app: Option<SharedApp>) -> Option<(String, String)> {
+        app.map(|app| (app.client_id, app.slug))
+    }
+
     #[test]
     fn the_shared_app_defaults_to_the_one_the_project_registered() {
-        let app = shared_app(None, None).unwrap();
         assert_eq!(
-            (app.client_id.as_str(), app.slug.as_str()),
-            ("Iv23liFUmF1kIvfFHB28", "forgeboxai")
+            pair(shared_app(environment(&[]))),
+            Some(("Iv23liFUmF1kIvfFHB28".to_owned(), "forgeboxai".to_owned()))
         );
     }
 
     #[test]
-    fn the_shared_app_comes_from_the_environment() {
-        let app = shared_app(Some("Iv23liShared".into()), Some("forgebox".into())).unwrap();
+    fn each_variable_sets_its_own_part_of_the_shared_app() {
+        let app = shared_app(environment(&[
+            ("FORGEBOX_GITHUB_CLIENT_ID", "Iv23liOwn"),
+            ("FORGEBOX_GITHUB_APP_SLUG", "own-app"),
+        ]));
         assert_eq!(
-            (app.client_id.as_str(), app.slug.as_str()),
-            ("Iv23liShared", "forgebox")
+            pair(app),
+            Some(("Iv23liOwn".to_owned(), "own-app".to_owned()))
+        );
+        let only_slug = shared_app(environment(&[("FORGEBOX_GITHUB_APP_SLUG", "own-app")]));
+        assert_eq!(
+            pair(only_slug),
+            Some(("Iv23liFUmF1kIvfFHB28".to_owned(), "own-app".to_owned()))
         );
     }
 
     #[test]
     fn an_empty_value_switches_the_shared_app_off() {
-        assert!(shared_app(Some(String::new()), Some("forgebox".into())).is_none());
-        assert!(shared_app(Some("Iv23liShared".into()), Some(String::new())).is_none());
+        for name in ["FORGEBOX_GITHUB_CLIENT_ID", "FORGEBOX_GITHUB_APP_SLUG"] {
+            assert!(shared_app(environment(&[(name, "")])).is_none(), "{name}");
+        }
     }
 
     #[test]

@@ -27,6 +27,7 @@ const DEVICE_START: &str = "start the sign-in";
 const DEVICE_POLL: &str = "check the sign-in";
 const ACCOUNT: &str = "read the account";
 const USER_INSTALLATIONS: &str = "list the person's installations";
+const VERIFICATION_PREFIX: &str = "https://github.com/";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 #[must_use]
@@ -243,15 +244,17 @@ impl Client {
                 status: response.status().as_u16(),
             });
         }
-        decode::<RawDevice>(response, DEVICE_START)
-            .await
-            .map(|raw| Device {
-                device_code: raw.device_code,
-                user_code: raw.user_code,
-                verification_uri: raw.verification_uri,
-                interval: raw.interval,
-                expires_in: raw.expires_in,
-            })
+        let raw: RawDevice = decode(response, DEVICE_START).await?;
+        if !raw.verification_uri.starts_with(VERIFICATION_PREFIX) {
+            return Err(Error::Device);
+        }
+        Ok(Device {
+            device_code: raw.device_code,
+            user_code: raw.user_code,
+            verification_uri: raw.verification_uri,
+            interval: raw.interval,
+            expires_in: raw.expires_in,
+        })
     }
 
     pub async fn poll_device(&self, client_id: &str, device_code: &Secret) -> Result<Sign, Error> {
@@ -881,6 +884,29 @@ mod tests {
         assert_eq!(device.user_code, "WDJB-MJHT");
         assert_eq!(device.verification_uri, "https://github.com/login/device");
         assert_eq!((device.interval, device.expires_in), (5, 899));
+    }
+
+    #[rstest]
+    #[case::script("javascript:alert(1)")]
+    #[case::another_host("https://evil.example/login/device")]
+    #[case::look_alike("https://github.com.evil.example/login/device")]
+    #[case::plain_http("http://github.com/login/device")]
+    #[case::empty("")]
+    #[tokio::test]
+    async fn a_verification_address_outside_github_is_refused(#[case] address: &str) {
+        let server = MockServer::start().await;
+        let mut body = device_body();
+        body["verification_uri"] = json!(address);
+        Mock::given(method("POST"))
+            .and(path("/login/device/code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let failed = client(&server)
+            .with_login(&server.uri())
+            .start_device("Iv23liShared")
+            .await;
+        assert!(matches!(failed, Err(Error::Device)), "{failed:?}");
     }
 
     #[rstest]

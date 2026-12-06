@@ -25,3 +25,27 @@ export function statusMessage(status: DevicePollStatus): string | null {
 export function expiryMinutes(expiresIn: number): number {
 	return Math.max(Math.ceil(expiresIn / 60), 1);
 }
+
+export const MAX_FAILURES = 3;
+
+export interface Wait {
+	interval: number;
+	failures: number;
+}
+
+export type Step =
+	| { kind: 'wait'; wait: Wait }
+	| { kind: 'connected' }
+	| { kind: 'stop'; message: string | null };
+
+export function afterAnswer(status: DevicePollStatus, wait: Wait): Step {
+	if (status === 'connected') return { kind: 'connected' };
+	if (endsWait(status)) return { kind: 'stop', message: statusMessage(status) };
+	return { kind: 'wait', wait: { interval: nextInterval(status, wait.interval), failures: 0 } };
+}
+
+export function afterFailure(wait: Wait): Step {
+	const failures = wait.failures + 1;
+	if (failures >= MAX_FAILURES) return { kind: 'stop', message: 'GitHub is not answering. Try again.' };
+	return { kind: 'wait', wait: { interval: wait.interval, failures } };
+}

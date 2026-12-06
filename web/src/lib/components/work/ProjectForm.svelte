@@ -10,6 +10,7 @@
 	} from '$lib/api/types';
 	import {
 		getGitHubShared,
+		deleteGitHubConnection,
 		listGitHubApps,
 		listGitHubConnections,
 		listGitHubRepositories,
@@ -17,7 +18,8 @@
 		startGitHubDevice
 	} from '$lib/api/client';
 	import { addProject, projectStore } from '$lib/stores/projects.svelte';
-	import { endsWait, expiryMinutes, nextInterval, pollDelay, statusMessage } from '$lib/work/device';
+	import type { Wait } from '$lib/work/device';
+	import { afterAnswer, afterFailure, expiryMinutes, pollDelay } from '$lib/work/device';
 	import {
 		STATE_KEY,
 		addable,
@@ -42,7 +44,7 @@
 	let shared = $state<GitHubShared | null>(null);
 	let connections = $state<GitHubConnection[]>([]);
 	let device = $state<GitHubDevice | null>(null);
-	let interval = 0;
+	let wait: Wait = { interval: 0, failures: 0 };
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
 	let repositories = $state<GitHubRepository[]>([]);
@@ -92,8 +94,8 @@
 		githubError = null;
 		try {
 			device = await startGitHubDevice();
-			interval = device.interval;
-			timer = setTimeout(poll, pollDelay(interval));
+			wait = { interval: device.interval, failures: 0 };
+			timer = setTimeout(poll, pollDelay(wait.interval));
 		} catch (err) {
 			githubError = err instanceof Error ? err.message : 'GitHub not reached';
 		}
@@ -101,20 +103,39 @@
 
 	async function poll() {
 		if (!device || stopped) return;
+		let step;
 		try {
 			const answer = await pollGitHubDevice(device.handle);
 			if (stopped) return;
-			interval = nextInterval(answer.status, interval);
-			if (!endsWait(answer.status)) {
-				timer = setTimeout(poll, pollDelay(interval));
-				return;
-			}
-			device = null;
-			if (answer.status === 'connected') await load();
-			else githubError = statusMessage(answer.status);
+			step = afterAnswer(answer.status, wait);
+		} catch {
+			if (stopped) return;
+			step = afterFailure(wait);
+		}
+		if (step.kind === 'wait') {
+			wait = step.wait;
+			timer = setTimeout(poll, pollDelay(wait.interval));
+			return;
+		}
+		device = null;
+		if (step.kind === 'stop') {
+			githubError = step.message;
+			return;
+		}
+		try {
+			await load();
 		} catch (err) {
-			device = null;
-			githubError = err instanceof Error ? err.message : 'GitHub not reached';
+			githubError = err instanceof Error ? err.message : 'GitHub repositories not loaded';
+		}
+	}
+
+	async function disconnect(id: string) {
+		githubError = null;
+		try {
+			await deleteGitHubConnection(id);
+			await load();
+		} catch (err) {
+			githubError = err instanceof Error ? err.message : 'GitHub account not disconnected';
 		}
 	}
 
@@ -150,8 +171,17 @@
 			</p>
 		{/if}
 
-		{#if linked && connections.length > 0}
-			<p>Connected as {connections.map((connection) => connection.login).join(', ')}.</p>
+		{#if connections.length > 0}
+			<ul class="project-form__connections">
+				{#each connections as connection (connection.id)}
+					<li>
+						Connected as <strong>{connection.login}</strong>
+						<button type="button" class="project-form__link" onclick={() => disconnect(connection.id)}>
+							Disconnect
+						</button>
+					</li>
+				{/each}
+			</ul>
 		{/if}
 
 		{#if choices.length > 0}
@@ -299,6 +329,24 @@
 			letter-spacing: 0.1em;
 			color: $neutral-900;
 			user-select: all;
+		}
+
+		&__connections {
+			display: flex;
+			flex-direction: column;
+			gap: $space-1;
+			list-style: none;
+
+			li {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: baseline;
+				gap: $space-2;
+			}
+
+			strong {
+				color: $neutral-700;
+			}
 		}
 
 		&__hint {

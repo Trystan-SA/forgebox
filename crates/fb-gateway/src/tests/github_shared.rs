@@ -254,6 +254,43 @@ async fn signing_in_with_the_same_account_again_keeps_one_connection() {
 }
 
 #[rstest]
+#[case::status(GitHubFailure::Status(503))]
+#[case::refused(GitHubFailure::Device)]
+#[tokio::test]
+async fn a_poll_github_cannot_answer_is_a_502_and_stores_nothing(#[case] failure: GitHubFailure) {
+    let logs = Logs::default();
+    let _guard = logs.capture();
+    let app = shared();
+    let handle = started(&app).await;
+    app.github.lock().signs = vec![Err(failure)];
+
+    let reply = poll(&app, &handle).await;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(reply.error(), "GitHub request failed");
+    assert!(app.github_connections.lock().is_empty());
+    assert_nothing_hidden(&reply.text());
+    assert_nothing_hidden(&logs.text());
+}
+
+#[tokio::test]
+async fn a_handle_past_its_lifetime_is_refused_before_any_call_to_github() {
+    let app = shared();
+    app.github.lock().device = Some(Ok(Device {
+        expires_in: 0,
+        ..device()
+    }));
+    let started = call(&app, Method::POST, "/api/v1/github/device", None).await;
+    let handle = started.json()["handle"].as_str().unwrap().to_owned();
+
+    let reply = poll(&app, &handle).await;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), "handle is not a current GitHub sign-in");
+    assert!(app.github.lock().polled.is_empty());
+}
+
+#[rstest]
 #[case::missing(json!({}))]
 #[case::blank(json!({"handle": "  "}))]
 #[tokio::test]

@@ -715,6 +715,7 @@ impl GitHubConnectionStore for MemGitHubConnections {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitHubFailure {
+    Device,
     CodeRefused,
     Status(u16),
     Key,
@@ -723,6 +724,7 @@ pub enum GitHubFailure {
 impl From<GitHubFailure> for fb_github::Error {
     fn from(failure: GitHubFailure) -> Self {
         match failure {
+            GitHubFailure::Device => Self::Device,
             GitHubFailure::CodeRefused => Self::CodeRefused,
             GitHubFailure::Status(status) => Self::Status {
                 call: "fake call",

@@ -33,7 +33,9 @@ describe('canAddProject', () => {
 		['a manager', 'manager', true],
 		['a user', 'user', false],
 		['nobody signed in', null, false],
-		['an unknown role', undefined, false]
+		['an unknown role', undefined, false],
+		['a viewer', 'viewer' as UserRole, false],
+		['a role never seen', 'owner' as UserRole, false]
 	])('is %s -> %s', (_name, role, expected) => {
 		expect(canAddProject(role)).toBe(expected);
 	});

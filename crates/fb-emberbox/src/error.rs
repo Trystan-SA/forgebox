@@ -6,6 +6,8 @@ pub enum Error {
     NotFound(String),
     #[error("sandbox execution timed out after {0:?}")]
     Timeout(Duration),
+    #[error("the pool was shut down")]
+    Closed,
     #[error("unknown mode {0:?}")]
     UnknownMode(String),
     #[error("the host backend needs a tool registry")]

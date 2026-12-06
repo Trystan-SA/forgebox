@@ -40,6 +40,7 @@ struct Inner {
 struct State {
     warm: Vec<Handle>,
     booting: usize,
+    closed: bool,
     active: HashMap<String, Allocation>,
 }
 
@@ -95,9 +96,18 @@ impl Inner {
             && request.vcpus == warm.vcpus
     }
 
+    async fn discard(&self, handle: &Handle) {
+        if let Err(err) = self.backend.destroy(handle).await {
+            error!(id = handle.id(), backend = self.backend.name(), error = %err, "destroy of a sandbox booted after shutdown failed");
+        }
+    }
+
     async fn replenish(&self) {
         let needed = {
             let mut state = self.lock();
+            if state.closed {
+                return;
+            }
             let needed = self
                 .config
                 .pool_size
@@ -107,17 +117,28 @@ impl Inner {
         };
         for done in 0..needed {
             let booted = self.backend.boot(&self.warm_request()).await;
-            let mut state = self.lock();
-            match booted {
-                Ok(handle) => {
-                    state.booting = state.booting.saturating_sub(1);
-                    state.warm.push(handle);
+            let late = {
+                let mut state = self.lock();
+                match booted {
+                    Ok(handle) if state.closed => {
+                        state.booting = state.booting.saturating_sub(needed - done);
+                        Some(handle)
+                    }
+                    Ok(handle) => {
+                        state.booting = state.booting.saturating_sub(1);
+                        state.warm.push(handle);
+                        None
+                    }
+                    Err(err) => {
+                        state.booting = state.booting.saturating_sub(needed - done);
+                        warn!(backend = self.backend.name(), error = %err, "warm pool replenish failed");
+                        return;
+                    }
                 }
-                Err(err) => {
-                    state.booting = state.booting.saturating_sub(needed - done);
-                    warn!(backend = self.backend.name(), error = %err, "warm pool replenish failed");
-                    return;
-                }
+            };
+            if let Some(handle) = late {
+                self.discard(&handle).await;
+                return;
             }
         }
     }
@@ -162,10 +183,16 @@ impl Pool {
             ..request
         };
         let timeout = request.timeout;
-        let warm = if self.inner.fits_warm(&request) {
-            self.inner.lock().warm.pop()
-        } else {
-            None
+        let warm = {
+            let mut state = self.inner.lock();
+            if state.closed {
+                return Err(Error::Closed);
+            }
+            if self.inner.fits_warm(&request) {
+                state.warm.pop()
+            } else {
+                None
+            }
         };
         if let Some(handle) = warm {
             let id = handle.id().to_owned();
@@ -180,10 +207,21 @@ impl Pool {
         }
         let handle = self.inner.backend.boot(&request).await?;
         let id = handle.id().to_owned();
-        self.inner
-            .lock()
-            .active
-            .insert(id.clone(), Allocation { handle, timeout });
+        let late = {
+            let mut state = self.inner.lock();
+            if state.closed {
+                Some(handle)
+            } else {
+                state
+                    .active
+                    .insert(id.clone(), Allocation { handle, timeout });
+                None
+            }
+        };
+        if let Some(handle) = late {
+            self.inner.discard(&handle).await;
+            return Err(Error::Closed);
+        }
         debug!(id = %id, backend = self.inner.backend.name(), "sandbox allocated by a fresh boot");
         Ok(id)
     }
@@ -223,6 +261,7 @@ impl Pool {
     pub async fn shutdown(&self) {
         let (active, warm) = {
             let mut state = self.inner.lock();
+            state.closed = true;
             (
                 std::mem::take(&mut state.active),
                 std::mem::take(&mut state.warm),
@@ -812,5 +851,78 @@ mod tests {
         pool.shutdown().await;
         assert_eq!(pool.status(), (0, 0));
         assert_eq!(destroyed.lock().unwrap().len(), alive);
+    }
+
+    struct Slow {
+        boots: AtomicUsize,
+        destroyed: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl Backend for Slow {
+        fn name(&self) -> &'static str {
+            "slow"
+        }
+
+        async fn boot(&self, _request: &AllocRequest) -> Result<Handle, Error> {
+            let n = self.boots.fetch_add(1, Ordering::SeqCst);
+            if n > 0 {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+            Ok(Handle::new(format!("vm-{n}"), ()))
+        }
+
+        async fn exec(
+            &self,
+            _handle: &Handle,
+            _tool: &str,
+            _input: &Value,
+            _timeout: Option<Duration>,
+        ) -> Result<ExecResult, Error> {
+            Ok(ExecResult::ok(""))
+        }
+
+        async fn destroy(&self, handle: &Handle) -> Result<(), Error> {
+            self.destroyed.lock().unwrap().push(handle.id().to_owned());
+            Ok(())
+        }
+    }
+
+    async fn slow_pool() -> (Pool, Arc<Mutex<Vec<String>>>) {
+        let destroyed = Arc::new(Mutex::new(Vec::new()));
+        let pool = Pool::new(Config {
+            backend: Some(Arc::new(Slow {
+                boots: AtomicUsize::new(0),
+                destroyed: Arc::clone(&destroyed),
+            })),
+            pool_size: 1,
+            ..Config::default()
+        })
+        .await
+        .unwrap();
+        (pool, destroyed)
+    }
+
+    #[tokio::test]
+    async fn a_replacement_that_finishes_booting_after_shutdown_is_destroyed() {
+        let (pool, destroyed) = slow_pool().await;
+        pool.allocate(AllocRequest::default()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        pool.shutdown().await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let mut ids = destroyed.lock().unwrap().clone();
+        ids.sort();
+        assert_eq!(ids, ["vm-0", "vm-1"]);
+        assert_eq!(pool.status(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_pool_that_was_shut_down_allocates_nothing() {
+        let (pool, destroyed) = slow_pool().await;
+        pool.shutdown().await;
+        let refused = pool.allocate(AllocRequest::default()).await;
+        assert!(matches!(refused, Err(Error::Closed)), "{refused:?}");
+        assert_eq!(pool.status(), (0, 0));
+        assert_eq!(destroyed.lock().unwrap().len(), 1);
     }
 }

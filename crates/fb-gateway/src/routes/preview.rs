@@ -5,7 +5,6 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::header::{
     AUTHORIZATION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, COOKIE, HOST, REFERRER_POLICY,
-    SET_COOKIE,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
@@ -19,6 +18,13 @@ use crate::state::{ANONYMOUS, AppState, Caller};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
+const DROPPED: [&str; 5] = [
+    "set-cookie",
+    "referrer-policy",
+    "clear-site-data",
+    "strict-transport-security",
+    "alt-svc",
+];
 const SANDBOX_POLICY: &str = "sandbox allow-scripts allow-forms";
 const HOP_BY_HOP: [&str; 8] = [
     "connection",
@@ -46,18 +52,18 @@ pub(super) async fn root(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    forward(state, id, String::new(), method, uri, headers, body).await
+    forward(state, id, method, uri, headers, body).await
 }
 
 pub(super) async fn nested(
     State(state): State<AppState>,
-    Path((id, rest)): Path<(String, String)>,
+    Path((id, _)): Path<(String, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    forward(state, id, rest, method, uri, headers, body).await
+    forward(state, id, method, uri, headers, body).await
 }
 
 fn unauthorized() -> ApiError {
@@ -124,13 +130,16 @@ fn forwarded(name: &HeaderName) -> bool {
 async fn forward(
     state: AppState,
     id: String,
-    rest: String,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (token, rest) = preview::split_token(&rest);
+    let after = uri
+        .path()
+        .strip_prefix(&preview::path(&id))
+        .unwrap_or_default();
+    let (token, rest) = preview::split_token(after.strip_prefix('/').unwrap_or(after));
     let user = who(&state, &id, &headers, token).await?;
     let (session, port) = reachable(&state, &id, &user).await?;
     let api = state.deps.workbench.as_ref().ok_or_else(not_found)?;
@@ -180,7 +189,7 @@ async fn forward(
     *response.status_mut() = status;
     let headers = response.headers_mut();
     for (name, value) in &upstream_headers {
-        if forwarded(name) && name != SET_COOKIE && name != REFERRER_POLICY {
+        if forwarded(name) && !DROPPED.contains(&name.as_str()) {
             headers.append(name, value.clone());
         }
     }

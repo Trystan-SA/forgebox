@@ -273,8 +273,12 @@ impl Sandbox for Container {
         }
         .await;
         if let Err(err) = configured {
-            let _ = self.destroy(&name).await;
-            cleanup.disarm();
+            match self.destroy(&name).await {
+                Ok(()) => cleanup.disarm(),
+                Err(removal) => {
+                    tracing::error!(container = %name, error = %removal, "removing a half-configured container failed");
+                }
+            }
             return Err(err);
         }
         cleanup.disarm();
@@ -658,5 +662,86 @@ mod tests {
         Cleanup::new("env", marker.to_str().unwrap()).disarm();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(marker.exists());
+    }
+
+    fn fake_docker(dir: &std::path::Path, destroy_fails: bool) -> (String, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("calls.log");
+        let script = dir.join("docker");
+        let remove = if destroy_fails {
+            "echo 'daemon unreachable' >&2; exit 1"
+        } else {
+            "exit 0"
+        };
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> {log}\ncase \"$1\" in\n  run) exit 0;;\n  exec) echo 'configuration failed' >&2; exit 1;;\n  rm) {remove};;\nesac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script.to_str().unwrap().to_owned(), log)
+    }
+
+    async fn removals(log: &std::path::Path, expected: usize) -> usize {
+        for _ in 0..200 {
+            let seen = std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| *line == "rm")
+                .count();
+            if seen >= expected {
+                return seen;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        0
+    }
+
+    #[tokio::test]
+    async fn a_container_that_cannot_be_removed_after_a_failed_setup_is_removed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (docker, log) = fake_docker(dir.path(), true);
+        let container = Container {
+            docker,
+            ..Container::default()
+        };
+        let created = container
+            .create(&SandboxSpec {
+                image: "img".into(),
+                domains: Vec::new(),
+            })
+            .await;
+        assert!(created.is_err());
+        assert_eq!(removals(&log, 2).await, 2);
+    }
+
+    #[tokio::test]
+    async fn a_container_removed_after_a_failed_setup_is_not_removed_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (docker, log) = fake_docker(dir.path(), false);
+        let container = Container {
+            docker,
+            ..Container::default()
+        };
+        let created = container
+            .create(&SandboxSpec {
+                image: "img".into(),
+                domains: Vec::new(),
+            })
+            .await;
+        assert!(created.is_err());
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(removals(&log, 1).await, 1);
+        assert_eq!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .filter(|line| *line == "rm")
+                .count(),
+            1
+        );
     }
 }

@@ -55,6 +55,17 @@ pub fn split_token(rest: &str) -> (Option<&str>, &str) {
     }
 }
 
+#[must_use]
+pub fn redacted(path: &str) -> String {
+    const MARK: &str = "/preview/~";
+    let Some(at) = path.find(MARK) else {
+        return path.to_owned();
+    };
+    let start = at + MARK.len();
+    let end = path[start..].find('/').map_or(path.len(), |n| start + n);
+    format!("{}***{}", &path[..start], &path[end..])
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -133,5 +144,28 @@ mod tests {
         #[case] remainder: &str,
     ) {
         assert_eq!(split_token(rest), (token, remainder));
+    }
+
+    #[rstest]
+    #[case(
+        "/api/v1/workbench/sessions/s1/preview/~SECRET/index.html",
+        "/api/v1/workbench/sessions/s1/preview/~***/index.html"
+    )]
+    #[case(
+        "/api/v1/workbench/sessions/s1/preview/~SECRET/",
+        "/api/v1/workbench/sessions/s1/preview/~***/"
+    )]
+    #[case(
+        "/api/v1/workbench/sessions/s1/preview/~SECRET",
+        "/api/v1/workbench/sessions/s1/preview/~***"
+    )]
+    #[case(
+        "/api/v1/workbench/sessions/s1/preview/index.html",
+        "/api/v1/workbench/sessions/s1/preview/index.html"
+    )]
+    #[case("/api/v1/units", "/api/v1/units")]
+    fn a_token_never_appears_in_a_logged_path(#[case] path: &str, #[case] logged: &str) {
+        assert_eq!(redacted(path), logged);
+        assert!(!redacted(path).contains("SECRET"));
     }
 }

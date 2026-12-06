@@ -230,6 +230,22 @@ async fn upstream() -> SocketAddr {
     let router = Router::new().fallback(any(|request: Request<Body>| async move {
         let (parts, body) = request.into_parts();
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        if parts.uri.path() == "/headers" {
+            return (
+                StatusCode::OK,
+                [
+                    ("clear-site-data", "\"storage\""),
+                    ("strict-transport-security", "max-age=31536000"),
+                    ("alt-svc", "h3=\":443\""),
+                    ("x-kept", "yes"),
+                ],
+                "ok",
+            )
+                .into_response();
+        }
+        if parts.uri.path().contains("%3F") {
+            return (StatusCode::OK, parts.uri.to_string()).into_response();
+        }
         if parts.uri.path() == "/csp" {
             return (
                 StatusCode::OK,
@@ -434,6 +450,54 @@ async fn every_answer_is_sandboxed_and_keeps_the_token_out_of_referers() {
     );
     assert_eq!(reply.headers["referrer-policy"], "no-referrer");
     assert_eq!(reply.headers["access-control-allow-origin"], "*");
+}
+
+#[tokio::test]
+async fn the_project_cannot_wipe_the_gateways_storage_or_pin_its_transport() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let reply = app
+        .send(raw(
+            Method::GET,
+            "/api/v1/workbench/sessions/s1/preview/headers",
+            &[("authorization", BEARER)],
+            "",
+        ))
+        .await;
+    assert_eq!(reply.headers["x-kept"], "yes");
+    for dropped in ["clear-site-data", "strict-transport-security", "alt-svc"] {
+        assert!(reply.headers.get(dropped).is_none(), "{dropped}");
+    }
+}
+
+#[tokio::test]
+async fn the_path_reaches_the_project_as_the_browser_sent_it() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let reply = app
+        .send(raw(
+            Method::GET,
+            "/api/v1/workbench/sessions/s1/preview/a%3Fb%23c",
+            &[("authorization", BEARER)],
+            "",
+        ))
+        .await;
+    assert_eq!(reply.text(), "/a%3Fb%23c");
+}
+
+#[tokio::test]
+async fn an_expired_token_is_401() {
+    let (app, _) = previewing(State::Ready, ME).await;
+    let secret = SecretBox::new(&[7u8; 32]).unwrap();
+    let token =
+        crate::preview::seal(&secret, "s1", ME, chrono::Duration::seconds(-1), Utc::now()).unwrap();
+    let reply = app
+        .send(raw(
+            Method::GET,
+            &format!("/api/v1/workbench/sessions/s1/preview/~{token}/"),
+            &[],
+            "",
+        ))
+        .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

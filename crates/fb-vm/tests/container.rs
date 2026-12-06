@@ -1,0 +1,231 @@
+#![cfg(feature = "integration")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::Duration;
+
+use fb_vm::{Container, GitCheckout};
+use fb_workbench::{Checkout, Sandbox, SandboxSpec, TerminalSize, Token};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn image() -> String {
+    std::env::var("FORGEBOX_TEST_WORKBENCH_IMAGE")
+        .unwrap_or_else(|_| "forgebox/workbench:dev".into())
+}
+
+async fn sandbox(domains: &[&str]) -> (Container, String) {
+    let container = Container::default();
+    let id = container
+        .create(&SandboxSpec {
+            image: image(),
+            domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+        })
+        .await
+        .unwrap();
+    (container, id)
+}
+
+#[tokio::test]
+async fn the_agent_runs_as_an_unprivileged_user_in_the_workspace() {
+    let (container, id) = sandbox(&[]).await;
+    let out = container.exec(&id, "whoami; pwd").await.unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(out.success, "{}", out.output);
+    assert_eq!(out.output.trim(), "forge\n/workspace");
+}
+
+#[tokio::test]
+async fn the_unprivileged_user_cannot_open_the_network_again() {
+    let (container, id) = sandbox(&[]).await;
+    let out = container
+        .exec(&id, "iptables -P OUTPUT ACCEPT 2>&1")
+        .await
+        .unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(!out.success, "{}", out.output);
+}
+
+#[tokio::test]
+async fn the_network_is_closed_except_for_the_allowed_domains() {
+    let (container, id) = sandbox(&[]).await;
+    let closed = container
+        .exec(&id, "curl -sS -m 8 -o /dev/null https://example.com")
+        .await
+        .unwrap();
+    assert!(!closed.success, "{}", closed.output);
+
+    container.allow(&id, &["example.com".into()]).await.unwrap();
+    let open = container
+        .exec(
+            &id,
+            "curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com",
+        )
+        .await
+        .unwrap();
+    let other = container
+        .exec(&id, "curl -sS -m 8 -o /dev/null https://www.iana.org")
+        .await
+        .unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(open.success, "{}", open.output);
+    assert!(!other.success, "{}", other.output);
+}
+
+#[tokio::test]
+async fn a_working_copy_is_copied_in_and_owned_by_the_user() {
+    let (container, id) = sandbox(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("hello.txt"), "hi").unwrap();
+    container.copy_in(&id, dir.path()).await.unwrap();
+    let out = container
+        .exec(&id, "cat hello.txt && touch new.txt")
+        .await
+        .unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(out.success, "{}", out.output);
+    assert_eq!(out.output.trim(), "hi");
+}
+
+#[tokio::test]
+async fn a_failing_command_reports_its_output() {
+    let (container, id) = sandbox(&[]).await;
+    let out = container.exec(&id, "echo oops >&2; exit 3").await.unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(!out.success);
+    assert_eq!(out.output.trim(), "oops");
+}
+
+#[tokio::test]
+async fn a_spawned_server_is_seen_open_and_reachable_from_the_host() {
+    let (container, id) = sandbox(&[]).await;
+    assert!(!container.port_open(&id, 3000).await.unwrap());
+    container
+        .spawn(
+            &id,
+            "node -e \"require('http').createServer((q,r)=>r.end('hi')).listen(3000,'0.0.0.0')\"",
+        )
+        .await
+        .unwrap();
+    let mut open = false;
+    for _ in 0..40 {
+        if container.port_open(&id, 3000).await.unwrap() {
+            open = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(open);
+
+    let address = container.address(&id, 3000).await.unwrap();
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream.write_all(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+    let mut body = String::new();
+    stream.read_to_string(&mut body).await.unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(body.ends_with("hi"), "{body}");
+}
+
+async fn read_until(terminal: &mut Box<dyn fb_workbench::Terminal>, needle: &str) -> String {
+    let mut seen = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !seen.contains(needle) && tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(Some(bytes))) =
+            tokio::time::timeout(Duration::from_secs(2), terminal.read()).await
+        {
+            seen.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn the_terminal_is_a_real_pty_that_echoes_resizes_and_keeps_secrets_off_the_command_line() {
+    let (container, id) = sandbox(&[]).await;
+    let mut terminal = container
+        .open_terminal(
+            &id,
+            "echo token=$GH_TOKEN; while read l; do echo got:$l; [ \"$l\" = size ] && stty size; done",
+            &[("GH_TOKEN".into(), "gho_secret".into())],
+            TerminalSize { cols: 100, rows: 30 },
+        )
+        .await
+        .unwrap();
+
+    let started = read_until(&mut terminal, "token=gho_secret").await;
+    terminal.write(b"size\n").await.unwrap();
+    let first = read_until(&mut terminal, "30 100").await;
+    terminal
+        .resize(TerminalSize { cols: 90, rows: 20 })
+        .await
+        .unwrap();
+    let mut second = String::new();
+    for _ in 0..10 {
+        terminal.write(b"size\n").await.unwrap();
+        second = read_until(&mut terminal, "20 90").await;
+        if second.contains("20 90") {
+            break;
+        }
+    }
+    drop(terminal);
+    container.destroy(&id).await.unwrap();
+
+    assert!(started.contains("token=gho_secret"), "{started}");
+    assert!(first.contains("30 100"), "{first}");
+    assert!(second.contains("20 90"), "{second}");
+}
+
+#[tokio::test]
+async fn destroying_twice_is_not_an_error() {
+    let (container, id) = sandbox(&[]).await;
+    container.destroy(&id).await.unwrap();
+    container.destroy(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_repository_is_cloned_and_its_root_read() {
+    let origin = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(origin.path())
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    run(&["init", "-q"]);
+    std::fs::write(
+        origin.path().join("package.json"),
+        r#"{"scripts":{"dev":"vite"}}"#,
+    )
+    .unwrap();
+    std::fs::write(origin.path().join(".forgebox.yml"), "port: 5173\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "init"]);
+
+    let checked = GitCheckout::default()
+        .checkout(origin.path().to_str().unwrap(), &Token::new("gho_secret"))
+        .await
+        .unwrap();
+
+    assert!(checked.root.files.iter().any(|f| f == "package.json"));
+    assert!(checked.root.files.iter().any(|f| f == ".git"));
+    assert_eq!(checked.root.forgebox_yml.as_deref(), Some("port: 5173\n"));
+    let config = std::fs::read_to_string(checked.path().join(".git/config")).unwrap();
+    assert!(!config.contains("gho_secret"));
+}
+
+#[tokio::test]
+async fn a_failed_clone_says_why() {
+    let err = GitCheckout::default()
+        .checkout("/no/such/repository", &Token::new("gho_secret"))
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        err.to_string().to_lowercase().contains("repository"),
+        "{err}"
+    );
+}

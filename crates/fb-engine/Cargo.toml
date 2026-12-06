@@ -22,17 +22,21 @@ fb-sdk.workspace = true
 fb-storage.workspace = true
 fb-tasktoken.workspace = true
 fb-vm.workspace = true
+fb-workbench.workspace = true
 getrandom = { version = "0.3", features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 fb-config.workspace = true
+fb-workbench = { workspace = true, features = ["mocks"] }
 fb-storage = { workspace = true, features = ["mocks"] }
 mockall = "0.14"
+tempfile = "3"
 sqlx = { version = "0.9", default-features = false, features = ["postgres"] }
 tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true

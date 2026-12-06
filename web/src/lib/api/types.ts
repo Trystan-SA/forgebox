@@ -540,3 +540,32 @@ export interface CreateFactoryRequest {
 	name: string;
 	lines: string[];
 }
+
+export type WorkbenchAgent = 'copilot';
+
+export type WorkbenchSessionState =
+	| 'starting'
+	| 'cloning'
+	| 'installing'
+	| 'launching'
+	| 'ready'
+	| 'failed'
+	| 'stopped';
+
+export type WorkbenchSessionStep = 'boot' | 'clone' | 'install' | 'launch' | '';
+
+export interface WorkbenchSession {
+	id: string;
+	unit_id: string;
+	agent: WorkbenchAgent;
+	state: WorkbenchSessionState;
+	step: WorkbenchSessionStep;
+	reason: string;
+	sandbox_id: string;
+	preview_port: number | null;
+	preview_url: string;
+	created_by: string;
+	created_at: string;
+	updated_at: string;
+	ended_at: string | null;
+}

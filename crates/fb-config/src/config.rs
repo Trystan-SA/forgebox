@@ -63,6 +63,7 @@ pub struct Config {
     pub telemetry: Telemetry,
     /// Brain knowledge base.
     pub brain: Brain,
+    pub workbench: Workbench,
 }
 
 /// Gateway server settings.
@@ -98,6 +99,22 @@ pub struct Vm {
     pub default_timeout: Duration,
     /// Whether VMs get network access.
     pub network_access: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workbench {
+    pub image: String,
+    pub allowed_domains: Vec<String>,
+}
+
+impl Default for Workbench {
+    fn default() -> Self {
+        Self {
+            image: "forgebox/workbench:latest".into(),
+            allowed_domains: Vec::new(),
+        }
+    }
 }
 
 /// Authentication settings.
@@ -414,6 +431,23 @@ mod tests {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn the_workbench_has_an_image_and_no_extra_domains_by_default() {
+        let cfg = Config::from_yaml("").unwrap();
+        assert_eq!(cfg.workbench.image, "forgebox/workbench:latest");
+        assert!(cfg.workbench.allowed_domains.is_empty());
+    }
+
+    #[test]
+    fn the_workbench_section_overrides_the_image_and_the_domains() {
+        let cfg = Config::from_yaml(
+            "workbench:\n  image: acme/wb:1\n  allowed_domains: [a.example, b.example]\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.workbench.image, "acme/wb:1");
+        assert_eq!(cfg.workbench.allowed_domains, ["a.example", "b.example"]);
     }
 
     #[test]

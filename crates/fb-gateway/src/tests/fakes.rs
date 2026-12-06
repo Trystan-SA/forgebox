@@ -30,7 +30,9 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use crate::dashboard::Dashboard;
-use crate::ports::{Accounts, BoxError, BrainApi, GitHub, TaskDispatcher, TaskTokenResolver};
+use crate::ports::{
+    Accounts, BoxError, BrainApi, GitHub, TaskDispatcher, TaskTokenResolver, WorkbenchApi,
+};
 use crate::server::Server;
 use crate::state::Deps;
 
@@ -942,6 +944,130 @@ pub struct Options {
     pub registry: Option<Arc<fb_plugins::Registry>>,
     pub shared_app: Option<crate::SharedApp>,
     pub accounts: Option<Arc<dyn Accounts>>,
+    pub workbench: Option<Arc<dyn WorkbenchApi>>,
+}
+
+pub struct FakeWorkbench {
+    pub sessions: Mutex<Vec<fb_storage::workbench::Session>>,
+    pub start_error: Mutex<Option<fb_engine::workbench::StartError>>,
+    pub started: Mutex<Vec<(String, String, fb_workbench::Agent)>>,
+    pub address: Mutex<Option<std::net::SocketAddr>>,
+    pub replay: Mutex<Vec<u8>>,
+    pub output: tokio::sync::broadcast::Sender<fb_engine::terminals::Output>,
+    pub commands: Mutex<Option<mpsc::Receiver<fb_engine::terminals::Command>>>,
+}
+
+impl Default for FakeWorkbench {
+    fn default() -> Self {
+        Self {
+            sessions: Mutex::default(),
+            start_error: Mutex::default(),
+            started: Mutex::default(),
+            address: Mutex::default(),
+            replay: Mutex::default(),
+            output: tokio::sync::broadcast::channel(16).0,
+            commands: Mutex::default(),
+        }
+    }
+}
+
+impl FakeWorkbench {
+    pub fn with(session: fb_storage::workbench::Session) -> Arc<Self> {
+        let fake = Self::default();
+        fake.sessions.lock().unwrap().push(session);
+        Arc::new(fake)
+    }
+}
+
+#[async_trait]
+impl WorkbenchApi for FakeWorkbench {
+    async fn start(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+        agent: fb_workbench::Agent,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StartError> {
+        self.started
+            .lock()
+            .unwrap()
+            .push((unit_id.to_owned(), user_id.to_owned(), agent));
+        if let Some(err) = self.start_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        let session =
+            fb_storage::workbench::Session::starting("s-new", unit_id, agent, user_id, Utc::now());
+        self.sessions.lock().unwrap().push(session.clone());
+        Ok(session)
+    }
+
+    async fn stop(
+        &self,
+        unit_id: &str,
+        _user_id: &str,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StopError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let active = sessions
+            .iter_mut()
+            .find(|s| s.unit_id == unit_id && s.is_active())
+            .ok_or(fb_engine::workbench::StopError::NoActive)?;
+        active.state = fb_workbench::State::Stopped;
+        active.step = None;
+        Ok(active.clone())
+    }
+
+    async fn session_of_unit(
+        &self,
+        unit_id: &str,
+    ) -> fb_storage::Result<Option<fb_storage::workbench::Session>> {
+        Ok(self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|s| s.unit_id == unit_id)
+            .cloned())
+    }
+
+    async fn session(
+        &self,
+        id: &str,
+    ) -> fb_storage::Result<Option<fb_storage::workbench::Session>> {
+        Ok(self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.id == id)
+            .cloned())
+    }
+
+    async fn attach(
+        &self,
+        session: &fb_storage::workbench::Session,
+    ) -> Result<fb_engine::terminals::Attachment, fb_engine::terminals::AttachError> {
+        if session.state != fb_workbench::State::Ready {
+            return Err(fb_engine::terminals::AttachError::NotAvailable);
+        }
+        let (control, commands) = fb_engine::terminals::Control::detached();
+        *self.commands.lock().unwrap() = Some(commands);
+        Ok(fb_engine::terminals::Attachment {
+            replay: self.replay.lock().unwrap().clone(),
+            output: self.output.subscribe(),
+            control,
+        })
+    }
+
+    async fn address(
+        &self,
+        _session: &fb_storage::workbench::Session,
+        _port: u16,
+    ) -> Result<std::net::SocketAddr, fb_workbench::Error> {
+        self.address
+            .lock()
+            .unwrap()
+            .ok_or_else(|| fb_workbench::Error::Backend("no address".into()))
+    }
 }
 
 /// A response with its body read.
@@ -1000,6 +1126,7 @@ impl TestApp {
             Deps {
                 store: store.clone(),
                 work: work.clone(),
+                workbench: options.workbench,
                 accounts: options.accounts.unwrap_or_else(|| accounts.clone()),
                 github_apps: github_apps.clone(),
                 github_connections: github_connections.clone(),

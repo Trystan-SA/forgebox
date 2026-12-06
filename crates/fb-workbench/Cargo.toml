@@ -1,0 +1,25 @@
+[package]
+name = "fb-workbench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ForgeBox workbench session: states, plan, steps and sandbox contract (specs 18.0.0)"
+
+[lints]
+workspace = true
+
+[features]
+mocks = ["dep:mockall"]
+
+[dependencies]
+async-trait.workspace = true
+mockall = { version = "0.14", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+serde_norway = "0.9.42"
+tempfile = "3"
+thiserror.workspace = true
+
+[dev-dependencies]
+rstest = "0.26"

@@ -31,6 +31,7 @@ pub mod ws;
 pub mod yaml;
 
 mod middleware;
+mod preview;
 mod routes;
 mod setup_guard;
 

@@ -243,6 +243,11 @@ impl UnitStore for PgStore {
                  INSERT INTO unit_handoffs ({HANDOFF_COLUMNS})
                  SELECT $5, id, 'send', $2, NOW(), factory_id, line_id, node_id, state, reason
                  FROM moved
+             ), ended AS (
+                 UPDATE workbench_sessions
+                 SET state = 'stopped', step = '', ended_at = NOW(), updated_at = NOW()
+                 WHERE unit_id IN (SELECT id FROM moved)
+                   AND state NOT IN ('failed', 'stopped')
              )
              SELECT {UNIT_COLUMNS} FROM moved"
         );

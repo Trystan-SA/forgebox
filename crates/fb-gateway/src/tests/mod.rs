@@ -8,5 +8,6 @@ mod github;
 mod github_shared;
 mod rest;
 mod work;
+mod workbench;
 mod ws_tests;
 mod yaml_golden;

@@ -11,14 +11,17 @@ mod factories;
 mod github;
 mod github_device;
 mod health;
+mod preview;
 mod projects;
 mod providers;
 mod sessions;
 mod tasks;
+mod terminal;
 mod units;
+mod workbench;
 
 use axum::Router;
-use axum::routing::{delete, get, post};
+use axum::routing::{any, delete, get, post};
 
 use crate::state::AppState;
 use crate::ws;
@@ -119,6 +122,28 @@ pub fn api() -> Router<AppState> {
         .route("/api/v1/units/{id}/take", post(units::take))
         .route("/api/v1/units/{id}/send", post(units::send))
         .route("/api/v1/units/{id}/reject", post(units::reject))
+        .route(
+            "/api/v1/units/{id}/session",
+            get(workbench::get_one)
+                .post(workbench::start)
+                .delete(workbench::stop),
+        )
+        .route(
+            "/api/v1/workbench/sessions/{id}/terminal",
+            get(terminal::handle),
+        )
+        .route(
+            "/api/v1/workbench/sessions/{id}/preview",
+            any(preview::root),
+        )
+        .route(
+            "/api/v1/workbench/sessions/{id}/preview/",
+            any(preview::root),
+        )
+        .route(
+            "/api/v1/workbench/sessions/{id}/preview/{*rest}",
+            any(preview::nested),
+        )
         .route(
             "/api/v1/factories",
             get(factories::list).post(factories::create),

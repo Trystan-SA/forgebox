@@ -1,0 +1,1099 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use fb_storage::workbench::{Change, Outcome, Session, Start};
+use fb_storage::{ProjectStore, UnitStore};
+use fb_workbench::{Agent, Checkout, Connections, Plan, Sandbox, SandboxSpec, State, Step, reason};
+use uuid::Uuid;
+
+const PORT_POLL: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub image: String,
+    pub allowed_domains: Vec<String>,
+    pub timeouts: Option<Duration>,
+}
+
+impl Settings {
+    #[must_use]
+    pub fn timeout(&self, step: Step) -> Duration {
+        self.timeouts.unwrap_or_else(|| step.timeout())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("unit of work not found")]
+    NoUnit,
+    #[error("unit of work is not on your workbench")]
+    NotOnWorkbench,
+    #[error("no {0} connection")]
+    NoConnection(Agent),
+    #[error("a session is already active")]
+    Active(Box<Session>),
+    #[error("workbench: {0}")]
+    Store(#[from] fb_storage::Error),
+    #[error("workbench: {0}")]
+    Backend(#[from] fb_workbench::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StopError {
+    #[error("unit of work not found")]
+    NoUnit,
+    #[error("no active session")]
+    NoActive,
+    #[error("workbench: {0}")]
+    Store(#[from] fb_storage::Error),
+}
+
+pub struct Service {
+    pub workbench: Arc<Workbench>,
+    pub terminals: crate::terminals::Terminals,
+    pub store: Arc<dyn fb_storage::workbench::Store>,
+    pub sandbox: Arc<dyn Sandbox>,
+}
+
+pub struct Workbench {
+    pub(crate) store: Arc<dyn fb_storage::workbench::Store>,
+    pub(crate) units: Arc<dyn UnitStore>,
+    pub(crate) projects: Arc<dyn ProjectStore>,
+    pub(crate) sandbox: Arc<dyn Sandbox>,
+    pub(crate) checkout: Arc<dyn Checkout>,
+    pub(crate) connections: Arc<dyn Connections>,
+    pub(crate) settings: Settings,
+}
+
+impl Workbench {
+    #[must_use]
+    pub fn new(
+        store: Arc<dyn fb_storage::workbench::Store>,
+        units: Arc<dyn UnitStore>,
+        projects: Arc<dyn ProjectStore>,
+        sandbox: Arc<dyn Sandbox>,
+        checkout: Arc<dyn Checkout>,
+        connections: Arc<dyn Connections>,
+        settings: Settings,
+    ) -> Self {
+        Self {
+            store,
+            units,
+            projects,
+            sandbox,
+            checkout,
+            connections,
+            settings,
+        }
+    }
+
+    pub async fn begin(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+        agent: Agent,
+    ) -> Result<Session, StartError> {
+        let unit = self
+            .units
+            .get_unit(unit_id)
+            .await?
+            .filter(|unit| unit.visible_to(user_id))
+            .ok_or(StartError::NoUnit)?;
+        if !unit.on_workbench_of(user_id) {
+            return Err(StartError::NotOnWorkbench);
+        }
+        if self.connections.token(agent, user_id).await?.is_none() {
+            return Err(StartError::NoConnection(agent));
+        }
+        let new = Session::starting(
+            &Uuid::new_v4().to_string(),
+            unit_id,
+            agent,
+            user_id,
+            Utc::now(),
+        );
+        match self.store.start_session(&new).await? {
+            Start::Started(session) => Ok(session),
+            Start::Active(active) => Err(StartError::Active(Box::new(active))),
+            Start::NotOnWorkbench => Err(StartError::NotOnWorkbench),
+        }
+    }
+
+    pub async fn start(
+        self: &Arc<Self>,
+        unit_id: &str,
+        user_id: &str,
+        agent: Agent,
+    ) -> Result<Session, StartError> {
+        let session = self.begin(unit_id, user_id, agent).await?;
+        let workbench = Arc::clone(self);
+        let to_run = session.clone();
+        tokio::spawn(async move {
+            workbench.run(to_run).await;
+            if let Err(err) = workbench.reconcile().await {
+                tracing::warn!(error = %err, "workbench: reconcile failed");
+            }
+        });
+        Ok(session)
+    }
+
+    pub async fn stop(&self, unit_id: &str, user_id: &str) -> Result<Session, StopError> {
+        self.units
+            .get_unit(unit_id)
+            .await?
+            .filter(|unit| unit.visible_to(user_id))
+            .ok_or(StopError::NoUnit)?;
+        let session = self
+            .store
+            .session_of_unit(unit_id)
+            .await?
+            .ok_or(StopError::NoActive)?;
+        match self
+            .store
+            .end_session(&session.id, State::Stopped, None, "")
+            .await?
+        {
+            Outcome::Done(stopped) => {
+                if let Err(err) = self.reconcile().await {
+                    tracing::warn!(error = %err, "workbench: reconcile failed");
+                }
+                Ok(stopped)
+            }
+            Outcome::Missing | Outcome::Refused(_) => Err(StopError::NoActive),
+        }
+    }
+
+    pub async fn run(&self, session: Session) {
+        let id = session.id.clone();
+        match self.pipeline(&session).await {
+            Ok(()) => tracing::info!(session = %id, "workbench: session ready"),
+            Err(Halt::Stopped) => tracing::info!(session = %id, "workbench: session stopped"),
+            Err(Halt::Store(err)) => {
+                tracing::error!(session = %id, error = %err, "workbench: store failed");
+            }
+            Err(Halt::Failed { step, reason }) => {
+                tracing::warn!(session = %id, step = %step, reason = %reason, "workbench: step failed");
+                if let Err(err) = self
+                    .store
+                    .end_session(&id, State::Failed, Some(step), &reason)
+                    .await
+                {
+                    tracing::error!(session = %id, error = %err, "workbench: store failed");
+                }
+            }
+        }
+    }
+
+    pub async fn reconcile(&self) -> fb_storage::Result<usize> {
+        let mut destroyed = 0;
+        for session in self.store.sessions_to_destroy().await? {
+            match self.sandbox.destroy(&session.sandbox_id).await {
+                Ok(()) => {
+                    self.store.release_sandbox(&session.id).await?;
+                    destroyed += 1;
+                }
+                Err(err) => tracing::warn!(
+                    session = %session.id,
+                    error = %err,
+                    "workbench: sandbox not destroyed"
+                ),
+            }
+        }
+        Ok(destroyed)
+    }
+
+    async fn pipeline(&self, session: &Session) -> Result<(), Halt> {
+        let token = self
+            .connections
+            .token(session.agent, &session.created_by)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| {
+                Halt::failed(Step::Boot, format!("no {} connection", session.agent), &[])
+            })?;
+        let secrets = [token.expose()];
+        let repository = self.repository_of(session, &secrets).await?;
+
+        let sandbox_id = self.boot(session, &secrets).await?;
+        let step = |step| move |err: String| Halt::failed(step, err, &secrets);
+
+        let checked = self
+            .within(Step::Clone, self.checkout.checkout(&repository, &token))
+            .await
+            .map_err(step(Step::Clone))?;
+        let plan = Plan::of(&checked.root).map_err(|err| step(Step::Clone)(err.to_string()))?;
+        self.within(
+            Step::Clone,
+            self.sandbox.copy_in(&sandbox_id, checked.path()),
+        )
+        .await
+        .map_err(step(Step::Clone))?;
+        self.within(Step::Clone, self.sandbox.allow(&sandbox_id, &plan.domains))
+            .await
+            .map_err(step(Step::Clone))?;
+        let mut change = Change::to(State::Installing);
+        change.preview_port = plan.preview_port();
+        self.advance(session, State::Cloning, &change).await?;
+
+        if let Some(command) = &plan.install {
+            let done = self
+                .within(Step::Install, self.sandbox.exec(&sandbox_id, command))
+                .await
+                .map_err(step(Step::Install))?;
+            if !done.success {
+                return Err(step(Step::Install)(done.output));
+            }
+        }
+        self.advance(session, State::Installing, &Change::to(State::Launching))
+            .await?;
+
+        if let Some(command) = &plan.run {
+            self.within(Step::Launch, self.sandbox.spawn(&sandbox_id, command))
+                .await
+                .map_err(step(Step::Launch))?;
+            if let Some(port) = plan.preview_port() {
+                self.within(Step::Launch, self.wait_for(&sandbox_id, port))
+                    .await
+                    .map_err(step(Step::Launch))?;
+            }
+        }
+        self.advance(session, State::Launching, &Change::to(State::Ready))
+            .await
+    }
+
+    async fn repository_of(&self, session: &Session, secrets: &[&str]) -> Result<String, Halt> {
+        let unit = self
+            .units
+            .get_unit(&session.unit_id)
+            .await
+            .map_err(Halt::Store)?
+            .ok_or_else(|| Halt::failed(Step::Boot, "unit of work not found".into(), secrets))?;
+        let project = self
+            .projects
+            .get_project(&unit.project_id)
+            .await
+            .map_err(Halt::Store)?
+            .ok_or_else(|| Halt::failed(Step::Boot, "project not found".into(), secrets))?;
+        Ok(project.repository)
+    }
+
+    async fn boot(&self, session: &Session, secrets: &[&str]) -> Result<String, Halt> {
+        let domains = session
+            .agent
+            .domains()
+            .iter()
+            .map(|domain| (*domain).to_owned())
+            .chain(self.settings.allowed_domains.iter().cloned())
+            .collect();
+        let spec = SandboxSpec {
+            image: self.settings.image.clone(),
+            domains,
+        };
+        let sandbox_id = self
+            .within(Step::Boot, self.sandbox.create(&spec))
+            .await
+            .map_err(|err| Halt::failed(Step::Boot, err, secrets))?;
+        let mut change = Change::to(State::Cloning);
+        change.sandbox_id = Some(sandbox_id.clone());
+        match self
+            .store
+            .advance_session(&session.id, State::Starting, &change)
+            .await
+        {
+            Ok(Outcome::Done(_)) => Ok(sandbox_id),
+            Ok(Outcome::Missing | Outcome::Refused(_)) => {
+                self.discard(&sandbox_id).await;
+                Err(Halt::Stopped)
+            }
+            Err(err) => {
+                self.discard(&sandbox_id).await;
+                Err(Halt::Store(err))
+            }
+        }
+    }
+
+    async fn advance(&self, session: &Session, from: State, change: &Change) -> Result<(), Halt> {
+        match self
+            .store
+            .advance_session(&session.id, from, change)
+            .await
+            .map_err(Halt::Store)?
+        {
+            Outcome::Done(_) => Ok(()),
+            Outcome::Missing | Outcome::Refused(_) => Err(Halt::Stopped),
+        }
+    }
+
+    async fn discard(&self, sandbox_id: &str) {
+        if let Err(err) = self.sandbox.destroy(sandbox_id).await {
+            tracing::warn!(sandbox = %sandbox_id, error = %err, "workbench: sandbox not destroyed");
+        }
+    }
+
+    async fn within<T>(
+        &self,
+        step: Step,
+        work: impl Future<Output = Result<T, fb_workbench::Error>>,
+    ) -> Result<T, String> {
+        match tokio::time::timeout(self.settings.timeout(step), work).await {
+            Ok(done) => done.map_err(|err| err.to_string()),
+            Err(_) => Err("timeout".to_owned()),
+        }
+    }
+
+    async fn wait_for(&self, sandbox_id: &str, port: u16) -> Result<(), fb_workbench::Error> {
+        while !self.sandbox.port_open(sandbox_id, port).await? {
+            tokio::time::sleep(PORT_POLL).await;
+        }
+        Ok(())
+    }
+}
+
+enum Halt {
+    Failed { step: Step, reason: String },
+    Stopped,
+    Store(fb_storage::Error),
+}
+
+impl Halt {
+    fn failed(step: Step, text: String, secrets: &[&str]) -> Self {
+        Halt::Failed {
+            step,
+            reason: reason(&text, secrets),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use chrono::{DateTime, Utc};
+    use fb_storage::workbench::{Change, Outcome, Start, Store};
+    use fb_storage::{MockProjectStore, MockUnitStore, Place, Project, Unit};
+    use fb_workbench::{
+        Checked, Error as WbError, Exec, MockCheckout, MockConnections, MockSandbox, Root, State,
+        Token,
+    };
+    use mockall::predicate::eq;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn at() -> DateTime<Utc> {
+        DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap()
+    }
+
+    #[derive(Default)]
+    struct FakeStore {
+        sessions: Mutex<HashMap<String, Session>>,
+        released: Mutex<Vec<String>>,
+    }
+
+    impl FakeStore {
+        fn with(session: &Session) -> Self {
+            let store = Self::default();
+            store
+                .sessions
+                .lock()
+                .unwrap()
+                .insert(session.id.clone(), session.clone());
+            store
+        }
+
+        fn get(&self, id: &str) -> Session {
+            self.sessions.lock().unwrap().get(id).cloned().unwrap()
+        }
+
+        fn stop(&self, id: &str) {
+            let mut sessions = self.sessions.lock().unwrap();
+            let session = sessions.get_mut(id).unwrap();
+            session.state = State::Stopped;
+            session.step = None;
+            session.ended_at = Some(at());
+        }
+    }
+
+    #[async_trait]
+    impl Store for FakeStore {
+        async fn start_session(&self, new: &Session) -> fb_storage::Result<Start> {
+            let mut sessions = self.sessions.lock().unwrap();
+            if let Some(active) = sessions
+                .values()
+                .find(|s| s.unit_id == new.unit_id && s.is_active())
+            {
+                return Ok(Start::Active(active.clone()));
+            }
+            sessions.insert(new.id.clone(), new.clone());
+            Ok(Start::Started(new.clone()))
+        }
+
+        async fn get_session(&self, id: &str) -> fb_storage::Result<Option<Session>> {
+            Ok(self.sessions.lock().unwrap().get(id).cloned())
+        }
+
+        async fn session_of_unit(&self, unit_id: &str) -> fb_storage::Result<Option<Session>> {
+            Ok(self
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|s| s.unit_id == unit_id)
+                .max_by_key(|s| (s.is_active(), s.created_at))
+                .cloned())
+        }
+
+        async fn advance_session(
+            &self,
+            id: &str,
+            from: State,
+            change: &Change,
+        ) -> fb_storage::Result<Outcome> {
+            let mut sessions = self.sessions.lock().unwrap();
+            let Some(session) = sessions.get_mut(id) else {
+                return Ok(Outcome::Missing);
+            };
+            if session.state != from {
+                return Ok(Outcome::Refused(session.clone()));
+            }
+            session.state = change.state;
+            session.step = change.step;
+            session.reason = change.reason.clone();
+            if let Some(sandbox_id) = &change.sandbox_id {
+                session.sandbox_id = sandbox_id.clone();
+            }
+            if change.preview_port.is_some() {
+                session.preview_port = change.preview_port;
+            }
+            Ok(Outcome::Done(session.clone()))
+        }
+
+        async fn end_session(
+            &self,
+            id: &str,
+            state: State,
+            step: Option<Step>,
+            reason: &str,
+        ) -> fb_storage::Result<Outcome> {
+            let mut sessions = self.sessions.lock().unwrap();
+            let Some(session) = sessions.get_mut(id) else {
+                return Ok(Outcome::Missing);
+            };
+            if !session.is_active() {
+                return Ok(Outcome::Refused(session.clone()));
+            }
+            session.state = state;
+            session.step = step;
+            session.reason = reason.to_owned();
+            session.ended_at = Some(at());
+            Ok(Outcome::Done(session.clone()))
+        }
+
+        async fn release_sandbox(&self, id: &str) -> fb_storage::Result<Outcome> {
+            let mut sessions = self.sessions.lock().unwrap();
+            let Some(session) = sessions.get_mut(id) else {
+                return Ok(Outcome::Missing);
+            };
+            session.sandbox_id.clear();
+            self.released.lock().unwrap().push(id.to_owned());
+            Ok(Outcome::Done(session.clone()))
+        }
+
+        async fn sessions_to_destroy(&self) -> fb_storage::Result<Vec<Session>> {
+            Ok(self
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|s| !s.is_active() && !s.sandbox_id.is_empty())
+                .cloned()
+                .collect())
+        }
+    }
+
+    fn settings() -> Settings {
+        Settings {
+            image: "forgebox/workbench:test".into(),
+            allowed_domains: vec!["ops.example".into()],
+            timeouts: Some(Duration::from_secs(5)),
+        }
+    }
+
+    fn new_session() -> Session {
+        Session::starting("s1", "u1", Agent::Copilot, "ana", at())
+    }
+
+    fn project() -> Project {
+        Project {
+            id: "p1".into(),
+            name: "shop".into(),
+            repository: "https://git.example.com/acme/shop.git".into(),
+            created_by: "ana".into(),
+            created_at: at(),
+            updated_at: at(),
+        }
+    }
+
+    fn unit(place: Place, holder: &str) -> Unit {
+        Unit {
+            id: "u1".into(),
+            project_id: "p1".into(),
+            title: "Fix".into(),
+            request: String::new(),
+            branch: String::new(),
+            place,
+            holder: holder.into(),
+            factory_id: String::new(),
+            line_id: String::new(),
+            node_id: String::new(),
+            state: None,
+            reason: String::new(),
+            created_by: "ana".into(),
+            created_at: at(),
+            updated_at: at(),
+        }
+    }
+
+    fn units_returning(unit: Option<Unit>) -> MockUnitStore {
+        let mut units = MockUnitStore::new();
+        units.expect_get_unit().returning(move |_| Ok(unit.clone()));
+        units
+    }
+
+    fn projects() -> MockProjectStore {
+        let mut projects = MockProjectStore::new();
+        projects
+            .expect_get_project()
+            .returning(|_| Ok(Some(project())));
+        projects
+    }
+
+    fn connected() -> MockConnections {
+        let mut connections = MockConnections::new();
+        connections
+            .expect_token()
+            .returning(|_, _| Ok(Some(Token::new("gho_secret"))));
+        connections
+    }
+
+    fn checked(files: &[&str], package_json: Option<&str>) -> Checked {
+        Checked::new(
+            tempdir().unwrap(),
+            Root {
+                files: files.iter().map(|f| (*f).to_string()).collect(),
+                package_json: package_json.map(str::to_string),
+                forgebox_yml: None,
+            },
+        )
+    }
+
+    fn checkout_of(checked: Checked) -> MockCheckout {
+        let mut checkout = MockCheckout::new();
+        let checked = Mutex::new(Some(checked));
+        checkout
+            .expect_checkout()
+            .withf(|repository, token| {
+                repository == "https://git.example.com/acme/shop.git"
+                    && token.expose() == "gho_secret"
+            })
+            .returning(move |_, _| Ok(checked.lock().unwrap().take().unwrap()));
+        checkout
+    }
+
+    fn bench(
+        store: Arc<FakeStore>,
+        sandbox: MockSandbox,
+        checkout: MockCheckout,
+        connections: MockConnections,
+    ) -> Workbench {
+        Workbench::new(
+            store,
+            Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
+            Arc::new(projects()),
+            Arc::new(sandbox),
+            Arc::new(checkout),
+            Arc::new(connections),
+            settings(),
+        )
+    }
+
+    const DEV: &str = r#"{"scripts":{"dev":"vite"}}"#;
+
+    fn a_booting_sandbox() -> MockSandbox {
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_create()
+            .withf(|spec| {
+                spec.image == "forgebox/workbench:test"
+                    && spec.domains
+                        == [
+                            "api.github.com",
+                            "api.githubcopilot.com",
+                            "github.com",
+                            "ops.example",
+                        ]
+            })
+            .returning(|_| Ok("box-1".into()));
+        sandbox
+    }
+
+    #[tokio::test]
+    async fn a_node_project_reaches_ready_with_its_preview() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = a_booting_sandbox();
+        sandbox.expect_copy_in().times(1).returning(|_, _| Ok(()));
+        sandbox
+            .expect_allow()
+            .with(eq("box-1"), eq(vec!["registry.npmjs.org".to_string()]))
+            .times(1)
+            .returning(|_, _| Ok(()));
+        sandbox
+            .expect_exec()
+            .with(eq("box-1"), eq("npm ci"))
+            .times(1)
+            .returning(|_, _| {
+                Ok(Exec {
+                    success: true,
+                    output: String::new(),
+                })
+            });
+        sandbox
+            .expect_spawn()
+            .with(eq("box-1"), eq("npm run dev"))
+            .times(1)
+            .returning(|_, _| Ok(()));
+        sandbox
+            .expect_port_open()
+            .with(eq("box-1"), eq(3000))
+            .returning(|_, _| Ok(true));
+        let checkout = checkout_of(checked(&["package.json", "package-lock.json"], Some(DEV)));
+        let bench = bench(store.clone(), sandbox, checkout, connected());
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Ready);
+        assert_eq!(got.step, None);
+        assert_eq!(got.sandbox_id, "box-1");
+        assert_eq!(got.preview_port, Some(3000));
+        assert_eq!(got.reason, "");
+    }
+
+    #[tokio::test]
+    async fn a_project_with_nothing_to_install_or_run_is_ready_without_preview() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = a_booting_sandbox();
+        sandbox.expect_copy_in().returning(|_, _| Ok(()));
+        sandbox
+            .expect_allow()
+            .with(eq("box-1"), eq(Vec::<String>::new()))
+            .returning(|_, _| Ok(()));
+        let checkout = checkout_of(checked(&["README.md"], None));
+        let bench = bench(store.clone(), sandbox, checkout, connected());
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Ready);
+        assert_eq!(got.preview_port, None);
+    }
+
+    #[tokio::test]
+    async fn a_boot_failure_fails_the_session_at_boot() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_create()
+            .returning(|_| Err(WbError::Backend("no capacity".into())));
+        let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Boot));
+        assert_eq!(got.reason, "no capacity");
+        assert_eq!(got.sandbox_id, "");
+    }
+
+    #[tokio::test]
+    async fn a_missing_connection_fails_at_boot_before_any_sandbox() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut connections = MockConnections::new();
+        connections.expect_token().returning(|_, _| Ok(None));
+        let bench = bench(
+            store.clone(),
+            MockSandbox::new(),
+            MockCheckout::new(),
+            connections,
+        );
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Boot));
+        assert_eq!(got.reason, "no copilot connection");
+    }
+
+    #[tokio::test]
+    async fn a_clone_failure_fails_at_clone_and_never_shows_the_token() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let sandbox = a_booting_sandbox();
+        let mut checkout = MockCheckout::new();
+        checkout.expect_checkout().returning(|_, _| {
+            Err(WbError::Backend(
+                "fatal: could not read from https://gho_secret@git.example.com".into(),
+            ))
+        });
+        let bench = bench(store.clone(), sandbox, checkout, connected());
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Clone));
+        assert!(!got.reason.contains("gho_secret"), "{}", got.reason);
+        assert!(got.reason.contains("fatal"));
+        assert_eq!(got.sandbox_id, "box-1");
+    }
+
+    #[tokio::test]
+    async fn an_invalid_forgebox_yml_fails_at_clone() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let sandbox = a_booting_sandbox();
+        let mut broken = checked(&["package.json"], Some(DEV));
+        broken.root.forgebox_yml = Some("port: 0".into());
+        let bench = bench(store.clone(), sandbox, checkout_of(broken), connected());
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Clone));
+        assert!(
+            got.reason.starts_with("invalid .forgebox.yml:"),
+            "{}",
+            got.reason
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_install_keeps_the_last_lines_without_secrets() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = a_booting_sandbox();
+        sandbox.expect_copy_in().returning(|_, _| Ok(()));
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        sandbox.expect_exec().returning(|_, _| {
+            Ok(Exec {
+                success: false,
+                output: "npm ERR! 404 gho_secret\nnpm ERR! not found".into(),
+            })
+        });
+        let checkout = checkout_of(checked(&["package.json"], Some(DEV)));
+        let bench = bench(store.clone(), sandbox, checkout, connected());
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Install));
+        assert_eq!(got.reason, "npm ERR! 404 ***\nnpm ERR! not found");
+    }
+
+    struct Hanging;
+
+    #[async_trait]
+    impl Sandbox for Hanging {
+        async fn create(&self, _: &fb_workbench::SandboxSpec) -> Result<String, WbError> {
+            Ok("box-1".into())
+        }
+        async fn allow(&self, _: &str, _: &[String]) -> Result<(), WbError> {
+            Ok(())
+        }
+        async fn copy_in(&self, _: &str, _: &std::path::Path) -> Result<(), WbError> {
+            Ok(())
+        }
+        async fn exec(&self, _: &str, _: &str) -> Result<Exec, WbError> {
+            std::future::pending().await
+        }
+        async fn spawn(&self, _: &str, _: &str) -> Result<(), WbError> {
+            Ok(())
+        }
+        async fn port_open(&self, _: &str, _: u16) -> Result<bool, WbError> {
+            Ok(false)
+        }
+        async fn address(&self, _: &str, _: u16) -> Result<SocketAddr, WbError> {
+            Err(WbError::Backend("unused".into()))
+        }
+        async fn open_terminal(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[(String, String)],
+            _: fb_workbench::TerminalSize,
+        ) -> Result<Box<dyn fb_workbench::Terminal>, WbError> {
+            Err(WbError::Backend("unused".into()))
+        }
+        async fn destroy(&self, _: &str) -> Result<(), WbError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_install_that_never_ends_times_out() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let checkout = checkout_of(checked(&["package.json"], Some(DEV)));
+        let bench = Workbench::new(
+            store.clone(),
+            Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
+            Arc::new(projects()),
+            Arc::new(Hanging),
+            Arc::new(checkout),
+            Arc::new(connected()),
+            settings(),
+        );
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Install));
+        assert_eq!(got.reason, "timeout");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_port_that_never_opens_times_out_at_launch() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = a_booting_sandbox();
+        sandbox.expect_copy_in().returning(|_, _| Ok(()));
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        sandbox.expect_exec().returning(|_, _| {
+            Ok(Exec {
+                success: true,
+                output: String::new(),
+            })
+        });
+        sandbox.expect_spawn().returning(|_, _| Ok(()));
+        sandbox.expect_port_open().returning(|_, _| Ok(false));
+        let checkout = checkout_of(checked(&["package.json"], Some(DEV)));
+        let bench = bench(store.clone(), sandbox, checkout, connected());
+
+        bench.run(session).await;
+
+        let got = store.get("s1");
+        assert_eq!(got.state, State::Failed);
+        assert_eq!(got.step, Some(Step::Launch));
+        assert_eq!(got.reason, "timeout");
+    }
+
+    #[tokio::test]
+    async fn a_session_stopped_during_boot_has_its_new_sandbox_destroyed_at_once() {
+        let session = new_session();
+        let store = Arc::new(FakeStore::with(&session));
+        store.stop("s1");
+        let mut sandbox = a_booting_sandbox();
+        sandbox
+            .expect_destroy()
+            .with(eq("box-1"))
+            .times(1)
+            .returning(|_| Ok(()));
+        let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
+
+        bench.run(session).await;
+
+        assert_eq!(store.get("s1").state, State::Stopped);
+    }
+
+    #[tokio::test]
+    async fn begin_creates_a_starting_session() {
+        let store = Arc::new(FakeStore::default());
+        let bench = bench(
+            store.clone(),
+            MockSandbox::new(),
+            MockCheckout::new(),
+            connected(),
+        );
+
+        let session = bench.begin("u1", "ana", Agent::Copilot).await.unwrap();
+
+        assert_eq!(session.state, State::Starting);
+        assert_eq!(session.unit_id, "u1");
+        assert_eq!(session.created_by, "ana");
+        assert_eq!(store.get(&session.id), session);
+    }
+
+    #[tokio::test]
+    async fn begin_follows_the_check_order_of_the_spec() {
+        let bench_with = |unit: Option<Unit>, connections: MockConnections, store: FakeStore| {
+            Workbench::new(
+                Arc::new(store),
+                Arc::new(units_returning(unit)),
+                Arc::new(projects()),
+                Arc::new(MockSandbox::new()),
+                Arc::new(MockCheckout::new()),
+                Arc::new(connections),
+                settings(),
+            )
+        };
+        let none = || {
+            let mut c = MockConnections::new();
+            c.expect_token().returning(|_, _| Ok(None));
+            c
+        };
+
+        let missing = bench_with(None, connected(), FakeStore::default());
+        assert!(matches!(
+            missing.begin("u1", "ana", Agent::Copilot).await,
+            Err(StartError::NoUnit)
+        ));
+
+        let theirs = bench_with(
+            Some(unit(Place::Workbench, "bob")),
+            connected(),
+            FakeStore::default(),
+        );
+        assert!(matches!(
+            theirs.begin("u1", "ana", Agent::Copilot).await,
+            Err(StartError::NoUnit)
+        ));
+
+        let in_factory = bench_with(
+            Some(unit(Place::Factory, "")),
+            connected(),
+            FakeStore::default(),
+        );
+        assert!(matches!(
+            in_factory.begin("u1", "ana", Agent::Copilot).await,
+            Err(StartError::NotOnWorkbench)
+        ));
+
+        let unconnected = bench_with(
+            Some(unit(Place::Workbench, "ana")),
+            none(),
+            FakeStore::with(&new_session()),
+        );
+        assert!(matches!(
+            unconnected.begin("u1", "ana", Agent::Copilot).await,
+            Err(StartError::NoConnection(Agent::Copilot))
+        ));
+
+        let active = bench_with(
+            Some(unit(Place::Workbench, "ana")),
+            connected(),
+            FakeStore::with(&new_session()),
+        );
+        assert!(matches!(
+            active.begin("u1", "ana", Agent::Copilot).await,
+            Err(StartError::Active(found)) if found.id == "s1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn stop_ends_the_active_session_and_destroys_its_sandbox() {
+        let mut running = new_session();
+        running.state = State::Cloning;
+        running.step = Some(Step::Clone);
+        running.sandbox_id = "box-1".into();
+        let store = Arc::new(FakeStore::with(&running));
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_destroy()
+            .with(eq("box-1"))
+            .times(1)
+            .returning(|_| Ok(()));
+        let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
+
+        let stopped = bench.stop("u1", "ana").await.unwrap();
+
+        assert_eq!(stopped.state, State::Stopped);
+        assert_eq!(store.get("s1").sandbox_id, "");
+        assert_eq!(*store.released.lock().unwrap(), vec!["s1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn stop_refuses_what_is_not_stoppable() {
+        let ended = {
+            let mut s = new_session();
+            s.state = State::Failed;
+            s
+        };
+        let no_session = bench(
+            Arc::new(FakeStore::default()),
+            MockSandbox::new(),
+            MockCheckout::new(),
+            connected(),
+        );
+        assert!(matches!(
+            no_session.stop("u1", "ana").await,
+            Err(StopError::NoActive)
+        ));
+        let after_failure = bench(
+            Arc::new(FakeStore::with(&ended)),
+            MockSandbox::new(),
+            MockCheckout::new(),
+            connected(),
+        );
+        assert!(matches!(
+            after_failure.stop("u1", "ana").await,
+            Err(StopError::NoActive)
+        ));
+        let theirs = Workbench::new(
+            Arc::new(FakeStore::default()),
+            Arc::new(units_returning(Some(unit(Place::Workbench, "bob")))),
+            Arc::new(projects()),
+            Arc::new(MockSandbox::new()),
+            Arc::new(MockCheckout::new()),
+            Arc::new(connected()),
+            settings(),
+        );
+        assert!(matches!(
+            theirs.stop("u1", "ana").await,
+            Err(StopError::NoUnit)
+        ));
+    }
+
+    #[tokio::test]
+    async fn reconcile_destroys_every_ended_sandbox_and_keeps_those_it_could_not() {
+        let mut one = new_session();
+        one.id = "s-one".into();
+        one.state = State::Stopped;
+        one.sandbox_id = "box-a".into();
+        let mut two = one.clone();
+        two.id = "s-two".into();
+        two.sandbox_id = "box-b".into();
+        let store = Arc::new(FakeStore::default());
+        store.sessions.lock().unwrap().insert(one.id.clone(), one);
+        store.sessions.lock().unwrap().insert(two.id.clone(), two);
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_destroy()
+            .with(eq("box-a"))
+            .returning(|_| Ok(()));
+        sandbox
+            .expect_destroy()
+            .with(eq("box-b"))
+            .returning(|_| Err(WbError::Backend("docker down".into())));
+        let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
+
+        assert_eq!(bench.reconcile().await.unwrap(), 1);
+
+        assert_eq!(*store.released.lock().unwrap(), vec!["s-one".to_string()]);
+        assert_eq!(store.get("s-two").sandbox_id, "box-b");
+    }
+}

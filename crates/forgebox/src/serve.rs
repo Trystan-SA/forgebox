@@ -287,6 +287,21 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
         } else {
             None
         };
+        let workbench: Option<Arc<dyn fb_gateway::ports::WorkbenchApi>> = if role.runs_worker() {
+            let service =
+                crate::workbench::service(&base.store, secret_box.clone(), &base.cfg.workbench);
+            jobs.spawn({
+                let service = service.clone();
+                let shutdown = shutdown.clone();
+                async move {
+                    crate::workbench::reconcile_loop(service, shutdown).await;
+                    Ok(())
+                }
+            });
+            Some(service)
+        } else {
+            None
+        };
         let task_tokens: Arc<dyn TaskTokenResolver> = tokens.clone();
         let brain_api: Arc<dyn BrainApi> = Arc::new(LiveBrain::new(brain.clone(), brain_store));
         let server = Server::new(
@@ -295,6 +310,7 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
             Deps {
                 store: base.store.clone(),
                 work: base.store.clone(),
+                workbench,
                 accounts: Arc::new(StoreAccounts::new(base.store.clone(), base.store.clone())),
                 github_apps: base.store.clone(),
                 github_connections: base.store.clone(),

@@ -35,6 +35,7 @@ fb-tasktoken = { path = "crates/fb-tasktoken" }
 fb-events = { path = "crates/fb-events" }
 fb-github = { path = "crates/fb-github" }
 fb-vm = { path = "crates/fb-vm" }
+fb-emberbox = { path = "crates/fb-emberbox" }
 fb-workbench = { path = "crates/fb-workbench" }
 fb-plugins = { path = "crates/fb-plugins" }
 fb-engine = { path = "crates/fb-engine" }

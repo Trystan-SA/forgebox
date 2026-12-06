@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Project } from '$lib/api/types';
-import { pickProject } from './projects';
+import type { UserRole } from '$lib/api/types';
+import { canAddProject, pickProject } from './projects';
 
 function project(id: string): Project {
 	return {
@@ -23,5 +24,17 @@ describe('pickProject', () => {
 		['nothing when there is no project', [], 'a', undefined]
 	])('picks %s', (_name, list, remembered, expected) => {
 		expect(pickProject(list, remembered)?.id).toBe(expected);
+	});
+});
+
+describe('canAddProject', () => {
+	it.each<[string, UserRole | null | undefined, boolean]>([
+		['an administrator', 'admin', true],
+		['a manager', 'manager', true],
+		['a user', 'user', false],
+		['nobody signed in', null, false],
+		['an unknown role', undefined, false]
+	])('is %s -> %s', (_name, role, expected) => {
+		expect(canAddProject(role)).toBe(expected);
 	});
 });

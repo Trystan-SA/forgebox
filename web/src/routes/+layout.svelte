@@ -47,6 +47,6 @@
 	});
 </script>
 
-{#if ready}
+{#if ready && ($isAuthenticated || publicPaths.includes(page.url.pathname))}
 	{@render children()}
 {/if}

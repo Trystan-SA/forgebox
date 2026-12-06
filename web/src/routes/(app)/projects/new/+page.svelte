@@ -1,11 +1,17 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import ProjectForm from '$lib/components/work/ProjectForm.svelte';
+	import { userRole } from '$lib/stores/auth';
+	import { canAddProject } from '$lib/work/projects';
 </script>
 
 <div class="new-project">
 	<h1>New project</h1>
-	<ProjectForm onadded={() => goto('/factory')} />
+	{#if canAddProject($userRole)}
+		<ProjectForm onadded={() => goto('/factory')} />
+	{:else}
+		<p>Only an administrator or a manager can add projects.</p>
+	{/if}
 </div>
 
 <style lang="scss">

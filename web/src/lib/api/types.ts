@@ -2,7 +2,7 @@
 
 export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
-export type UserRole = 'admin' | 'user';
+export type UserRole = 'admin' | 'manager' | 'user';
 
 export interface User {
 	id: string;
@@ -434,6 +434,33 @@ export interface GitHubRepository {
 	name: string;
 	repository: string;
 	private: boolean;
+}
+
+export interface GitHubShared {
+	available: boolean;
+	install_url: string;
+}
+
+export interface GitHubDevice {
+	handle: string;
+	user_code: string;
+	verification_uri: string;
+	interval: number;
+	expires_in: number;
+}
+
+export type DevicePollStatus = 'pending' | 'slow_down' | 'expired' | 'denied' | 'connected';
+
+export interface GitHubDevicePoll {
+	status: DevicePollStatus;
+	login?: string;
+}
+
+export interface GitHubConnection {
+	id: string;
+	login: string;
+	created_by: string;
+	created_at: string;
 }
 
 export type UnitPlace = 'workbench' | 'factory';

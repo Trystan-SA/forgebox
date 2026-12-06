@@ -879,6 +879,9 @@ name = "fb-auth"
 version = "0.1.0"
 dependencies = [
  "bcrypt",
+ "hex",
+ "rstest",
+ "sha2",
  "thiserror",
 ]
 

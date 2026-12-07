@@ -2,25 +2,82 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Factory, LineSkill, Skill, Unit } from '#lib/api/types';
+	import type { Automation, EntryForm, FormUpload, HarnessInfo, HarnessKind, Router, RouterMode, EntryKind, ExitKind, Factory, LineSkill, Skill, Unit } from '#lib/api/types';
 	import {
-		listFactories,
+		deleteFactory,
+		listHarnesses,
+		listAutomations,
+		reviseFactory,
 		listSkills,
 		listUnits,
+	receiveRequest,
 		rejectUnit,
 		setLineSkills,
 		shareSkill,
 		takeUnit
 	} from '#lib/api/client';
+	import UnitJournal from '#lib/components/work/UnitJournal.svelte';
+	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
+	import ContextMenu, { type MenuItem } from '#lib/components/work/ContextMenu.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
+	import {
+		addable,
+		canSave,
+		draftOf,
+		holdsUnits,
+		isBlank,
+		isDirty,
+		requestOf,
+		withCustomLine,
+		withEntry,
+		withEntryNamed,
+		withExit,
+		withLink,
+		withExitNamed,
+		withLine,
+		withLineEdited,
+		withLineMoved,
+		withMoved,
+		withoutEntry,
+		withoutExit,
+		withoutLine,
+		withoutNodes,
+		withRouterMode,
+		withUnlink,
+		withRelink,
+		type LinkEnd,
+		withEntryForm,
+		withExitAgent,
+		removable,
+		type Draft
+	} from '#lib/work/draft';
+	import { poll } from '#lib/work/live';
+	import { flowOf, type Edge, type Status } from '#lib/work/flow';
+	import {
+		SIZE,
+		boundsOf,
+		clampSpot,
+		home,
+		layoutOf,
+		rectOf,
+		type NodeKind,
+		type Spot
+	} from '#lib/work/layout';
 	import { ids, lineSkillsOf, withSkill, withoutSkill } from '#lib/skills/line';
+	import FactoryCanvas from '#lib/components/work/FactoryCanvas.svelte';
+	import TestDock from '#lib/components/work/TestDock.svelte';
+	import { pastRequests, testEntries, type Body } from '#lib/work/replay';
 	import FactoryGraph from '#lib/components/work/FactoryGraph.svelte';
+	import NodePanel, { type Target } from '#lib/components/work/NodePanel.svelte';
+	import { toggled, type Addition, type Origin, type Pick } from '#lib/work/canvas';
+	import { factoryStore, loadFactories } from '#lib/stores/factories.svelte';
+	import { shownFactory } from '#lib/work/nav';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
 	import { canReject, canTake, lineName, stateLabel, stations } from '#lib/work/units';
 	import { failureMessage } from '#lib/work/errors';
 
-	let factories = $state<Factory[]>([]);
+	const factories = $derived(factoryStore.factories);
 	let units = $state<Unit[]>([]);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
@@ -31,12 +88,91 @@
 	let skillsError = $state<string | null>(null);
 	let lines = $state<Record<string, { busy: boolean; status: { kind: 'saved' | 'error'; message: string } | null }>>({});
 
-	const projectId = projectStore.selectedId ?? '';
+	let draft = $state<Draft | null>(null);
+	let automations = $state<Automation[]>([]);
+	let harnesses = $state<HarnessInfo[]>([]);
+	let saving = $state(false);
+	let confirmingDelete = $state(false);
+	let deleting = $state(false);
 
-	const factory = $derived(
-		factories.find((f) => f.id === page.url.searchParams.get('factory')) ?? factories[0] ?? null
+	const projectId = projectStore.selectedId ?? '';
+	const LIVE_EVERY = 3000;
+
+	const factory = $derived(shownFactory(factories, page.url.searchParams.get('factory')));
+	const shown = $derived(
+		factory && draft
+			? { ...factory, entries: draft.entries, exits: draft.exits, lines: draft.lines }
+			: factory
 	);
-	const graph = $derived(factory ? stations(factory, units) : []);
+	const blank = $derived(shown ? isBlank(shown) : false);
+	const graph = $derived(shown && !blank ? stations(shown, units) : []);
+	let selection = $state<Pick[]>([]);
+	const picked = $derived(selection.length === 1 ? selection[0] : null);
+	let removing = $state<Pick[] | null>(null);
+	let nodeMenu = $state<{ at: Spot; items: MenuItem[]; label: string } | null>(null);
+	const spots = $derived(
+		shown ? layoutOf(shown.entries ?? [], shown.exits ?? [], shown.lines ?? []) : {}
+	);
+	const bounds = $derived(boundsOf(spots));
+	const start = $derived(home(spots));
+	const nodes = $derived(
+		Object.entries(spots).map(([key, spot]) => {
+			const [kind, ...rest] = key.split(':');
+			const id = rest.join(':');
+			return {
+				rect: rectOf(kind as NodeKind, spot),
+				key,
+				on: selection.some((p) => p.kind === kind && p.id === id)
+			};
+		})
+	);
+	let canvas = $state<{ openAt: (at: Spot, lineId?: string, origin?: Origin | null) => void } | null>(null);
+	const pickedStatus = $derived.by<Status>(() => {
+		if (!shown || !picked) return { active: true, reason: null };
+		const flow = flowOf(
+			shown.entries ?? [],
+			shown.exits ?? [],
+			(shown.lines ?? []).map((l) => ({ id: l.automation_id, router: l.router }))
+		);
+		const group = picked.kind === 'entry' ? flow.entries : picked.kind === 'exit' ? flow.exits : flow.lines;
+		return group[picked.id] ?? { active: true, reason: null };
+	});
+	const locked = $derived(
+		factory && draft
+			? draft.lines.map((l) => l.automation_id).filter((id) => holdsUnits(units, factory.id, id))
+			: factory
+				? (factory.lines ?? []).map((l) => l.automation_id).filter((id) => holdsUnits(units, factory.id, id))
+				: []
+	);
+	const target = $derived.by<Target | null>(() => {
+		if (!shown || !picked) return null;
+		if (picked.kind === 'entry') {
+			const entry = shown.entries?.find((e) => e.id === picked?.id);
+			return entry ? { kind: 'entry', entry } : null;
+		}
+		if (picked.kind === 'exit') {
+			const exit = shown.exits?.find((e) => e.id === picked?.id);
+			return exit ? { kind: 'exit', exit } : null;
+		}
+		const all = shown.lines ?? [];
+		const index = all.findIndex((l) => l.automation_id === picked?.id);
+		if (index < 0) return null;
+		const state = lines[lineKey(shown.id, picked.id)] ?? { busy: false, status: null };
+		return {
+			kind: 'line',
+			line: all[index],
+			first: index === 0,
+			last: index === all.length - 1,
+			locked: locked.includes(picked.id),
+			stored: (factory?.lines ?? []).some((l) => l.automation_id === picked?.id),
+			busy: state.busy,
+			status: state.status
+		};
+	});
+	const savable = $derived(
+		factory && draft ? canSave(draft) && isDirty(draft, factory) && !saving : false
+	);
+	const addableNow = $derived(factory ? addable(draft ?? draftOf(factory), automations) : []);
 	const selected = $derived(
 		units.find((u) => u.id === selectedId && u.factory_id === factory?.id) ?? null
 	);
@@ -48,19 +184,286 @@
 			: ''
 	);
 
-	onMount(async () => {
+	$effect(() => {
+		if (!loading && !draft && factory && page.url.searchParams.has('edit')) {
+			void startEditing();
+			void goto(`/factory?factory=${factory.id}`, { replaceState: true });
+		}
+	});
+
+	onMount(() => {
+		void load();
+		void loadHarnesses();
+		return poll({
+			every: LIVE_EVERY,
+			load: async () => {
+				units = await listUnits(projectId, 'factory');
+			},
+			onFailure: (err) => pushToast(failureMessage('Units not refreshed', err), 'error', 5000)
+		});
+	});
+
+	async function load() {
 		void loadSkills();
 		try {
-			[factories, units] = await Promise.all([
-				listFactories(projectId),
+			const [, loadedUnits] = await Promise.all([
+				loadFactories(projectId),
 				listUnits(projectId, 'factory')
 			]);
+			units = loadedUnits;
 		} catch (err) {
 			error = failureMessage('Factory not loaded', err);
 		} finally {
 			loading = false;
 		}
-	});
+	}
+
+	function change(next: (draft: Draft) => Draft) {
+		if (draft) draft = next(draft);
+	}
+
+	async function loadAutomations() {
+		if (automations.length > 0) return;
+		try {
+			automations = await listAutomations();
+		} catch (err) {
+			pushToast(failureMessage('Workflows not loaded', err), 'error', 5000);
+		}
+	}
+
+	async function loadHarnesses() {
+		if (harnesses.length > 0) return;
+		try {
+			harnesses = await listHarnesses();
+		} catch (err) {
+			pushToast(failureMessage('Harnesses not loaded', err), 'error', 5000);
+		}
+	}
+
+	async function editLine(
+		id: string,
+		patch: { name?: string; body?: string; harness?: HarnessKind | null; model?: string; router?: Router }
+	) {
+		await ensureDraft();
+		change((d) => withLineEdited(d, id, patch));
+	}
+
+	async function setExitAgent(id: string, patch: { harness?: HarnessKind | null; model?: string }) {
+		await ensureDraft();
+		change((d) => withExitAgent(d, id, patch));
+	}
+
+	async function setForm(id: string, form: EntryForm | null) {
+		await ensureDraft();
+		change((d) => withEntryForm(d, id, form));
+	}
+
+	async function setMode(id: string, mode: RouterMode) {
+		await ensureDraft();
+		change((d) => withRouterMode(d, id, mode));
+	}
+
+	async function ensureDraft() {
+		if (!factory) return;
+		if (!draft) draft = draftOf(factory);
+		await loadAutomations();
+		await loadHarnesses();
+	}
+
+	async function add(addition: Addition, lineId = '', origin: Origin | null = null) {
+		await ensureDraft();
+		change((d) => {
+			if (addition.kind === 'entry') return withEntry(d, addition.entry, lineId);
+			if (addition.kind === 'exit') return withExit(d, addition.exit, origin ? '' : lineId);
+			if (addition.kind === 'script') return withCustomLine(d, 'script');
+			if (addition.kind === 'agent') return withCustomLine(d, 'agent');
+			if (addition.kind === 'router') return withCustomLine(d, 'router');
+			return withLine(d, addition.automation);
+		});
+		const added = lastAdded(addition.kind);
+		selection = added ? [added] : [];
+		if (origin && added) await settle(origin, added);
+	}
+
+	async function settle(origin: Origin, node: Pick) {
+		const kind: NodeKind = node.kind;
+		const size = SIZE[kind];
+		const spot = clampSpot({
+			x: origin.side === 'out' ? origin.spot.x + 16 : origin.spot.x - size.w - 16,
+			y: origin.spot.y - size.h / 2
+		});
+		change((d) => withMoved(d, node, spot));
+		change((d) => withLink(d, origin.from, node) ?? d);
+	}
+
+	async function connect(a: Pick, b: Pick) {
+		await ensureDraft();
+		change((d) => withLink(d, a, b) ?? d);
+	}
+
+	async function unlink(edge: Edge) {
+		await ensureDraft();
+		change((d) => withUnlink(d, edge) ?? d);
+	}
+
+	function extend(origin: Origin, client: Spot) {
+		canvas?.openAt(client, '', origin);
+	}
+
+	function lastAdded(kind: Addition['kind']): Pick | null {
+		if (!draft) return null;
+		if (kind === 'entry') return pickOfLast('entry', draft.entries.map((e) => e.id));
+		if (kind === 'exit') return pickOfLast('exit', draft.exits.map((e) => e.id));
+		return pickOfLast('line', draft.lines.map((l) => l.automation_id));
+	}
+
+	function pickOfLast(kind: Pick['kind'], ids: string[]): Pick | null {
+		const id = ids[ids.length - 1];
+		return id === undefined ? null : { kind, id };
+	}
+
+	async function moveNode(pick: Pick, spot: Spot) {
+		await ensureDraft();
+		change((d) => withMoved(d, pick, spot));
+	}
+
+	async function rename(pick: Pick, name: string) {
+		await ensureDraft();
+		change((d) => (pick.kind === 'entry' ? withEntryNamed(d, pick.id, name) : withExitNamed(d, pick.id, name)));
+	}
+
+	async function moveLine(id: string, step: -1 | 1) {
+		await ensureDraft();
+		change((d) => withLineMoved(d, id, step));
+	}
+
+	function removeNode(pick: Pick) {
+		askRemoval([pick]);
+	}
+
+	async function startEditing() {
+		if (factory) await startDraft(factory);
+	}
+
+	async function startDraft(from: Factory) {
+		draft = draftOf(from);
+		await loadAutomations();
+		await loadHarnesses();
+	}
+
+	function stopEditing() {
+		draft = null;
+		selection = [];
+	}
+
+	async function save(event: SubmitEvent) {
+		event.preventDefault();
+		if (!factory || !draft || !savable) return;
+		saving = true;
+		try {
+			const saved = await reviseFactory(factory.id, requestOf(draft));
+			factoryStore.factories = factories.map((f) => (f.id === saved.id ? saved : f));
+			draft = null;
+		} catch (err) {
+			pushToast(failureMessage('Factory not saved', err), 'error', 5000);
+		} finally {
+			saving = false;
+		}
+	}
+
+	async function remove() {
+		if (!factory) return;
+		deleting = true;
+		try {
+			await deleteFactory(factory.id);
+			factoryStore.factories = factories.filter((f) => f.id !== factory.id);
+			draft = null;
+			confirmingDelete = false;
+			await goto('/factory');
+		} catch (err) {
+			confirmingDelete = false;
+			pushToast(failureMessage('Factory not deleted', err), 'error', 5000);
+		} finally {
+			deleting = false;
+		}
+	}
+
+	function onkeydown(event: KeyboardEvent) {
+		if (confirmingDelete || removing) return;
+		if (event.key === 'Escape' && draft) stopEditing();
+		if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+		if (selection.length === 0 || typing(event.target)) return;
+		event.preventDefault();
+		askRemoval(selection);
+	}
+
+	function typing(target: EventTarget | null): boolean {
+		return (target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]') != null;
+	}
+
+	function choose(pick: Pick, additive: boolean) {
+		selection = additive ? toggled(selection, pick) : [pick];
+	}
+
+	function askRemoval(picks: Pick[]) {
+		const { removed, kept } = removable(picks, locked);
+		if (kept.length > 0) {
+			pushToast(
+				kept.length === 1 ? 'A line that holds units cannot be removed' : 'Lines that hold units cannot be removed',
+				'error',
+				5000
+			);
+		}
+		if (removed.length > 0) removing = removed;
+	}
+
+	async function confirmRemoval() {
+		if (!removing) return;
+		const gone = removing;
+		await ensureDraft();
+		change((d) => withoutNodes(d, gone));
+		selection = selection.filter((p) => !gone.some((g) => g.kind === p.kind && g.id === p.id));
+		removing = null;
+	}
+
+	async function relink(edge: Edge, end: LinkEnd, drop: Pick | null) {
+		await ensureDraft();
+		change((d) => withRelink(d, edge, end, drop) ?? d);
+	}
+
+	function openMore(event: MouseEvent) {
+		event.stopPropagation();
+		const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+		nodeMenu = {
+			at: { x: box.left, y: box.bottom + 4 },
+			label: 'Factory',
+			items: [{ label: 'Delete factory', danger: true, onselect: () => (confirmingDelete = true) }]
+		};
+	}
+
+	function openLinkMenu(edge: Edge, at: Spot) {
+		nodeMenu = {
+			at,
+			label: 'Link',
+			items: [{ label: 'Delete link', danger: true, onselect: () => unlink(edge) }]
+		};
+	}
+
+	function openNodeMenu(pick: Pick, at: Spot) {
+		if (!selection.some((p) => p.kind === pick.kind && p.id === pick.id)) selection = [pick];
+		const count = selection.length;
+		nodeMenu = {
+			at,
+			label: 'Node',
+			items: [
+				{
+					label: count > 1 ? `Delete ${count} nodes` : 'Delete',
+					danger: true,
+					onselect: () => askRemoval(selection)
+				}
+			]
+		};
+	}
 
 	async function loadSkills() {
 		skillsError = null;
@@ -88,7 +491,7 @@
 		try {
 			await setLineSkills(factoryId, lineId, order);
 			const saved = lineSkillsOf(order, known);
-			factories = factories.map((f) =>
+			factoryStore.factories = factories.map((f) =>
 				f.id === factoryId
 					? {
 							...f,
@@ -125,6 +528,34 @@
 		await saveLine(lineId, withoutSkill(currentIds(lineId), skill.id), skills);
 	}
 
+	const otherLines = $derived(
+		(shown?.lines ?? [])
+			.filter((l) => !(target?.kind === 'line' && l.automation_id === target.line.automation_id))
+			.map((l) => ({ id: l.automation_id, name: l.name }))
+	);
+	const receivable = $derived(
+		target?.kind === 'entry' && (factory?.entries ?? []).some((e) => e.id === target.entry.id)
+	);
+
+	async function receive(body: Body): Promise<boolean> {
+		if (target?.kind !== 'entry') return false;
+		return sendTo(target.entry.id, body);
+	}
+
+	async function sendTo(entryId: string, body: Body): Promise<boolean> {
+		if (!factory) return false;
+		try {
+			const unit = await receiveRequest(factory.id, entryId, body);
+			units = [...units, unit];
+			select(unit.id);
+			pushToast('Request sent', 'success', 3000);
+			return true;
+		} catch (err) {
+			pushToast(failureMessage('Request not sent', err), 'error', 5000);
+			return false;
+		}
+	}
+
 	function select(id: string) {
 		selectedId = id;
 		reason = '';
@@ -157,128 +588,276 @@
 	}
 </script>
 
+<svelte:window {onkeydown} />
+
 <div class="factory">
 	{#if loading}
 		<p class="factory__note">Loading</p>
 	{:else if error}
 		<p class="factory__error">{error}</p>
 	{:else if !factory}
-		<div class="factory__empty">
-			<p class="factory__note">No factory yet.</p>
-			<a href="/factory/new" class="btn-primary">New factory</a>
-		</div>
+		<p class="factory__note">No factory yet. Add one with + in the side panel.</p>
 	{:else}
-		<div class="factory__header">
-			<div class="factory__names">
-				{#each factories as f (f.id)}
-					{#if f.id === factory.id}
-						<h1 class="factory__name factory__name--on">{f.name}</h1>
-					{:else}
-						<a href="/factory?factory={f.id}" class="factory__name">{f.name}</a>
-					{/if}
-				{/each}
-			</div>
-			<a href="/factory/new" class="btn-secondary">New factory</a>
-		</div>
-
 		{#if skillsError}
-			<LoadError message={skillsError} onaction={loadSkills} />
+			<div class="factory__alert">
+				<LoadError message={skillsError} onaction={loadSkills} />
+			</div>
 		{/if}
 
-		<FactoryGraph
-			stations={graph}
-			selected={selected?.id ?? null}
-			onselect={select}
-			{skills}
-			lines={Object.fromEntries(
-				graph.map((st) => [st.id, lines[lineKey(factory.id, st.id)] ?? { busy: false, status: null }])
-			)}
-			onaddskill={addSkill}
-			onremoveskill={removeSkill}
-		/>
+		<section class="board" aria-label="Factory">
+			<div class="board__main">
+				<div class="board__canvas">
+					<div class="tools">
+						{#if draft}
+							<form class="tools__bar" onsubmit={save}>
+								<input class="tools__name" aria-label="Factory name" bind:value={draft.name} />
+								<button type="button" class="btn-ghost tools__button" onclick={stopEditing}>Cancel</button>
+								<button type="submit" class="btn-primary tools__button" disabled={!savable}>Save</button>
+								<button type="button" class="tools__more" aria-label="More" aria-haspopup="menu" onclick={openMore}>
+									<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+										<circle cx="5" cy="12" r="1.75" /><circle cx="12" cy="12" r="1.75" /><circle cx="19" cy="12" r="1.75" />
+									</svg>
+								</button>
+							</form>
+						{:else}
+							<div class="tools__bar">
+								<h1 class="tools__title">{factory.name}</h1>
+								<button type="button" class="btn-secondary tools__button" onclick={startEditing}>Edit</button>
+							</div>
+						{/if}
+					</div>
 
-		{#if selected}
-			<section class="factory__unit" aria-label="Selected unit of work">
-				<div class="factory__unit-text">
-					<h2>{selected.title}</h2>
-					<p class="factory__where">{where}</p>
-					{#if selected.reason}
-						<p>{selected.reason}</p>
+					<FactoryCanvas
+						bind:this={canvas}
+						addable={addableNow}
+						onadd={add}
+						onprepare={loadAutomations}
+						empty={blank}
+						{bounds}
+						home={start}
+						{nodes}
+						onclear={() => (selection = [])}
+						onmarquee={(picks) => (selection = picks)}
+						onnode={openNodeMenu}
+					>
+						<FactoryGraph
+							entries={shown?.entries ?? []}
+							exits={shown?.exits ?? []}
+							stations={graph}
+							{harnesses}
+							{spots}
+							onmove={moveNode}
+							onconnect={connect}
+							onunlink={unlink}
+							onlinkmenu={openLinkMenu}
+							onrelink={relink}
+							onextend={extend}
+							{selection}
+							onpick={choose}
+							selected={selected?.id ?? null}
+							onselect={select}
+						/>
+					</FactoryCanvas>
+			{#if selected}
+				<section class="factory__unit" aria-label="Selected unit of work">
+					<div class="factory__unit-text">
+						<h2>{selected.title}</h2>
+						<p class="factory__where">{where}</p>
+						{#if selected.reason}
+							<p>{selected.reason}</p>
+						{/if}
+					</div>
+					{#if canTake(selected)}
+						<button type="button" class="btn-primary" disabled={busy} onclick={() => take(selected)}>
+							Take to workbench
+						</button>
+					{:else if canReject(selected)}
+						<form class="factory__reject" onsubmit={(event) => reject(event, selected)}>
+							<label for="reject-reason">Reason</label>
+							<input id="reject-reason" bind:value={reason} />
+							<button type="submit" class="btn-secondary" disabled={busy || !reason.trim()}>Reject</button>
+						</form>
 					{/if}
+					<div class="factory__journal">
+						<UnitJournal unitId={selected.id} version={selected.updated_at} {factories} />
+					</div>
+				</section>
+			{/if}
 				</div>
-				{#if canTake(selected)}
-					<button type="button" class="btn-primary" disabled={busy} onclick={() => take(selected)}>
-						Take to workbench
-					</button>
-				{:else if canReject(selected)}
-					<form class="factory__reject" onsubmit={(event) => reject(event, selected)}>
-						<label for="reject-reason">Reason</label>
-						<input id="reject-reason" bind:value={reason} />
-						<button type="submit" class="btn-secondary" disabled={busy || !reason.trim()}>Reject</button>
-					</form>
+				{#if target}
+					<NodePanel
+						{target}
+						{skills}
+						status={pickedStatus}
+						onrename={rename}
+						{harnesses}
+						onedit={editLine}
+						onmode={setMode}
+						onform={setForm}
+						onexitagent={setExitAgent}
+						editing={draft !== null}
+						others={otherLines}
+						onmove={moveLine}
+						onremove={removeNode}
+						onaddinput={(lineId, kind) => add({ kind: 'entry', entry: kind }, lineId)}
+						onaddskill={addSkill}
+						onremoveskill={removeSkill}
+						onreceive={receivable ? receive : null}
+						onclose={() => (selection = [])}
+					/>
 				{/if}
-			</section>
-		{/if}
+			</div>
+
+			{#if draft && factory}
+				<TestDock
+					entries={testEntries(factory)}
+					past={pastRequests(units, factory.id)}
+					dirty={isDirty(draft, factory)}
+					onsend={sendTo}
+				/>
+			{/if}
+		</section>
+
 	{/if}
 </div>
 
+{#if nodeMenu}
+	<ContextMenu at={nodeMenu.at} items={nodeMenu.items} label={nodeMenu.label} onclose={() => (nodeMenu = null)} />
+{/if}
+
+<ConfirmModal
+	open={removing !== null}
+	title={removing && removing.length > 1 ? 'Delete nodes' : 'Delete node'}
+	message={removing && removing.length > 1
+		? `Delete these ${removing.length} nodes? Their links are removed too.`
+		: 'Delete this node? Its links are removed too.'}
+	confirmLabel="Delete"
+	variant="danger"
+	onConfirm={confirmRemoval}
+	onCancel={() => (removing = null)}
+/>
+
+<ConfirmModal
+	open={confirmingDelete}
+	title="Delete factory"
+	message={factory ? `Delete ${factory.name}? Its lines and entries are removed. Workflows and skills stay.` : ''}
+	confirmLabel="Delete"
+	variant="danger"
+	busy={deleting}
+	onConfirm={remove}
+	onCancel={() => (confirmingDelete = false)}
+/>
+
 <style lang="scss">
-	.factory {
+	.board {
+		position: relative;
 		display: flex;
 		flex-direction: column;
-		gap: $space-6;
+		flex: 1 1 auto;
+		min-height: 0;
 
-		&__header {
-			@include flex-between;
-			gap: $space-4;
-			flex-wrap: wrap;
+		&__main {
+			display: flex;
+			flex: 1 1 auto;
+			min-height: 0;
 		}
 
-		&__names {
+		&__canvas {
+			position: relative;
 			display: flex;
-			align-items: baseline;
-			gap: $space-6;
-			flex-wrap: wrap;
+			flex-direction: column;
+			flex: 1 1 auto;
+			min-width: 0;
+		}
+	}
+
+	.tools {
+		position: absolute;
+		z-index: 5;
+		top: $space-3;
+		left: $space-3;
+		max-width: calc(100% - 8rem);
+
+		&__bar {
+			display: flex;
+			align-items: center;
+			gap: $space-2;
+			padding: $space-1 $space-1 $space-1 $space-3;
+			background: $neutral-0;
+			border: 1px solid $neutral-200;
+			border-radius: $radius-lg;
+			box-shadow: $shadow-sm;
+		}
+
+		&__title {
+			min-width: 0;
+			font-size: $text-sm;
+			font-weight: $font-semibold;
+			color: $neutral-900;
+			@include truncate;
 		}
 
 		&__name {
-			font-size: $text-2xl;
-			font-weight: $font-bold;
-			color: $neutral-400;
-			text-decoration: none;
-
-			&:hover { color: $neutral-600; }
-
-			&:focus-visible {
-				outline: 2px solid $primary-500;
-				outline-offset: 2px;
-			}
-
-			&--on,
-			&--on:hover {
-				color: $neutral-900;
-			}
+			@include input-base;
+			width: 12rem;
+			min-width: 0;
+			padding-top: $space-1;
+			padding-bottom: $space-1;
 		}
 
-		&__empty {
-			display: flex;
-			flex-direction: column;
-			align-items: flex-start;
-			gap: $space-3;
+		&__button {
+			flex: 0 0 auto;
+			padding-top: $space-1;
+			padding-bottom: $space-1;
 		}
+
+		&__more {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			flex: 0 0 auto;
+			width: 1.75rem;
+			height: 1.75rem;
+			padding: 0;
+			color: $neutral-600;
+			background: transparent;
+			border: none;
+			border-radius: $radius-md;
+			cursor: pointer;
+
+			svg { width: 1rem; height: 1rem; }
+
+			&:hover { background: $neutral-100; color: $neutral-900; }
+			&:focus-visible { outline: 2px solid $primary-500; }
+		}
+	}
+
+	.factory {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+
+		&__alert { padding: $space-3 $space-4 0; }
 
 		&__note {
+			padding: $space-8 $space-6;
 			font-size: $text-sm;
 			color: $neutral-500;
 		}
 
 		&__error {
+			padding: $space-8 $space-6;
 			font-size: $text-sm;
 			color: $error-600;
 		}
-
 		&__unit {
 			@include card;
+			position: absolute;
+			left: $space-4;
+			bottom: $space-4;
+			width: min(40rem, calc(100% - #{$space-8}));
+			max-height: calc(100% - #{$space-8});
+			overflow-y: auto;
 			display: flex;
 			align-items: flex-end;
 			justify-content: space-between;
@@ -303,6 +882,8 @@
 		}
 
 		&__where { color: $neutral-500; }
+
+		&__journal { flex: 1 1 100%; min-width: 0; }
 
 		&__reject {
 			display: flex;

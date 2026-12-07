@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use fb_auth::Role;
 use fb_events::Event;
 use fb_github::{Account, Conversion, Device, Repository, Secret, Sign};
@@ -17,10 +17,11 @@ use fb_sdk::{
     UserStore,
 };
 use fb_storage::{
-    Addition, Attach, Direction, Edit, Factory, FactoryStore, GitHubApp, GitHubAppStore,
-    GitHubConnection, GitHubConnectionStore, Handoff, Move, Place, Project, ProjectStore, Removal,
-    Rewrite, Saved, Scope, Shift, SignIn, SignInStore, Skill, SkillRef, SkillStore, SkillUse, Unit,
-    UnitFilter, UnitState, UnitStore,
+    Addition, Attach, Attachment, AttachmentInfo, Direction, Edit, Entry, Exit, Factory,
+    FactoryStore, GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore, Handoff,
+    Line, Move, Note, Place, Project, ProjectStore, RecordKind, Removal, Revision, Rewrite, Saved,
+    Scope, Shift, SignIn, SignInStore, Skill, SkillRef, SkillStore, SkillUse, Unit, UnitFilter,
+    UnitJournal, UnitRecord, UnitState, UnitStore,
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -344,6 +345,8 @@ pub struct WorkState {
     pub projects: Vec<Project>,
     pub units: Vec<Unit>,
     pub handoffs: Vec<Handoff>,
+    pub records: Vec<UnitRecord>,
+    pub attachments: Vec<(String, Attachment)>,
     pub factories: Vec<Factory>,
     pub skills: Vec<Skill>,
     pub disabled: HashMap<String, Vec<String>>,
@@ -406,7 +409,14 @@ fn handoff(unit: &Unit, direction: Direction, user_id: &str) -> Handoff {
 impl UnitStore for MemWork {
     async fn create_unit(&self, unit: &Unit) -> fb_storage::Result<()> {
         self.check()?;
-        self.lock().units.push(unit.clone());
+        let mut st = self.lock();
+        st.units.push(unit.clone());
+        st.records.push(UnitRecord::about(
+            unit,
+            RecordKind::Opened,
+            &unit.created_by,
+            &unit.request,
+        ));
         Ok(())
     }
 
@@ -446,7 +456,8 @@ impl UnitStore for MemWork {
     }
 
     async fn take_unit(&self, id: &str, user_id: &str) -> fb_storage::Result<Move> {
-        self.change(
+        let before = self.lock().units.iter().find(|u| u.id == id).cloned();
+        let outcome = self.change(
             id,
             |unit, _| {
                 unit.place == Place::Factory && unit.state.is_some_and(UnitState::can_be_taken)
@@ -461,7 +472,14 @@ impl UnitStore for MemWork {
                 unit.state = None;
                 Some(left)
             },
-        )
+        );
+        if let (Ok(Move::Moved(_)), Some(left)) = (&outcome, before) {
+            let mut record = UnitRecord::about(&left, RecordKind::Taken, user_id, &left.reason);
+            record.from_state = left.state;
+            record.to_state = None;
+            self.lock().records.push(record);
+        }
+        outcome
     }
 
     async fn send_unit(
@@ -471,7 +489,7 @@ impl UnitStore for MemWork {
         factory_id: &str,
         line_id: &str,
     ) -> fb_storage::Result<Move> {
-        self.change(
+        let outcome = self.change(
             id,
             |unit, st| {
                 unit.on_workbench_of(user_id)
@@ -489,11 +507,17 @@ impl UnitStore for MemWork {
                 unit.reason.clear();
                 Some(handoff(unit, Direction::Send, user_id))
             },
-        )
+        );
+        if let Ok(Move::Moved(unit)) = &outcome {
+            self.lock()
+                .records
+                .push(UnitRecord::about(unit, RecordKind::Sent, user_id, ""));
+        }
+        outcome
     }
 
-    async fn reject_unit(&self, id: &str, reason: &str) -> fb_storage::Result<Move> {
-        self.change(
+    async fn reject_unit(&self, id: &str, user_id: &str, reason: &str) -> fb_storage::Result<Move> {
+        let outcome = self.change(
             id,
             |unit, _| {
                 unit.place == Place::Factory && unit.state.is_some_and(UnitState::can_be_rejected)
@@ -503,7 +527,13 @@ impl UnitStore for MemWork {
                 unit.reason = reason.to_owned();
                 None
             },
-        )
+        );
+        if let Ok(Move::Moved(unit)) = &outcome {
+            let mut record = UnitRecord::about(unit, RecordKind::State, user_id, reason);
+            record.from_state = Some(UnitState::InProgress);
+            self.lock().records.push(record);
+        }
+        outcome
     }
 
     async fn list_handoffs(&self, unit_id: &str) -> fb_storage::Result<Vec<Handoff>> {
@@ -585,6 +615,55 @@ impl FactoryStore for MemWork {
             .filter(|f| project_id.is_none_or(|id| f.project_id == id))
             .cloned()
             .collect())
+    }
+
+    async fn revise_factory(
+        &self,
+        id: &str,
+        name: &str,
+        entries: &[Entry],
+        exits: &[Exit],
+        lines: &[Line],
+        at: DateTime<Utc>,
+    ) -> fb_storage::Result<Revision> {
+        self.check()?;
+        let mut st = self.lock();
+        let Some(index) = st.factories.iter().position(|f| f.id == id) else {
+            return Ok(Revision::Missing);
+        };
+        let held: Vec<String> = st
+            .units
+            .iter()
+            .filter(|u| u.place == Place::Factory && u.factory_id == id)
+            .map(|u| u.line_id.clone())
+            .collect();
+        if held
+            .iter()
+            .any(|held| !lines.iter().any(|l| &l.automation_id == held))
+        {
+            return Ok(Revision::InUse);
+        }
+        let factory = &mut st.factories[index];
+        let mut previous = std::mem::take(&mut factory.lines);
+        factory.lines = lines
+            .iter()
+            .map(|line| {
+                let skills = previous
+                    .iter()
+                    .position(|l| l.automation_id == line.automation_id)
+                    .map(|at| previous.swap_remove(at).skills)
+                    .unwrap_or_default();
+                Line {
+                    skills,
+                    ..line.clone()
+                }
+            })
+            .collect();
+        factory.name = name.to_owned();
+        factory.entries = entries.to_vec();
+        factory.exits = exits.to_vec();
+        factory.updated_at = at;
+        Ok(Revision::Revised(Box::new(factory.clone())))
     }
 
     async fn delete_factory(&self, id: &str) -> fb_storage::Result<Removal> {
@@ -1521,5 +1600,147 @@ impl TestApp {
 impl Drop for TestApp {
     fn drop(&mut self) {
         self.shutdown.cancel();
+    }
+}
+
+#[async_trait]
+impl UnitJournal for MemWork {
+    async fn receive_request(
+        &self,
+        unit: &Unit,
+        actor: &str,
+        text: &str,
+        attachments: &[Attachment],
+    ) -> fb_storage::Result<()> {
+        self.check()?;
+        let mut st = self.lock();
+        st.units.push(unit.clone());
+        st.records
+            .push(UnitRecord::about(unit, RecordKind::Received, actor, text));
+        for attachment in attachments {
+            st.attachments.push((unit.id.clone(), attachment.clone()));
+        }
+        Ok(())
+    }
+
+    async fn list_attachments(&self, unit_id: &str) -> fb_storage::Result<Vec<AttachmentInfo>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .attachments
+            .iter()
+            .filter(|(unit, _)| unit == unit_id)
+            .map(|(unit, a)| AttachmentInfo {
+                id: a.id.clone(),
+                unit_id: unit.clone(),
+                name: a.name.clone(),
+                media_type: a.media_type.clone(),
+                size: i64::try_from(a.bytes.len()).unwrap_or(i64::MAX),
+                at: Utc::now(),
+            })
+            .collect())
+    }
+
+    async fn get_attachment(
+        &self,
+        unit_id: &str,
+        id: &str,
+    ) -> fb_storage::Result<Option<Attachment>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .attachments
+            .iter()
+            .find(|(unit, a)| unit == unit_id && a.id == id)
+            .map(|(_, a)| a.clone()))
+    }
+
+    async fn list_journal(&self, unit_id: &str) -> fb_storage::Result<Vec<UnitRecord>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .records
+            .iter()
+            .filter(|r| r.unit_id == unit_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn advance_unit(&self, id: &str, line_id: &str, actor: &str) -> fb_storage::Result<Move> {
+        let before = self.lock().units.iter().find(|u| u.id == id).cloned();
+        let outcome = self.change(
+            id,
+            |unit, st| {
+                unit.place == Place::Factory
+                    && unit.state == Some(UnitState::InProgress)
+                    && unit.line_id != line_id
+                    && st
+                        .factories
+                        .iter()
+                        .any(|f| f.id == unit.factory_id && f.has_line(line_id))
+            },
+            |unit| {
+                unit.line_id = line_id.to_owned();
+                unit.node_id.clear();
+                None
+            },
+        );
+        if let (Ok(Move::Moved(unit)), Some(left)) = (&outcome, before) {
+            let mut record = UnitRecord::about(unit, RecordKind::Moved, actor, "");
+            record.from_line_id = left.line_id;
+            record.from_state = Some(UnitState::InProgress);
+            self.lock().records.push(record);
+        }
+        outcome
+    }
+
+    async fn transition_unit(
+        &self,
+        id: &str,
+        actor: &str,
+        next: UnitState,
+        reason: &str,
+    ) -> fb_storage::Result<Move> {
+        let before = self.lock().units.iter().find(|u| u.id == id).cloned();
+        let outcome = self.change(
+            id,
+            |unit, _| {
+                unit.place == Place::Factory && unit.state.is_some_and(|s| s.can_become(next))
+            },
+            |unit| {
+                unit.state = Some(next);
+                unit.reason = reason.to_owned();
+                None
+            },
+        );
+        if let (Ok(Move::Moved(unit)), Some(left)) = (&outcome, before) {
+            let mut record =
+                UnitRecord::about(unit, RecordKind::of_transition(next), actor, reason);
+            record.from_state = left.state;
+            self.lock().records.push(record);
+        }
+        outcome
+    }
+
+    async fn note_unit(
+        &self,
+        id: &str,
+        actor: &str,
+        note: Note,
+        text: &str,
+    ) -> fb_storage::Result<Option<UnitRecord>> {
+        self.check()?;
+        let mut st = self.lock();
+        let Some(unit) = st
+            .units
+            .iter()
+            .find(|u| u.id == id && u.place == Place::Factory)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let record = UnitRecord::about(&unit, note.kind(), actor, text);
+        st.records.push(record.clone());
+        Ok(Some(record))
     }
 }

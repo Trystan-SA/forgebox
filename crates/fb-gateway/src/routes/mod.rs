@@ -85,6 +85,16 @@ pub fn api() -> Router<AppState> {
         .route("/api/v1/units/{id}/take", post(units::take))
         .route("/api/v1/units/{id}/send", post(units::send))
         .route("/api/v1/units/{id}/reject", post(units::reject))
+        .route("/api/v1/units/{id}/journal", get(units::journal))
+        .route("/api/v1/units/{id}/attachments", get(units::attachments))
+        .route(
+            "/api/v1/units/{id}/attachments/{attachment_id}",
+            get(units::attachment),
+        )
+        .route(
+            "/api/v1/factories/{id}/entries/{entry_id}/requests",
+            post(units::receive),
+        )
         .route(
             "/api/v1/units/{id}/session",
             get(workbench::get_one)
@@ -115,13 +125,16 @@ pub fn api() -> Router<AppState> {
             "/api/v1/workbench/sessions/{id}/preview/{*rest}",
             any(preview::nested),
         )
+        .route("/api/v1/harnesses", get(factories::harnesses))
         .route(
             "/api/v1/factories",
             get(factories::list).post(factories::create),
         )
         .route(
             "/api/v1/factories/{id}",
-            get(factories::get_one).delete(factories::remove),
+            get(factories::get_one)
+                .put(factories::revise)
+                .delete(factories::remove),
         )
         .route(
             "/api/v1/factories/{id}/lines/{automation_id}/skills",

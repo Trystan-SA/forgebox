@@ -14,8 +14,6 @@ import type {
 	SetupRequest,
 	SetupResponse,
 	Automation,
-	CreateAutomationRequest,
-	UpdateAutomationRequest,
 	Agent,
 	CreateAgentRequest,
 	UpdateAgentRequest,
@@ -30,6 +28,7 @@ import type {
 	SendUnitRequest,
 	Factory,
 	CreateFactoryRequest,
+	ReviseFactoryRequest,
 	Skill,
 	SkillDetail,
 	SkillScope,
@@ -44,12 +43,15 @@ import type {
 	GitHubDevice,
 	GitHubDevicePoll,
 	GitHubConnection,
+	HarnessInfo,
+	UnitRecord,
 	WorkbenchAgent,
 	WorkbenchSession,
 	WorkbenchTerminal,
 	WorkbenchTerminalKind,
 	WorkbenchTerminals
 } from './types';
+import type { FormUpload, UnitAttachment } from '#lib/api/types';
 import { getBaseUrl } from '#lib/platform';
 import { forgetSession, shouldSignOut } from './session';
 import { ApiError, describeRequest, serverMessage } from './error';
@@ -230,39 +232,8 @@ export async function listAutomations(): Promise<Automation[]> {
 	return (await request<Automation[] | null>('/automations')) ?? [];
 }
 
-export async function createAutomation(req: CreateAutomationRequest): Promise<Automation> {
-	return request('/automations', {
-		method: 'POST',
-		body: JSON.stringify(req)
-	});
-}
-
-export async function getAutomation(id: string): Promise<Automation> {
-	return request(`/automations/${id}`);
-}
-
-export async function getAutomationYaml(id: string): Promise<string> {
-	const base = getBaseUrl();
-	const token = getToken();
-	const path = `/automations/${id}/yaml`;
-	const res = await fetch(`${base}${path}`, {
-		headers: {
-			...(token ? { Authorization: `Bearer ${token}` } : {})
-		}
-	});
-	if (!res.ok) throw await failed(res, path, 'GET');
-	return res.text();
-}
-
-export async function updateAutomation(id: string, req: UpdateAutomationRequest): Promise<Automation> {
-	return request(`/automations/${id}`, {
-		method: 'PUT',
-		body: JSON.stringify(req)
-	});
-}
-
-export async function deleteAutomation(id: string): Promise<{ status: string }> {
-	return request(`/automations/${id}`, { method: 'DELETE' });
+export async function listHarnesses(): Promise<HarnessInfo[]> {
+	return (await request<HarnessInfo[] | null>('/harnesses')) ?? [];
 }
 
 export async function listAgents(): Promise<Agent[]> {
@@ -382,6 +353,35 @@ export async function createUnit(req: CreateUnitRequest): Promise<Unit> {
 	});
 }
 
+export async function listJournal(id: string): Promise<UnitRecord[]> {
+	return (await request<UnitRecord[] | null>(`/units/${id}/journal`)) ?? [];
+}
+
+export async function receiveRequest(
+	factoryId: string,
+	entryId: string,
+	body: { text: string } | { fields: Record<string, string | FormUpload> }
+): Promise<Unit> {
+	return request(`/factories/${factoryId}/entries/${entryId}/requests`, {
+		method: 'POST',
+		body: JSON.stringify(body)
+	});
+}
+
+export async function listAttachments(unitId: string): Promise<UnitAttachment[]> {
+	return request(`/units/${unitId}/attachments`);
+}
+
+export async function attachmentUrl(unitId: string, id: string): Promise<string> {
+	const path = `/units/${unitId}/attachments/${id}`;
+	const token = getToken();
+	const res = await fetch(`${getBaseUrl()}${path}`, {
+		headers: token ? { Authorization: `Bearer ${token}` } : {}
+	});
+	if (!res.ok) throw await failed(res, path, 'GET');
+	return URL.createObjectURL(await res.blob());
+}
+
 export async function getUnit(id: string): Promise<UnitWithHistory> {
 	return request(`/units/${id}`);
 }
@@ -421,6 +421,17 @@ export async function createFactory(req: CreateFactoryRequest): Promise<Factory>
 		method: 'POST',
 		body: JSON.stringify(req)
 	});
+}
+
+export async function reviseFactory(id: string, req: ReviseFactoryRequest): Promise<Factory> {
+	return request(`/factories/${id}`, {
+		method: 'PUT',
+		body: JSON.stringify(req)
+	});
+}
+
+export async function deleteFactory(id: string): Promise<void> {
+	await request(`/factories/${id}`, { method: 'DELETE' });
 }
 
 export async function startWorkbenchSession(

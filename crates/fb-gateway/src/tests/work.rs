@@ -31,6 +31,10 @@ async fn post(app: &TestApp, path: &str, body: Value) -> Reply {
     call(app, Method::POST, path, Some(body)).await
 }
 
+async fn put(app: &TestApp, path: &str, body: Value) -> Reply {
+    call(app, Method::PUT, path, Some(body)).await
+}
+
 fn on_workbench(id: &str, holder: &str) -> Unit {
     let now = Utc::now();
     Unit {
@@ -83,7 +87,15 @@ fn factory(id: &str) -> Factory {
         id: id.to_owned(),
         project_id: PROJECT.to_owned(),
         name: format!("factory {id}"),
+        entries: Vec::new(),
+        exits: Vec::new(),
         lines: vec![Line {
+            at: None,
+            kind: fb_storage::LineKind::Workflow,
+            body: String::new(),
+            harness: None,
+            model: String::new(),
+            router: None,
             automation_id: LINE.to_owned(),
             name: "Review".to_owned(),
             skills: Vec::new(),
@@ -216,6 +228,7 @@ async fn list_rejects_an_unknown_place() {
 #[case(Method::POST, "/take", None)]
 #[case(Method::POST, "/send", Some(json!({"factory_id": FACTORY, "line_id": LINE})))]
 #[case(Method::POST, "/reject", Some(json!({"reason": "no"})))]
+#[case(Method::GET, "/journal", None)]
 #[tokio::test]
 async fn a_unit_on_someone_elses_workbench_and_an_unknown_unit_are_404(
     #[case] method: Method,
@@ -635,8 +648,8 @@ async fn factories_are_created_listed_read_and_deleted() {
     assert_eq!(
         created["lines"],
         json!([
-            {"automation_id": "a2", "name": "Review", "skills": []},
-            {"automation_id": "a1", "name": "Ticket validation", "skills": []},
+            {"automation_id": "a2", "name": "Review", "kind": "workflow", "body": "", "harness": null, "model": "", "router": null, "at": null, "skills": []},
+            {"automation_id": "a1", "name": "Ticket validation", "kind": "workflow", "body": "", "harness": null, "model": "", "router": null, "at": null, "skills": []},
         ])
     );
     assert!(created["created_at"].is_string());
@@ -704,6 +717,354 @@ async fn factory_creation_refusals(
     assert_eq!(reply.status, status);
     assert_eq!(reply.error(), error);
     assert!(app.work.lock().factories.is_empty());
+}
+
+#[tokio::test]
+async fn a_factory_is_created_with_entries_that_get_an_id() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation("a1", "Review")];
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": ["a1"], "entries": [
+            {"kind": "sentry", "name": "  Sentry errors "},
+            {"id": "keep", "kind": "manual", "name": "Product team"},
+        ]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let entries = reply.json()["entries"].clone();
+    assert_eq!(entries[0]["kind"], "sentry");
+    assert_eq!(entries[0]["name"], "Sentry errors");
+    assert!(!entries[0]["id"].as_str().unwrap().is_empty());
+    assert_eq!(
+        entries[1],
+        json!({"id": "keep", "kind": "manual", "name": "Product team", "line_id": "", "detached": false, "form": null, "at": null})
+    );
+}
+
+#[tokio::test]
+async fn an_entry_names_the_line_it_feeds_and_the_line_must_be_listed() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review"), automation("a2", "Code")];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [LINE, "a2"], "entries": [
+            {"kind": "sentry", "name": "Sentry errors", "line_id": "a2"},
+            {"kind": "manual", "name": "Product team"},
+        ]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let entries = created.json()["entries"].clone();
+    assert_eq!(entries[0]["line_id"], "a2");
+    assert_eq!(entries[1]["line_id"], "");
+
+    for (path, method) in [
+        ("/api/v1/factories".to_owned(), Method::POST),
+        (format!("/api/v1/factories/{FACTORY}"), Method::PUT),
+    ] {
+        let body = json!({"project_id": PROJECT, "name": "F", "lines": [LINE], "entries": [
+            {"kind": "sentry", "name": "Sentry errors", "line_id": "a2"},
+        ]});
+        let reply = call(&app, method, &path, Some(body)).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.error(), "entry feeds an unknown line: a2");
+    }
+}
+
+#[tokio::test]
+async fn the_harnesses_come_with_their_models() {
+    let app = TestApp::new();
+    let reply = app.get("/api/v1/harnesses").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let list = reply.json();
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["claude_code", "codex", "gemini_cli"]);
+    assert_eq!(list[0]["label"], "Claude Code");
+    assert_eq!(list[0]["models"][0]["id"], "claude-opus-5-5");
+    assert_eq!(list[0]["models"][0]["label"], "Opus 5.5");
+    assert!(
+        list[0]["models"][0]["note"]
+            .as_str()
+            .is_some_and(|note| !note.is_empty())
+    );
+    let haiku = &list[0]["models"][3];
+    assert_eq!(
+        (
+            haiku["id"].as_str(),
+            haiku["cost"].as_u64(),
+            haiku["intelligence"].as_u64()
+        ),
+        (Some("claude-haiku-5-5"), Some(1), Some(1))
+    );
+    assert_eq!(list[0]["models"][0]["cost"], 3);
+    assert_eq!(list[0]["models"][0]["intelligence"], 3);
+}
+
+#[tokio::test]
+async fn script_and_agent_lines_get_an_id_and_entries_follow_it() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review")];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [
+            {"kind": "script", "id": "new:1", "name": "Lint", "body": "make lint"},
+            LINE,
+            {"kind": "agent", "name": "Triage", "body": "Sort it", "harness": "claude_code", "model": "claude-fable-5-2"},
+        ], "entries": [{"kind": "manual", "name": "Team", "line_id": "new:1"}]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let body = created.json();
+    let lines = body["lines"].as_array().unwrap();
+    assert_eq!(lines[0]["kind"], "script");
+    assert_eq!(lines[0]["body"], "make lint");
+    assert_eq!(lines[1]["kind"], "workflow");
+    assert_eq!(lines[2]["harness"], "claude_code");
+    assert_eq!(lines[2]["model"], "claude-fable-5-2");
+    assert_ne!(lines[0]["automation_id"], "new:1");
+    assert_eq!(body["entries"][0]["line_id"], lines[0]["automation_id"]);
+}
+
+#[rstest]
+#[case(json!({"kind": "agent", "name": "Triage"}), "an agent line needs a harness")]
+#[case(json!({"kind": "agent", "name": "Triage", "harness": "cursor"}), "harness must be claude_code, codex or gemini_cli (harness: unknown value \"cursor\")")]
+#[case(json!({"kind": "agent", "name": "Triage", "harness": "codex", "model": "claude-opus-5-5"}), "model \"claude-opus-5-5\" is not offered by codex")]
+#[case(json!({"kind": "script", "name": "Lint", "harness": "codex"}), "only an agent line names a harness or a model")]
+#[case(json!({"kind": "script", "name": " "}), "line name is required")]
+#[case(json!({"kind": "shell", "name": "x"}), "line kind must be workflow, script, agent or router (kind: unknown value \"shell\")")]
+#[tokio::test]
+async fn an_invalid_custom_line_is_refused(#[case] line: serde_json::Value, #[case] message: &str) {
+    let app = seeded(Vec::new());
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [line]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), message);
+}
+
+#[tokio::test]
+async fn nodes_come_back_where_they_were_placed_within_bounds() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review")];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F",
+            "lines": [{"id": LINE, "x": 320, "y": 80}],
+            "entries": [{"kind": "manual", "name": "Team", "x": -5, "y": 7},
+                        {"kind": "sentry", "name": "Sentry", "x": 4}],
+            "exits": [{"kind": "merge", "name": "Merge", "x": 999999, "y": -999999}]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let body = created.json();
+    assert_eq!(body["lines"][0]["at"], json!({"x": 320, "y": 80}));
+    assert_eq!(body["entries"][0]["at"], json!({"x": -5, "y": 7}));
+    assert_eq!(body["entries"][1]["at"], json!(null));
+    assert_eq!(body["exits"][0]["at"], json!({"x": 100000, "y": -100000}));
+}
+
+#[tokio::test]
+async fn an_exit_names_the_line_that_feeds_it_and_the_line_must_be_listed() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review"), automation("a2", "Code")];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [LINE, "a2"],
+            "exits": [{"kind": "merge", "name": "Merge", "line_id": LINE}]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    assert_eq!(created.json()["exits"][0]["line_id"], LINE);
+
+    let refused = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [LINE],
+            "exits": [{"kind": "merge", "name": "Merge", "line_id": "a2"}]}),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.error(), "exit is fed by an unknown line: a2");
+}
+
+#[tokio::test]
+async fn exits_are_stored_in_order_and_checked_like_entries() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review")];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "exits": [
+            {"kind": "pull_request", "name": " Open a pull request "},
+            {"id": "keep", "kind": "message", "name": "Tell the team"},
+        ]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let exits = created.json()["exits"].clone();
+    assert_eq!(exits[0]["kind"], "pull_request");
+    assert_eq!(exits[0]["name"], "Open a pull request");
+    assert!(!exits[0]["id"].as_str().unwrap().is_empty());
+    assert_eq!(
+        exits[1],
+        json!({"id": "keep", "kind": "message", "name": "Tell the team", "line_id": "", "detached": false, "harness": null, "model": "", "at": null})
+    );
+
+    let revised = put(
+        &app,
+        &format!("/api/v1/factories/{FACTORY}"),
+        json!({"name": "F", "lines": [LINE], "exits": [{"kind": "merge", "name": "Merge"}]}),
+    )
+    .await;
+    assert_eq!(revised.status, StatusCode::OK);
+    assert_eq!(revised.json()["exits"][0]["kind"], "merge");
+}
+
+#[rstest]
+#[case(json!({"kind": "deploy", "name": "Ship"}), "exit kind must be message, merge or pull_request (kind: unknown value \"deploy\")")]
+#[case(json!({"kind": "merge", "name": " "}), "exit name is required")]
+#[case(json!({"kind": "merge", "name": "é".repeat(61)}), "exit name must be at most 60 characters")]
+#[tokio::test]
+async fn an_invalid_exit_is_refused_on_create_and_revise(#[case] exit: Value, #[case] error: &str) {
+    let app = seeded(Vec::new());
+    let before = app.work.lock().factories.clone();
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "exits": [exit.clone()]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), error);
+    let reply = put(
+        &app,
+        &format!("/api/v1/factories/{FACTORY}"),
+        json!({"name": "F", "exits": [exit]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), error);
+    assert_eq!(app.work.lock().factories, before);
+}
+
+#[rstest]
+#[case(json!({"kind": "jira", "name": "Backlog"}), "entry kind must be manual, github, linear, notion or sentry (kind: unknown value \"jira\")")]
+#[case(json!({"kind": "manual", "name": " "}), "entry name is required")]
+#[case(json!({"kind": "manual"}), "entry name is required")]
+#[case(json!({"kind": "manual", "name": "é".repeat(61)}), "entry name must be at most 60 characters")]
+#[tokio::test]
+async fn an_invalid_entry_is_refused_on_create_and_revise(
+    #[case] entry: Value,
+    #[case] error: &str,
+) {
+    let app = seeded(Vec::new());
+    let before = app.work.lock().factories.clone();
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "entries": [entry.clone()]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), error);
+    let reply = put(
+        &app,
+        &format!("/api/v1/factories/{FACTORY}"),
+        json!({"name": "F", "entries": [entry]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), error);
+    assert_eq!(app.work.lock().factories, before);
+}
+
+#[tokio::test]
+async fn a_factory_is_revised_as_a_whole() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![
+        automation(LINE, "Review"),
+        automation("a2", "Ticket validation"),
+    ];
+    let reply = put(
+        &app,
+        &format!("/api/v1/factories/{FACTORY}"),
+        json!({"name": "Renamed", "lines": ["a2", LINE], "entries": [
+            {"kind": "linear", "name": "Backlog"}
+        ]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let revised = reply.json();
+    assert_eq!(revised["name"], "Renamed");
+    assert_eq!(revised["entries"][0]["name"], "Backlog");
+    let lines: Vec<&str> = revised["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["automation_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(lines, ["a2", LINE]);
+    let read = get(&app, &format!("/api/v1/factories/{FACTORY}")).await;
+    assert_eq!(read.json(), revised);
+}
+
+#[rstest]
+#[case(json!({"lines": [LINE]}), StatusCode::BAD_REQUEST, "name is required")]
+#[case(json!({"name": " ", "lines": [LINE]}), StatusCode::BAD_REQUEST, "name is required")]
+#[case(json!({"name": "F", "lines": [LINE, "ghost"]}), StatusCode::BAD_REQUEST, "unknown automation: ghost")]
+#[case(json!({"name": "F", "lines": [LINE, LINE]}), StatusCode::BAD_REQUEST, "automation listed twice: a1")]
+#[case(json!({"name": "F", "entries": [{"id": "x", "kind": "manual", "name": "A"}, {"id": "x", "kind": "manual", "name": "B"}], "lines": [LINE]}), StatusCode::BAD_REQUEST, "entry listed twice: x")]
+#[tokio::test]
+async fn a_revision_is_checked_before_anything_changes(
+    #[case] body: Value,
+    #[case] status: StatusCode,
+    #[case] error: &str,
+) {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review")];
+    let before = app.work.lock().factories.clone();
+    let reply = put(&app, &format!("/api/v1/factories/{FACTORY}"), body).await;
+    assert_eq!(reply.status, status);
+    assert_eq!(reply.error(), error);
+    assert_eq!(app.work.lock().factories, before);
+}
+
+#[tokio::test]
+async fn revising_an_unknown_factory_is_404() {
+    let app = TestApp::new();
+    let reply = put(&app, "/api/v1/factories/nope", json!({"name": "F"})).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(reply.error(), "factory not found");
+}
+
+#[tokio::test]
+async fn a_revision_cannot_remove_a_line_that_holds_a_unit() {
+    let app = seeded(vec![in_factory("u1", FACTORY, UnitState::InProgress)]);
+    app.store.lock().automations = vec![automation("a2", "Ticket validation")];
+    let before = app.work.lock().factories.clone();
+    let reply = put(
+        &app,
+        &format!("/api/v1/factories/{FACTORY}"),
+        json!({"name": "F", "lines": ["a2"]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert_eq!(reply.error(), "a removed line holds units of work");
+    assert_eq!(app.work.lock().factories, before);
 }
 
 #[rstest]
@@ -776,4 +1137,583 @@ async fn store_failures_are_500(
         reply.error(),
         format!("{error}: fake work store: database is down")
     );
+}
+
+fn with_entry(app: &TestApp, id: &str, kind: fb_storage::EntryKind, line_id: &str) {
+    let mut work = app.work.lock();
+    work.factories[0].entries.push(fb_storage::Entry {
+        id: id.to_owned(),
+        kind,
+        name: format!("entry {id}"),
+        line_id: line_id.to_owned(),
+        detached: false,
+        form: None,
+        at: None,
+    });
+}
+
+fn requests(factory_id: &str, entry_id: &str) -> String {
+    format!("/api/v1/factories/{factory_id}/entries/{entry_id}/requests")
+}
+
+#[tokio::test]
+async fn an_entry_receives_a_request_as_a_unit_in_its_line() {
+    let app = seeded(Vec::new());
+    with_entry(&app, "e1", fb_storage::EntryKind::Manual, LINE);
+    let text = "Customers get a 500\non an empty cart.";
+    let reply = post(&app, &requests(FACTORY, "e1"), json!({"text": text})).await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let unit = reply.json();
+    assert_eq!(unit["title"], "Customers get a 500");
+    assert_eq!(unit["request"], text);
+    assert_eq!(unit["place"], "factory");
+    assert_eq!(unit["factory_id"], FACTORY);
+    assert_eq!(unit["line_id"], LINE);
+    assert_eq!(unit["state"], "in_progress");
+    assert_eq!(unit["project_id"], PROJECT);
+    assert_eq!(unit["created_by"], ME);
+
+    let id = unit["id"].as_str().unwrap();
+    let journal = get(&app, &format!("/api/v1/units/{id}/journal")).await;
+    assert_eq!(journal.status, StatusCode::OK);
+    let records = journal.json();
+    assert_eq!(records.as_array().unwrap().len(), 1);
+    assert_eq!(records[0]["kind"], "received");
+    assert_eq!(records[0]["actor"], "entry e1 (manual)");
+    assert_eq!(records[0]["text"], text);
+    assert_eq!(records[0]["line_id"], LINE);
+    assert_eq!(records[0]["to_state"], "in_progress");
+    assert_eq!(records[0]["from_state"], "");
+    assert!(records[0]["at"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn an_entry_that_feeds_no_line_gives_the_request_to_the_first_one() {
+    let app = seeded(Vec::new());
+    with_entry(&app, "e1", fb_storage::EntryKind::Sentry, "");
+    let reply = post(&app, &requests(FACTORY, "e1"), json!({"text": "boom"})).await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    assert_eq!(reply.json()["line_id"], LINE);
+}
+
+#[rstest]
+#[case(FACTORY, "e1", json!({}), StatusCode::BAD_REQUEST, "text is required")]
+#[case(FACTORY, "e1", json!({"text": "  \n"}), StatusCode::BAD_REQUEST, "text is required")]
+#[case(FACTORY, "e1", json!({"text": null}), StatusCode::BAD_REQUEST, "text is required")]
+#[case(FACTORY, "nope", json!({"text": "x"}), StatusCode::NOT_FOUND, "entry not found")]
+#[case("nope", "e1", json!({"text": "x"}), StatusCode::NOT_FOUND, "factory not found")]
+#[tokio::test]
+async fn a_request_is_refused_without_text_entry_or_factory(
+    #[case] factory_id: &str,
+    #[case] entry_id: &str,
+    #[case] body: Value,
+    #[case] status: StatusCode,
+    #[case] error: &str,
+) {
+    let app = seeded(Vec::new());
+    with_entry(&app, "e1", fb_storage::EntryKind::Manual, LINE);
+    let reply = post(&app, &requests(factory_id, entry_id), body).await;
+    assert_eq!(reply.status, status);
+    assert_eq!(reply.error(), error);
+    assert!(app.work.lock().units.is_empty());
+    assert!(app.work.lock().records.is_empty());
+}
+
+#[tokio::test]
+async fn a_text_over_the_limit_is_refused_not_cut() {
+    let app = seeded(Vec::new());
+    with_entry(&app, "e1", fb_storage::EntryKind::Manual, LINE);
+    let reply = post(
+        &app,
+        &requests(FACTORY, "e1"),
+        json!({"text": "x".repeat(fb_storage::MAX_RECORD_TEXT + 1)}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(reply.error().contains("longer than"));
+    assert!(app.work.lock().units.is_empty());
+}
+
+#[tokio::test]
+async fn a_factory_with_no_line_cannot_receive() {
+    let app = seeded(Vec::new());
+    with_entry(&app, "e1", fb_storage::EntryKind::Manual, "");
+    app.work.lock().factories[0].lines.clear();
+    let reply = post(&app, &requests(FACTORY, "e1"), json!({"text": "x"})).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert_eq!(reply.error(), "factory has no line");
+}
+
+#[tokio::test]
+async fn the_journal_follows_a_unit_through_open_send_reject_and_take() {
+    let app = seeded(Vec::new());
+    let opened = post(
+        &app,
+        "/api/v1/units",
+        json!({"project_id": PROJECT, "title": "Cart", "request": "Fix the cart"}),
+    )
+    .await;
+    let id = opened.json()["id"].as_str().unwrap().to_owned();
+    post(
+        &app,
+        &format!("/api/v1/units/{id}/send"),
+        json!({"factory_id": FACTORY, "line_id": LINE}),
+    )
+    .await;
+    post(
+        &app,
+        &format!("/api/v1/units/{id}/reject"),
+        json!({"reason": "no criteria"}),
+    )
+    .await;
+    post(&app, &format!("/api/v1/units/{id}/take"), json!({})).await;
+
+    let records = get(&app, &format!("/api/v1/units/{id}/journal"))
+        .await
+        .json();
+    let kinds: Vec<&str> = records
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["opened", "sent", "state", "taken"]);
+    assert_eq!(records[0]["text"], "Fix the cart");
+    assert_eq!(records[2]["actor"], ME);
+    assert_eq!(records[2]["text"], "no criteria");
+    assert_eq!(records[2]["from_state"], "in_progress");
+    assert_eq!(records[2]["to_state"], "rejected");
+    assert_eq!(records[3]["from_state"], "rejected");
+    assert_eq!(records[3]["to_state"], "");
+}
+
+#[tokio::test]
+async fn the_journal_of_an_unknown_unit_is_404_and_a_store_failure_is_500() {
+    let app = seeded(vec![in_factory("u1", FACTORY, UnitState::InProgress)]);
+    assert_eq!(
+        get(&app, "/api/v1/units/nope/journal").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&app, "/api/v1/units/u1/journal").await.json(),
+        json!([])
+    );
+    app.work
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        get(&app, "/api/v1/units/u1/journal").await.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+fn routing(lines: Vec<Value>) -> Value {
+    json!({"name": "Routed", "lines": lines})
+}
+
+fn json_router_line(to: &[&str], otherwise: &[&str]) -> Value {
+    json!({
+        "id": "new:r", "kind": "router", "name": "Triage",
+        "router": {
+            "mode": "json",
+            "routes": [{
+                "name": "bug",
+                "condition": {"path": "kind", "op": "equals", "value": "bug"},
+                "to": to,
+                "keep": ["title"]
+            }],
+            "otherwise": otherwise
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_router_line_is_stored_with_its_routes_and_its_targets_follow_new_ids() {
+    let app = seeded(Vec::new());
+    app.work.lock().projects.truncate(1);
+    let body = routing(vec![
+        json_router_line(&["new:s"], &["new:s"]),
+        json!({"id": "new:s", "kind": "script", "name": "Fix", "body": "make fix"}),
+    ]);
+    let mut full = body;
+    full["project_id"] = json!(PROJECT);
+    let reply = post(&app, "/api/v1/factories", full).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.error());
+    let lines = reply.json()["lines"].clone();
+    let script = lines[1]["automation_id"].as_str().unwrap();
+    assert_eq!(lines[0]["kind"], "router");
+    assert_eq!(lines[0]["router"]["mode"], "json");
+    assert_eq!(lines[0]["router"]["routes"][0]["to"], json!([script]));
+    assert_eq!(lines[0]["router"]["routes"][0]["keep"], json!(["title"]));
+    assert_eq!(lines[0]["router"]["otherwise"], json!([script]));
+    assert_ne!(script, "new:s");
+}
+
+#[tokio::test]
+async fn an_agent_router_needs_a_harness_and_a_json_router_none() {
+    let app = seeded(Vec::new());
+    let agent = |harness: &str| {
+        json!({
+            "project_id": PROJECT, "name": "R",
+            "lines": [{
+                "id": "new:r", "kind": "router", "name": "Triage", "body": "Pick the routes",
+                "harness": harness, "model": "",
+                "router": {"mode": "agent", "routes": [
+                    {"name": "go", "when": "it is ready", "to": ["new:s"]}
+                ]}
+            }, {"id": "new:s", "kind": "script", "name": "Go", "body": "make go"}]
+        })
+    };
+    assert_eq!(
+        post(&app, "/api/v1/factories", agent("codex")).await.status,
+        StatusCode::CREATED
+    );
+    let refused = post(&app, "/api/v1/factories", agent("")).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.error(), "an agent line needs a harness");
+}
+
+#[rstest]
+#[case(json!({"kind": "router", "name": "T"}), "a router line needs its router")]
+#[case(json!({"kind": "script", "name": "T", "router": {"mode": "json"}}), "only a router line has routes")]
+#[case(json!({"kind": "router", "name": "T", "router": {"mode": "both"}}), "router mode must be agent or json (mode: unknown value \"both\")")]
+#[case(json!({"kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "to": ["x"]}]}}), "route \"r\" needs a condition")]
+#[case(json!({"kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "condition": {"path": "a..b", "op": "exists"}, "to": ["x"]}]}}), "path \"a..b\" is not a valid path")]
+#[case(json!({"kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "condition": {"path": "a", "op": "exists"}, "to": ["ghost"]}]}}), "route sends to an unknown node: ghost")]
+#[case(json!({"kind": "router", "id": "new:t", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "condition": {"path": "a", "op": "exists"}, "to": ["new:t"]}]}}), "a router cannot send to itself:")]
+#[tokio::test]
+async fn an_invalid_router_line_is_refused(#[case] line: Value, #[case] message: &str) {
+    let app = seeded(Vec::new());
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "R", "lines": [line]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(reply.error().starts_with(message), "{}", reply.error());
+}
+
+#[tokio::test]
+async fn an_unknown_operator_is_a_bad_body() {
+    let app = seeded(Vec::new());
+    let line = json!({"kind": "router", "name": "T", "router": {"mode": "json", "routes": [
+        {"name": "r", "condition": {"path": "a", "op": "like", "value": "x"}, "to": [LINE]}
+    ]}});
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "R", "lines": [line]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+}
+
+fn with_form_entry(app: &TestApp, id: &str) {
+    with_entry(app, id, fb_storage::EntryKind::Manual, LINE);
+    let form = fb_storage::Form::new(vec![
+        fb_storage::Field {
+            key: "title".into(),
+            label: "Title".into(),
+            kind: fb_storage::FieldKind::Text,
+            required: true,
+            options: vec![],
+        },
+        fb_storage::Field {
+            key: "kind".into(),
+            label: "Kind".into(),
+            kind: fb_storage::FieldKind::Choice,
+            required: false,
+            options: vec!["bug".into(), "idea".into()],
+        },
+        fb_storage::Field {
+            key: "shot".into(),
+            label: "Screenshot".into(),
+            kind: fb_storage::FieldKind::Image,
+            required: false,
+            options: vec![],
+        },
+    ])
+    .unwrap();
+    app.work.lock().factories[0]
+        .entries
+        .last_mut()
+        .unwrap()
+        .form = Some(form);
+}
+
+#[tokio::test]
+async fn a_form_entry_turns_a_submission_into_a_unit_a_json_journal_and_images() {
+    let app = seeded(Vec::new());
+    with_form_entry(&app, "e1");
+    let reply = post(
+        &app,
+        &requests(FACTORY, "e1"),
+        json!({"fields": {
+            "title": "Cart returns 500",
+            "kind": "bug",
+            "shot": {"name": "cart.png", "type": "image/png", "data": "iVBORw0KGgo="}
+        }}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.error());
+    let unit = reply.json();
+    assert_eq!(unit["title"], "Cart returns 500");
+    assert_eq!(
+        unit["request"],
+        "Title: Cart returns 500\nKind: bug\nScreenshot: cart.png (image/png, 8 B)"
+    );
+    let id = unit["id"].as_str().unwrap();
+
+    let records = get(&app, &format!("/api/v1/units/{id}/journal"))
+        .await
+        .json();
+    let payload: Value = serde_json::from_str(records[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["title"], "Cart returns 500");
+    assert_eq!(payload["kind"], "bug");
+    assert_eq!(payload["shot"]["name"], "cart.png");
+    assert_eq!(payload["shot"]["size"], 8);
+
+    let list = get(&app, &format!("/api/v1/units/{id}/attachments"))
+        .await
+        .json();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["id"], payload["shot"]["attachment"]);
+    assert_eq!(list[0]["media_type"], "image/png");
+    assert_eq!(list[0]["size"], 8);
+
+    let one = get(
+        &app,
+        &format!(
+            "/api/v1/units/{id}/attachments/{}",
+            list[0]["id"].as_str().unwrap()
+        ),
+    )
+    .await;
+    assert_eq!(one.status, StatusCode::OK);
+    assert_eq!(one.body.as_ref(), [137, 80, 78, 71, 13, 10, 26, 10]);
+}
+
+#[rstest]
+#[case(json!({}), "fields are required")]
+#[case(json!({"text": "free text"}), "fields are required")]
+#[case(json!({"fields": {}}), "Title is required")]
+#[case(json!({"fields": {"title": "t", "other": 1}}), "unknown field: other")]
+#[case(json!({"fields": {"title": "t", "kind": "joke"}}), "Kind must be one of the choices (got \"joke\")")]
+#[case(json!({"fields": {"title": "t", "shot": {"name": "a.svg", "type": "image/svg+xml", "data": "AA=="}}}), "Screenshot: must be a png, jpeg, gif or webp image")]
+#[tokio::test]
+async fn a_bad_submission_is_refused_and_nothing_is_stored(
+    #[case] body: Value,
+    #[case] error: &str,
+) {
+    let app = seeded(Vec::new());
+    with_form_entry(&app, "e1");
+    let reply = post(&app, &requests(FACTORY, "e1"), body).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), error);
+    let work = app.work.lock();
+    assert!(work.units.is_empty() && work.records.is_empty() && work.attachments.is_empty());
+}
+
+#[tokio::test]
+async fn an_entry_without_a_form_refuses_fields() {
+    let app = seeded(Vec::new());
+    with_entry(&app, "e1", fb_storage::EntryKind::Manual, LINE);
+    let reply = post(&app, &requests(FACTORY, "e1"), json!({"fields": {"a": 1}})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), "this entry has no form");
+}
+
+#[tokio::test]
+async fn attachments_are_visible_with_their_unit_only() {
+    let app = seeded(vec![on_workbench("bobs", "bob")]);
+    for path in [
+        "/api/v1/units/bobs/attachments",
+        "/api/v1/units/bobs/attachments/x",
+        "/api/v1/units/nope/attachments",
+    ] {
+        assert_eq!(
+            get(&app, path).await.status,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    let mine = seeded(vec![in_factory("u1", FACTORY, UnitState::InProgress)]);
+    assert_eq!(
+        get(&mine, "/api/v1/units/u1/attachments").await.json(),
+        json!([])
+    );
+    let missing = get(&mine, "/api/v1/units/u1/attachments/x").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.error(), "attachment not found");
+}
+
+#[tokio::test]
+async fn a_form_is_stored_on_a_manual_entry_and_refused_on_another() {
+    let app = seeded(Vec::new());
+    let form = json!([
+        {"key": "title", "label": "Title", "kind": "text", "required": true},
+        {"key": "kind", "label": "Kind", "kind": "choice", "options": ["bug", "idea"]},
+        {"key": "shot", "label": "Screenshot", "kind": "image"}
+    ]);
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "entries": [
+            {"kind": "manual", "name": "Team", "form": form}
+        ]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    let entry = created.json()["entries"][0].clone();
+    assert_eq!(
+        entry["form"]["fields"][1]["options"],
+        json!(["bug", "idea"])
+    );
+    assert_eq!(entry["form"]["fields"][0]["required"], true);
+
+    for (kind, body, error) in [
+        (
+            "sentry",
+            json!([{"key": "a", "label": "A", "kind": "text"}]),
+            "only a manual entry has a form",
+        ),
+        (
+            "manual",
+            json!([{"key": "A", "label": "A", "kind": "text"}]),
+            "field key must be lowercase",
+        ),
+        (
+            "manual",
+            json!([{"key": "a", "label": "A", "kind": "choice"}]),
+            "field \"a\" needs choices",
+        ),
+    ] {
+        let reply = post(
+            &app,
+            "/api/v1/factories",
+            json!({"project_id": PROJECT, "name": "F", "entries": [{"kind": kind, "name": "E", "form": body}]}),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert!(reply.error().starts_with(error), "{}", reply.error());
+    }
+}
+
+#[tokio::test]
+async fn a_pull_request_exit_is_run_by_a_harness_and_a_model() {
+    let app = seeded(Vec::new());
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "exits": [
+            {"kind": "pull_request", "name": "Open PR", "harness": "gemini_cli", "model": "gemini-2.5-pro"},
+            {"kind": "pull_request", "name": "Default PR"},
+            {"kind": "merge", "name": "Merge"}
+        ]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    let exits = created.json()["exits"].clone();
+    assert_eq!(
+        (exits[0]["harness"].as_str(), exits[0]["model"].as_str()),
+        (Some("gemini_cli"), Some("gemini-2.5-pro"))
+    );
+    assert_eq!(
+        (exits[1]["harness"].as_str(), exits[1]["model"].as_str()),
+        (Some("claude_code"), Some(""))
+    );
+    assert_eq!(exits[2]["harness"], Value::Null);
+}
+
+#[rstest]
+#[case(json!({"kind": "merge", "name": "M", "harness": "codex"}), "only a pull_request exit names a harness or a model")]
+#[case(json!({"kind": "message", "name": "M", "model": "gpt-5"}), "only a pull_request exit names a harness or a model")]
+#[case(json!({"kind": "pull_request", "name": "P", "harness": "vim"}), "harness must be claude_code, codex or gemini_cli")]
+#[case(json!({"kind": "pull_request", "name": "P", "harness": "codex", "model": "claude-opus-5-5"}), "model \"claude-opus-5-5\" is not offered by codex")]
+#[tokio::test]
+async fn a_bad_exit_agent_is_refused(#[case] exit: Value, #[case] error: &str) {
+    let app = seeded(Vec::new());
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "exits": [exit]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(reply.error().starts_with(error), "{}", reply.error());
+}
+
+#[tokio::test]
+async fn an_entry_refuses_a_harness() {
+    let app = seeded(Vec::new());
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "entries": [{"kind": "manual", "name": "E", "harness": "codex"}]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply.error(),
+        "only a pull_request exit names a harness or a model"
+    );
+}
+
+#[tokio::test]
+async fn an_entry_and_an_exit_can_be_disconnected_and_a_disconnected_entry_receives_nothing() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review")];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [LINE], "entries": [
+            {"id": "e1", "kind": "manual", "name": "Loose", "detached": true},
+            {"id": "e2", "kind": "manual", "name": "Fed"}
+        ], "exits": [{"kind": "merge", "name": "Loose", "detached": true}]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    let body = created.json();
+    assert_eq!(body["entries"][0]["detached"], true);
+    assert_eq!(body["entries"][1]["detached"], false);
+    assert_eq!(body["exits"][0]["detached"], true);
+    let id = body["id"].as_str().unwrap();
+
+    let loose = post(&app, &requests(id, "e1"), json!({"text": "hello"})).await;
+    assert_eq!(loose.status, StatusCode::CONFLICT);
+    assert_eq!(loose.error(), "entry is not connected to a line");
+    assert_eq!(
+        post(&app, &requests(id, "e2"), json!({"text": "hello"}))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+}
+
+#[rstest]
+#[case(
+    "entries",
+    "manual",
+    "an entry cannot be disconnected and fed by a line"
+)]
+#[case("exits", "merge", "an exit cannot be disconnected and fed by a line")]
+#[tokio::test]
+async fn a_node_cannot_be_disconnected_and_fed(
+    #[case] list: &str,
+    #[case] kind: &str,
+    #[case] error: &str,
+) {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review")];
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [LINE], list: [
+            {"kind": kind, "name": "X", "line_id": LINE, "detached": true}
+        ]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), error);
 }

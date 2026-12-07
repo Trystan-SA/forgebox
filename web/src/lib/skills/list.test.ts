@@ -82,12 +82,14 @@ describe('usageOf', () => {
 			created_by: '',
 			created_at: '',
 			updated_at: '',
+			entries: null,
+			exits: null,
 			lines: [
-				{ automation_id: 'a1', name: 'Review', skills: [{ id: 'id-pr-review', name: 'pr-review', description: '' }] },
-				{ automation_id: 'a2', name: 'Develop', skills: null }
+				{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [{ id: 'id-pr-review', name: 'pr-review', description: '' }] },
+				{ automation_id: 'a2', name: 'Develop', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: null }
 			]
 		},
-		{ id: 'f2', project_id: 'p1', name: 'Empty', created_by: '', created_at: '', updated_at: '', lines: null }
+		{ id: 'f2', project_id: 'p1', name: 'Empty', created_by: '', created_at: '', updated_at: '', entries: null, exits: null, lines: null }
 	];
 
 	it('lists the lines that carry the skill', () => {
@@ -110,7 +112,9 @@ describe('placesOf', () => {
 			created_by: '',
 			created_at: '',
 			updated_at: '',
-			lines: [{ automation_id: 'a1', name: 'Review', skills: null }]
+			entries: null,
+			exits: null,
+			lines: [{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: null }]
 		}
 	];
 

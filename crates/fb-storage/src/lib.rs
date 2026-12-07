@@ -2,6 +2,7 @@ mod codec;
 mod content;
 mod core;
 mod error;
+mod form;
 mod github;
 mod github_pg;
 mod journal;
@@ -9,18 +10,25 @@ mod journal_pg;
 mod migrate;
 mod project;
 mod project_pg;
+mod router;
 mod rows;
 mod sign_in;
 mod sign_in_pg;
 mod skill;
 mod skill_pg;
 mod store;
+mod unit_journal;
+mod unit_journal_pg;
 mod work;
 mod work_pg;
 pub mod workbench;
 mod workbench_pg;
 
 pub use error::{Error, Result};
+pub use form::{
+    Attachment, Error as FormError, Field, FieldKind, Form, IMAGE_TYPES, MAX_IMAGE_BYTES,
+    Submission,
+};
 pub use github::{GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore};
 #[cfg(feature = "mocks")]
 pub use github::{MockGitHubAppStore, MockGitHubConnectionStore};
@@ -34,6 +42,9 @@ pub use migrate::MIGRATIONS;
 #[cfg(feature = "mocks")]
 pub use project::MockProjectStore;
 pub use project::{Addition, Project, ProjectStore, Repository, RepositoryError};
+pub use router::{
+    Condition, Delivery, Error as RouterError, Mode as RouterMode, Op as RouterOp, Route, Router,
+};
 #[cfg(feature = "mocks")]
 pub use sign_in::MockSignInStore;
 pub use sign_in::{SignIn, SignInStore};
@@ -44,9 +55,16 @@ pub use skill::{
     Scope, Shift, Skill, SkillStore, Skipped, Use as SkillUse, loadable,
 };
 pub use store::{MAX_CONNECTION_LIFETIME, MAX_CONNECTIONS, MIN_CONNECTIONS, PgStore};
+#[cfg(feature = "mocks")]
+pub use unit_journal::MockUnitJournal;
+pub use unit_journal::{
+    AttachmentInfo, Kind as RecordKind, MAX_TEXT as MAX_RECORD_TEXT, Note, Record as UnitRecord,
+    TextError, UnitJournal, check_text as check_record_text,
+};
 pub use work::{
-    Direction, Edit, Factory, FactoryStore, Handoff, Line, Move, Place, Removal, Unit, UnitFilter,
-    UnitState, UnitStore,
+    Direction, Edit, Entry, EntryError, EntryKind, Exit, ExitError, ExitKind, Factory,
+    FactoryStore, Handoff, Harness, HarnessInfo, Line, LineError, LineKind, Model, Move, Place,
+    Point, Removal, Revision, Unit, UnitFilter, UnitState, UnitStore, title_of,
 };
 #[cfg(feature = "mocks")]
 pub use work::{MockFactoryStore, MockUnitStore};

@@ -13,6 +13,7 @@ import {
 	shareSkill,
 	unshareSkill,
 	updateSkill,
+	verifySetupPassword,
 	listProviders,
 	attachmentUrl,
 	listAttachments,
@@ -204,6 +205,26 @@ describe('unit journal client', () => {
 		await expect(receiveRequest('f1', 'e1', { text: 'x' })).rejects.toMatchObject({
 			status: 409,
 			message: 'factory has no line'
+		});
+	});
+});
+
+describe('setup password client', () => {
+	it('posts the setup password alone to the verify route', async () => {
+		const fetch = reply(200, { verified: true });
+		vi.stubGlobal('fetch', fetch);
+		await expect(verifySetupPassword('s3cret')).resolves.toBeUndefined();
+		const [path, init] = fetch.mock.calls[0];
+		expect(path).toBe('/api/v1/setup/verify');
+		expect(init.method).toBe('POST');
+		expect(JSON.parse(init.body)).toEqual({ setup_password: 's3cret' });
+	});
+
+	it('rejects with the server message when the password is wrong', async () => {
+		vi.stubGlobal('fetch', reply(403, { error: 'invalid setup password' }));
+		await expect(verifySetupPassword('nope')).rejects.toMatchObject({
+			status: 403,
+			serverMessage: 'invalid setup password'
 		});
 	});
 });

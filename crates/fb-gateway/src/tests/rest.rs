@@ -1154,6 +1154,72 @@ async fn setup_creates_the_first_admin_once() {
 }
 
 #[tokio::test]
+async fn setup_verify_checks_the_first_password_alone() {
+    let app = TestApp::with(Options {
+        first_password: Some("s3cret".into()),
+        ..Options::default()
+    });
+    let attempt = |setup: &str| json!({ "setup_password": setup }).to_string();
+
+    let missing = app.post("/api/v1/setup/verify", "{}").await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+    assert_eq!(missing.error(), "setup_password is required");
+
+    let wrong = app.post("/api/v1/setup/verify", &attempt("nope")).await;
+    assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    assert_eq!(wrong.error(), "invalid setup password");
+
+    let right = app.post("/api/v1/setup/verify", &attempt("s3cret")).await;
+    assert_eq!(right.status, StatusCode::OK, "{}", right.text());
+    assert_eq!(right.json()["verified"], true);
+    assert!(app.store.lock().users.is_empty());
+}
+
+#[tokio::test]
+async fn setup_verify_is_unavailable_without_the_first_password() {
+    for first_password in [None, Some(String::new())] {
+        let app = TestApp::with(Options {
+            first_password,
+            ..Options::default()
+        });
+        let reply = app
+            .post("/api/v1/setup/verify", r#"{"setup_password":"x"}"#)
+            .await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            reply.error(),
+            "FORGEBOX_FIRST_PASSWORD not set \u{2014} cannot bootstrap"
+        );
+    }
+}
+
+#[tokio::test]
+async fn setup_verify_shares_the_lockout_and_stops_once_users_exist() {
+    let app = TestApp::with(Options {
+        first_password: Some("s3cret".into()),
+        ..Options::default()
+    });
+    let attempt = |setup: &str| json!({ "setup_password": setup }).to_string();
+    for _ in 0..5 {
+        let wrong = app.post("/api/v1/setup/verify", &attempt("nope")).await;
+        assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    }
+    let locked = app.post("/api/v1/setup/verify", &attempt("s3cret")).await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+
+    let done = TestApp::with(Options {
+        first_password: Some("s3cret".into()),
+        ..Options::default()
+    });
+    done.store
+        .lock()
+        .users
+        .push(user("ada@x.io", "right", false));
+    let reply = done.post("/api/v1/setup/verify", &attempt("s3cret")).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn setup_locks_after_repeated_wrong_passwords() {
     let app = TestApp::with(Options {
         first_password: Some("s3cret".into()),

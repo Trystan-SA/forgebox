@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { setupAccount } from '#lib/api/client';
+	import { setupAccount, verifySetupPassword } from '#lib/api/client';
 	import { auth, isAuthenticated } from '#lib/stores/auth';
 	import { goto } from '$app/navigation';
 	import { failureMessage } from '#lib/work/errors';
@@ -18,10 +18,26 @@
 		}
 	});
 
-	function handleNext(e: Event) {
+	async function handleNext(e: Event) {
 		e.preventDefault();
 		if (!setupPassword.trim()) return;
-		step = 'account';
+
+		loading = true;
+		error = null;
+
+		try {
+			await verifySetupPassword(setupPassword.trim());
+			step = 'account';
+		} catch (err) {
+			error = failureMessage('Cannot continue', err);
+		} finally {
+			loading = false;
+		}
+	}
+
+	function handleBack() {
+		error = null;
+		step = 'credentials';
 	}
 
 	async function handleSubmit(e: Event) {
@@ -61,16 +77,21 @@
 				<form onsubmit={handleNext}>
 					<label class="field">
 						<span>Setup password</span>
-						<input type="password" bind:value={setupPassword} required />
+						<input type="password" bind:value={setupPassword} disabled={loading} required />
 					</label>
 
-					<button type="submit" class="btn-primary submit-btn">
-						Continue
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6" /></svg>
+					<button type="submit" class="btn-primary submit-btn" disabled={loading}>
+						{#if loading}
+							<span class="spinner"></span>
+							Checking
+						{:else}
+							Continue
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6" /></svg>
+						{/if}
 					</button>
 				</form>
 			{:else}
-				<button class="back-btn" onclick={() => (step = 'credentials')}>
+				<button class="back-btn" onclick={handleBack}>
 					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6" /></svg>
 					Back
 				</button>

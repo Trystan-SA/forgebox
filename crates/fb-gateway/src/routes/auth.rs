@@ -3,6 +3,7 @@ use std::time::Instant;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use fb_sdk::UserRecord;
 use serde::Deserialize;
 use serde_json::json;
@@ -109,24 +110,25 @@ fn secrets_equal(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResult {
+async fn open_setup(state: &AppState) -> Result<String, Response> {
     let deps = &state.deps;
-    let count = deps
-        .store
-        .count_users()
-        .await
-        .map_err(|err| ApiError::internal("failed to check user count", &err))?;
+    let count =
+        deps.store.count_users().await.map_err(|err| {
+            ApiError::internal("failed to check user count", &err).into_response()
+        })?;
     if count > 0 {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "setup already completed \u{2014} users exist",
-        ));
+        )
+        .into_response());
     }
     let Some(setup_password) = deps.first_password.as_deref().filter(|p| !p.is_empty()) else {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "FORGEBOX_FIRST_PASSWORD not set \u{2014} cannot bootstrap",
-        ));
+        )
+        .into_response());
     };
 
     if let Err(retry_after) = state.setup_guard.check(Instant::now()) {
@@ -138,8 +140,48 @@ pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResu
             header::RETRY_AFTER,
             HeaderValue::from(retry_after.as_secs().max(1)),
         );
-        return Ok(response);
+        return Err(response);
     }
+    Ok(setup_password.to_owned())
+}
+
+fn check_setup_password(state: &AppState, given: &str, expected: &str) -> Result<(), ApiError> {
+    if secrets_equal(given, expected) {
+        return Ok(());
+    }
+    state.setup_guard.record_failure(Instant::now());
+    tracing::warn!("setup attempted with an invalid setup password");
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        "invalid setup password",
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SetupVerify {
+    #[serde(default, deserialize_with = "nullable")]
+    setup_password: String,
+}
+
+pub(super) async fn setup_verify(State(state): State<AppState>, body: Bytes) -> ApiResult {
+    let expected = match open_setup(&state).await {
+        Ok(expected) => expected,
+        Err(response) => return Ok(response),
+    };
+    let req: SetupVerify = decode_body(&body)?;
+    if req.setup_password.is_empty() {
+        return Err(ApiError::bad_request("setup_password is required"));
+    }
+    check_setup_password(&state, &req.setup_password, &expected)?;
+    Ok(json_response(StatusCode::OK, &json!({ "verified": true })))
+}
+
+pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResult {
+    let deps = &state.deps;
+    let setup_password = match open_setup(&state).await {
+        Ok(expected) => expected,
+        Err(response) => return Ok(response),
+    };
 
     let req: Setup = decode_body(&body)?;
     if req.name.is_empty()
@@ -151,14 +193,7 @@ pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResu
             "name, email, password, and setup_password are required",
         ));
     }
-    if !secrets_equal(&req.setup_password, setup_password) {
-        state.setup_guard.record_failure(Instant::now());
-        tracing::warn!("setup attempted with an invalid setup password");
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "invalid setup password",
-        ));
-    }
+    check_setup_password(&state, &req.setup_password, &setup_password)?;
 
     let password = req.password;
     let hash = tokio::task::spawn_blocking(move || fb_auth::hash_password(&password))

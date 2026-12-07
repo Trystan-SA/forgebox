@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type {
 		EntryForm,
-		EntryKind,
 		FactoryEntry,
 		FactoryExit,
 		FactoryLine,
@@ -14,7 +13,6 @@
 		Skill
 	} from '#lib/api/types';
 	import {
-		ENTRY_KINDS,
 		MAX_ENTRY_NAME,
 		MAX_LINE_BODY,
 		entryProblem,
@@ -62,7 +60,6 @@
 		onrename: (pick: Pick, name: string) => void;
 		onmove: (lineId: string, step: -1 | 1) => void;
 		onremove: (pick: Pick) => void;
-		onaddinput: (lineId: string, kind: EntryKind) => void;
 		onaddskill: (lineId: string, skill: Skill, share: boolean) => void;
 		onremoveskill: (lineId: string, skill: LineSkill) => void;
 		onclose: () => void;
@@ -83,7 +80,6 @@
 		onrename,
 		onmove,
 		onremove,
-		onaddinput,
 		onaddskill,
 		onremoveskill,
 		onclose
@@ -150,12 +146,6 @@
 		if (target.kind === 'line') return { kind: 'line', id: target.line.automation_id };
 		if (target.kind === 'entry') return { kind: 'entry', id: target.entry.id };
 		return { kind: 'exit', id: target.exit.id };
-	}
-
-	function addInput(event: Event & { currentTarget: HTMLSelectElement }) {
-		const kind = event.currentTarget.value as EntryKind;
-		event.currentTarget.value = '';
-		if (kind && target.kind === 'line') onaddinput(target.line.automation_id, kind);
 	}
 </script>
 
@@ -319,16 +309,6 @@
 					<p class="panel__note">Save the factory to add skills.</p>
 				{/if}
 			</div>
-
-			<div class="panel__field">
-				<label for="node-input">Add an input</label>
-				<select id="node-input" onchange={addInput}>
-					<option value="">Choose a kind</option>
-					{#each ENTRY_KINDS as k (k.kind)}
-						<option value={k.kind}>{k.label}</option>
-					{/each}
-				</select>
-			</div>
 		{/if}
 	</div>
 
@@ -449,7 +429,6 @@
 				color: $neutral-700;
 			}
 
-			select,
 			textarea { @include input-base; }
 		}
 

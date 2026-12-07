@@ -34,6 +34,8 @@ import {
 	lineProblem,
 	placeEntries,
 	withLine,
+	withLineChained,
+	withLineDropped,
 	withLineMoved,
 	withoutEntry,
 	withoutLine,
@@ -221,6 +223,71 @@ describe('lines', () => {
 	] as const)('moves %s by %i', (id, step, order) => {
 		const moved = withLineMoved(draftOf(factory), id, step);
 		expect(moved.lines.map((l) => l.automation_id)).toEqual(order);
+	});
+
+	it.each([
+		['a1', 'a3', ['a1', 'a3', 'a2']],
+		['a2', 'a1', ['a2', 'a1', 'a3']],
+		['a3', 'a1', ['a2', 'a3', 'a1']],
+		['a1', 'a2', ['a1', 'a2', 'a3']],
+		['a1', 'ghost', ['a1', 'a2', 'a3']],
+		['ghost', 'a1', ['a1', 'a2', 'a3']]
+	] as const)('chains %s to %s by putting the second right after the first', (anchor, id, order) => {
+		expect(withLineChained(draftOf(factory), anchor, id).lines.map((l) => l.automation_id)).toEqual(order);
+	});
+
+	it('chains a line to a router through its otherwise, keeping the order', () => {
+		const withRouter = withCustomLine(draftOf(factory), 'router');
+		const router = withRouter.lines[withRouter.lines.length - 1].automation_id;
+		const chained = withLineChained(withRouter, router, 'a1');
+		expect(chained.lines.map((l) => l.automation_id)).toEqual(withRouter.lines.map((l) => l.automation_id));
+		expect(chained.lines.find((l) => l.automation_id === router)?.router?.otherwise).toEqual(['a1']);
+	});
+
+	it('swaps the places of the two lines it swaps in the order', () => {
+		const spots = {
+			'line:a1': { x: 48, y: 120 },
+			'line:a2': { x: 288, y: 120 },
+			'line:a3': { x: 528, y: 120 }
+		};
+		const moved = withLineMoved(draftOf(factory), 'a2', -1, spots);
+		expect(moved.lines.map((l) => [l.automation_id, l.at])).toEqual([
+			['a2', { x: 48, y: 120 }],
+			['a1', { x: 288, y: 120 }],
+			['a3', null]
+		]);
+	});
+
+	it('swaps places with the following line too', () => {
+		const spots = { 'line:a1': { x: 48, y: 120 }, 'line:a2': { x: 288, y: 120 } };
+		const moved = withLineMoved(draftOf(factory), 'a1', 1, spots);
+		expect(moved.lines.map((l) => [l.automation_id, l.at])).toEqual([
+			['a2', { x: 48, y: 120 }],
+			['a1', { x: 288, y: 120 }],
+			['a3', null]
+		]);
+	});
+
+	it('moves nothing when there is no line to swap with', () => {
+		const spots = { 'line:a1': { x: 48, y: 120 } };
+		expect(withLineMoved(draftOf(factory), 'a1', -1, spots)).toEqual(draftOf(factory));
+	});
+
+	it.each([
+		['to the right of the next line', 'a1', 300, ['a2', 'a1', 'a3']],
+		['to the right of every line', 'a1', 900, ['a2', 'a3', 'a1']],
+		['to the left of the previous line', 'a3', 10, ['a3', 'a1', 'a2']],
+		['between its neighbours', 'a2', 300, ['a1', 'a2', 'a3']],
+		['past nothing', 'a1', 60, ['a1', 'a2', 'a3']]
+	])('puts a line dropped %s in that place in the order', (_name, id, x, order) => {
+		const spots = {
+			'line:a1': { x: 48, y: 120 },
+			'line:a2': { x: 288, y: 120 },
+			'line:a3': { x: 528, y: 120 }
+		};
+		const dropped = withLineDropped(draftOf(factory), id, { x, y: 120 }, spots);
+		expect(dropped.lines.map((l) => l.automation_id)).toEqual(order);
+		expect(dropped.lines.find((l) => l.automation_id === id)?.at).toEqual({ x, y: 120 });
 	});
 
 	it('offers the automations that are not lines yet', () => {

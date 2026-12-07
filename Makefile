@@ -38,7 +38,8 @@ build:
 
 dev:
 	@bash scripts/open-browser.sh http://localhost:3000 & \
-	opener=$$!; trap 'kill $$opener 2>/dev/null' EXIT; \
+	opener=$$!; bash scripts/dev-sync.sh & syncer=$$!; \
+	trap 'kill $$opener $$syncer 2>/dev/null' EXIT; \
 	docker compose -f docker-compose.dev.yml up --build backend dashboard
 
 dev-watch:

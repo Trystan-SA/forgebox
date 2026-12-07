@@ -18,6 +18,7 @@ import type {
 } from '#lib/api/types';
 
 import { cleanedForm, formProblem } from '#lib/work/form';
+import { keyOf } from '#lib/work/layout';
 import type { Edge } from '#lib/work/flow';
 import { cleanRouter, newRouter, withLinkCut as cutLink, withTargetAdded, routerProblem, withMode, withTargetsRemoved } from '#lib/work/router';
 
@@ -388,13 +389,54 @@ export function withoutLine(draft: Draft, automationId: string): Draft {
 	};
 }
 
-export function withLineMoved(draft: Draft, automationId: string, step: -1 | 1): Draft {
+export function withLineDropped(draft: Draft, automationId: string, at: Spot, spots: Record<string, Spot>): Draft {
+	const moved = withMoved(draft, { kind: 'line', id: automationId }, at);
+	const dropped = moved.lines.find((l) => l.automation_id === automationId);
+	if (!dropped) return moved;
+	const others = moved.lines.filter((l) => l.automation_id !== automationId);
+	const before = others.filter((l) => {
+		const spot = spots[keyOf('line', l.automation_id)];
+		return spot !== undefined && spot.x < at.x;
+	}).length;
+	const lines = [...others.slice(0, before), dropped, ...others.slice(before)];
+	return { ...moved, lines };
+}
+
+export function withLineMoved(
+	draft: Draft,
+	automationId: string,
+	step: -1 | 1,
+	spots: Record<string, Spot> = {}
+): Draft {
 	const from = draft.lines.findIndex((l) => l.automation_id === automationId);
 	const to = from + step;
 	if (from < 0 || to < 0 || to >= draft.lines.length) return draft;
 	const lines = [...draft.lines];
+	const here = spots[keyOf('line', lines[from].automation_id)];
+	const there = spots[keyOf('line', lines[to].automation_id)];
 	[lines[from], lines[to]] = [lines[to], lines[from]];
+	if (here && there) {
+		lines[from] = { ...lines[from], at: { ...here } };
+		lines[to] = { ...lines[to], at: { ...there } };
+	}
 	return { ...draft, lines };
+}
+
+export function withLineChained(draft: Draft, anchorId: string, id: string): Draft {
+	const anchor = draft.lines.find((l) => l.automation_id === anchorId);
+	const line = draft.lines.find((l) => l.automation_id === id);
+	if (!anchor || !line || anchorId === id) return draft;
+	if (anchor.router) {
+		return {
+			...draft,
+			lines: draft.lines.map((l) =>
+				l.automation_id === anchorId && l.router ? { ...l, router: withTargetAdded(l.router, '', id) } : l
+			)
+		};
+	}
+	const rest = draft.lines.filter((l) => l.automation_id !== id);
+	const at = rest.findIndex((l) => l.automation_id === anchorId) + 1;
+	return { ...draft, lines: [...rest.slice(0, at), line, ...rest.slice(at)] };
 }
 
 export function addable(draft: Draft, automations: Automation[]): Automation[] {

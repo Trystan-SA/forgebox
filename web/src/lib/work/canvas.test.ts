@@ -7,14 +7,16 @@ import {
 	clampPan,
 	keyDelta,
 	canLink,
-	categoryFor,
+	categoriesFor,
 	marqueeBox,
 	marqueeHits,
 	pickOfKey,
 	toggled,
 	panBy,
+	placeAt,
 	samePick,
 	search,
+	snapToGrid,
 	sections,
 	wheelDelta
 } from './canvas';
@@ -163,16 +165,16 @@ describe('samePick', () => {
 	});
 });
 
-describe('categoryFor', () => {
+describe('categoriesFor', () => {
 	it.each([
-		['entry', 'out', 'Agent'],
-		['line', 'out', 'Output'],
-		['line', 'in', 'Input'],
-		['exit', 'in', 'Agent'],
-		['entry', 'in', null],
-		['exit', 'out', null]
-	] as const)('offers %s %s as %s', (kind, side, expected) => {
-		expect(categoryFor(kind, side)).toBe(expected);
+		['entry', 'out', ['Agent']],
+		['line', 'out', ['Agent', 'Output']],
+		['line', 'in', ['Input']],
+		['exit', 'in', ['Agent']],
+		['entry', 'in', []],
+		['exit', 'out', []]
+	] as const)('offers %s %s as %j', (kind, side, expected) => {
+		expect(categoriesFor(kind, side)).toEqual(expected);
 	});
 });
 
@@ -227,5 +229,33 @@ describe('toggled', () => {
 		const b = { kind: 'line', id: 'a1' } as const;
 		expect(toggled([a], b)).toEqual([a, b]);
 		expect(toggled([a, b], a)).toEqual([b]);
+	});
+});
+
+describe('placeAt', () => {
+	const node = { w: 192, h: 56 };
+
+	it.each([
+		['centres the node on the point', { x: 400, y: 250 }, { x: 0, y: 0 }, { x: 304, y: 222 }],
+		['follows a view moved to the left', { x: 400, y: 250 }, { x: -100, y: 0 }, { x: 404, y: 222 }],
+		['follows a view moved down', { x: 400, y: 250 }, { x: 0, y: 40 }, { x: 304, y: 182 }],
+		['works left of the origin', { x: 10, y: 10 }, { x: 0, y: 0 }, { x: -86, y: -18 }],
+		['rounds to whole pixels', { x: 100.4, y: 100.6 }, { x: 0, y: 0 }, { x: 4, y: 73 }]
+	])('%s', (_name, point, pan, expected) => {
+		expect(placeAt(point, pan, node)).toEqual(expected);
+	});
+});
+
+describe('snapToGrid', () => {
+	it.each([
+		['keeps a point on the grid', { x: 48, y: 72 }, { x: 48, y: 72 }],
+		['rounds down below the middle', { x: 35, y: 11 }, { x: 24, y: 0 }],
+		['rounds up from the middle', { x: 36, y: 12 }, { x: 48, y: 24 }],
+		['snaps negative coordinates', { x: -13, y: -37 }, { x: -24, y: -48 }],
+		['never returns negative zero', { x: -5, y: 5 }, { x: 0, y: 0 }]
+	])('%s', (_name, point, expected) => {
+		const snapped = snapToGrid(point);
+		expect(snapped.x + 0).toBe(expected.x);
+		expect(snapped.y + 0).toBe(expected.y);
 	});
 });

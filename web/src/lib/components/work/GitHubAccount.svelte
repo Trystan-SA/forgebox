@@ -5,9 +5,15 @@
 	import { githubStore, loadGitHub, refreshGitHub } from '#lib/stores/github.svelte';
 	import type { Wait } from '#lib/work/device';
 	import { afterAnswer, afterFailure, expiryMinutes, pollDelay } from '#lib/work/device';
-	import { STATE_KEY, manifest, randomHex, registrationUrl, validOrganisation } from '#lib/work/github';
+	import { STATE_KEY, canConnect, manifest, randomHex, registrationUrl, validOrganisation } from '#lib/work/github';
 	import { describeError, failureMessage } from '#lib/work/errors';
 	import LoadError from '#lib/components/LoadError.svelte';
+
+	interface Props {
+		manage?: boolean;
+	}
+
+	let { manage = false }: Props = $props();
 
 	let device = $state<GitHubDevice | null>(null);
 	let wait: Wait = { interval: 0, failures: 0 };
@@ -19,6 +25,7 @@
 	let ticket = $state({ state: '', manifest: '' });
 
 	const linked = $derived(githubStore.apps.length > 0 || githubStore.connections.length > 0);
+	const connectable = $derived(canConnect(linked, manage));
 	const owner = $derived(organisation.trim());
 	const personal = $derived(registrationUrl('', ticket.state));
 	const registration = $derived(registrationUrl(owner, ticket.state));
@@ -116,7 +123,7 @@
 			<p class="account__error">{githubError}</p>
 		{/if}
 
-		{#if githubStore.shared?.available}
+		{#if connectable && githubStore.shared?.available}
 			{#if device}
 				<div class="account__device">
 					<p>
@@ -132,7 +139,7 @@
 					Connect GitHub
 				</button>
 			{/if}
-		{:else}
+		{:else if connectable}
 			<form method="post" action={personal} onsubmit={(event) => leave(event, false)}>
 				<input type="hidden" name="manifest" value={ticket.manifest} />
 				<button type="submit" class={linked ? 'btn-secondary' : 'btn-primary'} disabled={ticket.state === ''}>

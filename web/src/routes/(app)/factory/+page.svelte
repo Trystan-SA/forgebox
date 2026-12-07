@@ -36,7 +36,9 @@
 		withExitNamed,
 		withLine,
 		withLineEdited,
+		withLineChained,
 		withLineMoved,
+		withLineDropped,
 		withMoved,
 		withoutEntry,
 		withoutExit,
@@ -69,8 +71,8 @@
 	import { pastRequests, testEntries, type Body } from '#lib/work/replay';
 	import FactoryGraph from '#lib/components/work/FactoryGraph.svelte';
 	import NodePanel, { type Target } from '#lib/components/work/NodePanel.svelte';
-	import { toggled, type Addition, type Origin, type Pick } from '#lib/work/canvas';
-	import { factoryStore, loadFactories } from '#lib/stores/factories.svelte';
+	import { snapToGrid, toggled, type Addition, type Origin, type Pick } from '#lib/work/canvas';
+	import { factoryStore, loadFactories, openNewFactory } from '#lib/stores/factories.svelte';
 	import { shownFactory } from '#lib/work/nav';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
@@ -186,7 +188,10 @@
 
 	$effect(() => {
 		if (!loading && !draft && factory && page.url.searchParams.has('edit')) {
-			void startEditing();
+			const addNode = page.url.searchParams.has('node');
+			void startEditing().then(() => {
+				if (addNode) canvas?.openAt({ x: window.innerWidth / 2 - 120, y: window.innerHeight / 3 });
+			});
 			void goto(`/factory?factory=${factory.id}`, { replaceState: true });
 		}
 	});
@@ -270,7 +275,7 @@
 		await loadHarnesses();
 	}
 
-	async function add(addition: Addition, lineId = '', origin: Origin | null = null) {
+	async function add(addition: Addition, lineId = '', origin: Origin | null = null, spot?: Spot) {
 		await ensureDraft();
 		change((d) => {
 			if (addition.kind === 'entry') return withEntry(d, addition.entry, lineId);
@@ -283,16 +288,23 @@
 		const added = lastAdded(addition.kind);
 		selection = added ? [added] : [];
 		if (origin && added) await settle(origin, added);
+		else if (spot && added) change((d) => withMoved(d, added, spot));
 	}
 
 	async function settle(origin: Origin, node: Pick) {
 		const kind: NodeKind = node.kind;
 		const size = SIZE[kind];
-		const spot = clampSpot({
-			x: origin.side === 'out' ? origin.spot.x + 16 : origin.spot.x - size.w - 16,
-			y: origin.spot.y - size.h / 2
-		});
+		const spot = clampSpot(
+			snapToGrid({
+				x: origin.side === 'out' ? origin.spot.x + 16 : origin.spot.x - size.w - 16,
+				y: origin.spot.y - size.h / 2
+			})
+		);
 		change((d) => withMoved(d, node, spot));
+		if (node.kind === 'line' && origin.from.kind === 'line') {
+			change((d) => withLineChained(d, origin.from.id, node.id));
+			return;
+		}
 		change((d) => withLink(d, origin.from, node) ?? d);
 	}
 
@@ -323,8 +335,10 @@
 	}
 
 	async function moveNode(pick: Pick, spot: Spot) {
+		if (!factory) return;
+		if (!draft) draft = draftOf(factory);
+		change((d) => (pick.kind === 'line' ? withLineDropped(d, pick.id, spot, spots) : withMoved(d, pick, spot)));
 		await ensureDraft();
-		change((d) => withMoved(d, pick, spot));
 	}
 
 	async function rename(pick: Pick, name: string) {
@@ -334,7 +348,7 @@
 
 	async function moveLine(id: string, step: -1 | 1) {
 		await ensureDraft();
-		change((d) => withLineMoved(d, id, step));
+		change((d) => withLineMoved(d, id, step, spots));
 	}
 
 	function removeNode(pick: Pick) {
@@ -586,6 +600,20 @@
 			busy = false;
 		}
 	}
+
+	let firstName = $state('');
+	let creating = $state(false);
+
+	async function createNamed() {
+		const name = firstName.trim();
+		if (!name || creating) return;
+		creating = true;
+		try {
+			if (await openNewFactory(name, true)) firstName = '';
+		} finally {
+			creating = false;
+		}
+	}
 </script>
 
 <svelte:window {onkeydown} />
@@ -596,7 +624,39 @@
 	{:else if error}
 		<p class="factory__error">{error}</p>
 	{:else if !factory}
-		<p class="factory__note">No factory yet. Add one with + in the side panel.</p>
+		<section class="board" aria-label="Factory">
+			<div class="board__main">
+				<div class="board__canvas">
+					<FactoryCanvas
+						addable={[]}
+						onadd={() => {}}
+						onprepare={() => {}}
+						empty
+						{bounds}
+						home={start}
+						nodes={[]}
+						onclear={() => {}}
+						onmarquee={() => {}}
+						onnode={() => {}}
+						onstart={createNamed}
+						startDisabled={creating || !firstName.trim()}
+					>
+						{#snippet children()}{/snippet}
+						{#snippet naming()}
+							<label for="factory-name">Name</label>
+							<input
+								id="factory-name"
+								bind:value={firstName}
+								onkeydown={(event) => event.key === 'Enter' && createNamed()}
+								placeholder="Product factory"
+								autocomplete="off"
+								disabled={creating}
+							/>
+						{/snippet}
+					</FactoryCanvas>
+				</div>
+			</div>
+		</section>
 	{:else}
 		{#if skillsError}
 			<div class="factory__alert">
@@ -633,6 +693,7 @@
 						onadd={add}
 						onprepare={loadAutomations}
 						empty={blank}
+						starts={false}
 						{bounds}
 						home={start}
 						{nodes}
@@ -699,7 +760,6 @@
 						others={otherLines}
 						onmove={moveLine}
 						onremove={removeNode}
-						onaddinput={(lineId, kind) => add({ kind: 'entry', entry: kind }, lineId)}
 						onaddskill={addSkill}
 						onremoveskill={removeSkill}
 						onreceive={receivable ? receive : null}

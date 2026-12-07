@@ -1,16 +1,15 @@
 <script lang="ts">
-	import { setupAccount } from '#lib/api/client';
+	import { setupAccount, verifySetupPassword } from '#lib/api/client';
 	import { auth, isAuthenticated } from '#lib/stores/auth';
 	import { goto } from '$app/navigation';
-	import { failureMessage } from '#lib/work/errors';
+	import { accountFailure, backStep, FIRST_STEP, verifyStep } from '#lib/work/setup';
 
 	let name = $state('');
 	let email = $state('');
 	let password = $state('');
 	let setupPassword = $state('');
-	let error = $state<string | null>(null);
+	let flow = $state(FIRST_STEP);
 	let loading = $state(false);
-	let step = $state<'credentials' | 'account'>('credentials');
 
 	$effect(() => {
 		if ($isAuthenticated) {
@@ -18,10 +17,18 @@
 		}
 	});
 
-	function handleNext(e: Event) {
+	async function handleNext(e: Event) {
 		e.preventDefault();
-		if (!setupPassword.trim()) return;
-		step = 'account';
+		loading = true;
+		try {
+			flow = await verifyStep(flow, setupPassword, verifySetupPassword);
+		} finally {
+			loading = false;
+		}
+	}
+
+	function handleBack() {
+		flow = backStep();
 	}
 
 	async function handleSubmit(e: Event) {
@@ -29,18 +36,18 @@
 		if (!name.trim() || !email.trim() || !password.trim()) return;
 
 		loading = true;
-		error = null;
+		flow = { ...flow, error: null };
 
 		try {
 			await setupAccount({
 				name: name.trim(),
 				email: email.trim(),
 				password: password.trim(),
-				setup_password: setupPassword.trim()
+				setup_password: setupPassword
 			});
 			await auth.login(email.trim(), password.trim());
 		} catch (err) {
-			error = failureMessage('Setup not finished', err);
+			flow = accountFailure(flow, err);
 		} finally {
 			loading = false;
 		}
@@ -50,34 +57,39 @@
 <div class="setup">
 	<div class="form-panel">
 		<div class="form-wrap">
-			{#if step === 'credentials'}
+			{#if flow.step === 'password'}
 				<h2>First-time setup</h2>
 				<p class="subtitle">Enter the setup password from your server configuration.</p>
 
-				{#if error}
-					<div class="error-msg">{error}</div>
+				{#if flow.error}
+					<div class="error-msg">{flow.error}</div>
 				{/if}
 
 				<form onsubmit={handleNext}>
 					<label class="field">
 						<span>Setup password</span>
-						<input type="password" bind:value={setupPassword} required />
+						<input type="password" bind:value={setupPassword} disabled={loading} required />
 					</label>
 
-					<button type="submit" class="btn-primary submit-btn">
-						Continue
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6" /></svg>
+					<button type="submit" class="btn-primary submit-btn" disabled={loading}>
+						{#if loading}
+							<span class="spinner"></span>
+							Checking
+						{:else}
+							Continue
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6" /></svg>
+						{/if}
 					</button>
 				</form>
 			{:else}
-				<button class="back-btn" onclick={() => (step = 'credentials')}>
+				<button class="back-btn" onclick={handleBack}>
 					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6" /></svg>
 					Back
 				</button>
 				<h2>Create admin account</h2>
 
-				{#if error}
-					<div class="error-msg">{error}</div>
+				{#if flow.error}
+					<div class="error-msg">{flow.error}</div>
 				{/if}
 
 				<form onsubmit={handleSubmit}>

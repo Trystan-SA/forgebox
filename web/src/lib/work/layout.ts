@@ -13,15 +13,14 @@ export interface Rect extends Spot {
 export type NodeKind = 'entry' | 'line' | 'exit';
 
 export const SIZE: Record<NodeKind, { w: number; h: number }> = {
-	entry: { w: 192, h: 36 },
-	line: { w: 192, h: 56 },
-	exit: { w: 208, h: 36 }
+	entry: { w: 192, h: 48 },
+	line: { w: 192, h: 72 },
+	exit: { w: 216, h: 48 }
 };
 
-const MARGIN = 32;
-const STACK = 44;
+const MARGIN = 48;
+const STACK = 72;
 const LINK_GAP = 48;
-const ROOM = 28;
 const EXIT_GAP = 48;
 const FAR = 100000;
 const PADDING = 160;
@@ -54,7 +53,7 @@ export function layoutOf(
 		exitsOf.set(id, [...(exitsOf.get(id) ?? []), exit]);
 	}
 	const deepest = Math.max(0, ...[...entriesOf.values()].map((list) => list.length));
-	const lineY = MARGIN + deepest * STACK + (deepest > 0 ? ROOM : 0);
+	const lineY = MARGIN + deepest * STACK;
 
 	const spots: Record<string, Spot> = {};
 	let x = MARGIN;
@@ -70,7 +69,7 @@ export function layoutOf(
 		const fed = entriesOf.get(line.automation_id) ?? [];
 		if (fed.length > 0) {
 			fed.forEach((entry, index) => {
-				spots[keyOf('entry', entry.id)] = { x, y: lineY - 8 - (fed.length - index) * STACK };
+				spots[keyOf('entry', entry.id)] = { x, y: lineY - (fed.length - index) * STACK };
 			});
 			x += SIZE.entry.w + LINK_GAP;
 		}
@@ -142,7 +141,8 @@ export function portOf(kind: NodeKind, spot: Spot, side: 'in' | 'out'): Spot {
 }
 
 export function pathBetween(from: Spot, to: Spot): string {
-	const handle = Math.max(48, Math.abs(to.x - from.x) / 2);
+	const dx = to.x - from.x;
+	const handle = dx >= 0 ? dx / 2 : Math.min(-dx / 2, Math.max(24, Math.abs(to.y - from.y) / 2));
 	return `M${from.x} ${from.y} C${from.x + handle} ${from.y} ${to.x - handle} ${to.y} ${to.x} ${to.y}`;
 }
 

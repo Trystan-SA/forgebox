@@ -5,6 +5,12 @@
 	import { canAddProject, repositoryLabel } from '#lib/work/projects';
 	import { moveIndex } from '#lib/work/picker';
 
+	interface Props {
+		inverse?: boolean;
+	}
+
+	let { inverse = false }: Props = $props();
+
 	let open = $state(false);
 	let root = $state<HTMLElement | null>(null);
 	let trigger = $state<HTMLButtonElement | null>(null);
@@ -50,7 +56,7 @@
 
 <svelte:window onclick={outside} />
 
-<div class="switcher" bind:this={root} {onkeydown} role="presentation">
+<div class="switcher" class:switcher--inverse={inverse} bind:this={root} {onkeydown} role="presentation">
 	<button
 		bind:this={trigger}
 		type="button"
@@ -68,17 +74,17 @@
 
 	{#if open}
 		<div class="switcher__menu">
-			<div class="switcher__head">
-				{#if canAddProject($userRole)}
-					<a href="/settings?tab=projects" class="switcher__add" aria-label="Add project" title="Add project" onclick={() => (open = false)}>
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-							<line x1="12" y1="5" x2="12" y2="19" />
-							<line x1="5" y1="12" x2="19" y2="12" />
-						</svg>
-					</a>
-				{/if}
+			{#if canAddProject($userRole)}
+				<a href="/settings?tab=projects" class="switcher__add" onclick={() => (open = false)}>
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<line x1="12" y1="5" x2="12" y2="19" />
+						<line x1="5" y1="12" x2="19" y2="12" />
+					</svg>
+					Add project
+				</a>
+			{:else}
 				<span class="switcher__caption">Projects</span>
-			</div>
+			{/if}
 			<ul class="switcher__list">
 				{#each projectStore.projects as project, index (project.id)}
 					<li>
@@ -140,6 +146,33 @@
 				flex-shrink: 0;
 				color: $neutral-500;
 			}
+		}
+
+		&--inverse {
+			width: 100%;
+		}
+
+		&--inverse &__button {
+			width: 100%;
+			color: $neutral-100;
+
+			&:hover,
+			&[aria-expanded='true'] {
+				background: rgba(255, 255, 255, 0.08);
+			}
+
+			svg {
+				color: $neutral-400;
+			}
+		}
+
+		&--inverse &__menu {
+			right: 0;
+			min-width: 0;
+		}
+
+		&--inverse &__name {
+			max-width: none;
 		}
 
 		&__name {
@@ -222,40 +255,43 @@
 			color: $primary-600;
 		}
 
-		&__head {
-			display: flex;
-			align-items: center;
-			gap: $space-2;
-			padding: $space-1 $space-2 $space-2 $space-1;
-			margin-bottom: $space-1;
-			border-bottom: 1px solid $neutral-200;
-		}
-
 		&__caption {
+			display: block;
+			padding: $space-1 $space-3 $space-2;
+			margin-bottom: $space-1;
 			font-size: 11px;
 			font-weight: $font-semibold;
 			letter-spacing: 0.04em;
 			text-transform: uppercase;
 			color: $neutral-500;
+			border-bottom: 1px solid $neutral-200;
 		}
 
 		&__add {
-			@include flex-center;
-			width: 2rem;
-			height: 2rem;
-			flex-shrink: 0;
-			color: $neutral-500;
-			border-radius: $radius-lg;
-			transition: background $transition-fast, color $transition-fast;
+			display: flex;
+			align-items: center;
+			gap: $space-2;
+			padding: $space-2 $space-3;
+			margin-bottom: $space-1;
+			font-size: $text-sm;
+			font-weight: $font-medium;
+			color: $primary-600;
+			text-decoration: none;
+			border-bottom: 1px solid $neutral-200;
+			border-radius: $radius-lg $radius-lg 0 0;
+			transition: background $transition-fast;
+
+			svg {
+				flex-shrink: 0;
+			}
 
 			&:hover {
-				color: $primary-600;
 				background: $neutral-100;
 			}
 
 			&:focus-visible {
 				outline: 2px solid $primary-500;
-				outline-offset: 2px;
+				outline-offset: -2px;
 			}
 		}
 	}

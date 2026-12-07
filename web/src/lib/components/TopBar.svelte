@@ -2,11 +2,21 @@
 	import { page } from '$app/state';
 	import ProjectSwitcher from '#lib/components/work/ProjectSwitcher.svelte';
 
+	interface Props {
+		project?: boolean;
+	}
+
+	let { project = true }: Props = $props();
+
 	const onWorkbench = $derived(page.url.pathname.startsWith('/workbench'));
 </script>
 
 <header class="topbar">
-	<ProjectSwitcher />
+	{#if project}
+		<ProjectSwitcher />
+	{:else}
+		<span></span>
+	{/if}
 
 	<nav class="topbar__modes" aria-label="Mode">
 		<a href="/workbench" class="topbar__mode" class:topbar__mode--on={onWorkbench} aria-current={onWorkbench ? 'page' : undefined}>

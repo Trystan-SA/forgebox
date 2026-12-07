@@ -1,18 +1,19 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { afterNavigate, goto } from '$app/navigation';
+	import { afterNavigate } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import Gate from '#lib/components/Gate.svelte';
 	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
 	import Sidebar from '#lib/components/Sidebar.svelte';
 	import StatusBar from '#lib/components/StatusBar.svelte';
+	import ProjectSwitcher from '#lib/components/work/ProjectSwitcher.svelte';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import { userRole } from '#lib/stores/auth';
 	import { projectStore, loadProjects } from '#lib/stores/projects.svelte';
 	import { canAddProject } from '#lib/work/projects';
 	import { rememberLocation } from '#lib/work/settingsReturn';
-	import { factoryStore, loadFactories, addFactory } from '#lib/stores/factories.svelte';
+	import { factoryStore, loadFactories, openNewFactory } from '#lib/stores/factories.svelte';
 	import { factoryLinks } from '#lib/work/nav';
 	import { loadProviders } from '#lib/stores/providers.svelte';
 	import { loadGitHub } from '#lib/stores/github.svelte';
@@ -29,6 +30,7 @@
 
 	const isWorkbench = $derived(page.url.pathname.startsWith('/workbench'));
 	const isSettings = $derived(page.url.pathname.startsWith('/settings'));
+	const showSidebar = $derived(!isWorkbench && !isSettings);
 	const isEditor = $derived(
 		/^\/apps\/new$/.test(page.url.pathname) ||
 		/^\/apps\/[^/]+$/.test(page.url.pathname)
@@ -73,19 +75,6 @@
 		}
 	});
 
-	async function newFactory(name: string): Promise<boolean> {
-		const projectId = projectStore.selectedId;
-		if (!projectId) return false;
-		try {
-			const created = await addFactory(projectId, name);
-			await goto(`/factory?factory=${created.id}&edit`);
-			return true;
-		} catch (err) {
-			pushToast(failureMessage('Factory not created', err), 'error', 5000);
-			return false;
-		}
-	}
-
 	const navGroups = $derived([
 		{
 			label: 'Overview',
@@ -94,7 +83,7 @@
 					name: 'Factory', href: '/factory',
 					icon: 'M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5',
 					children: factoryLinks(factoryStore.factories, page.url.pathname, page.url.searchParams.get('factory')),
-					add: { label: 'New factory', placeholder: 'Product factory', onadd: newFactory }
+					add: { label: 'New factory', placeholder: 'Product factory', onadd: openNewFactory }
 				},
 				{ name: 'Dashboard', href: '/dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0h4' }
 			]
@@ -130,14 +119,21 @@
 			{/if}
 		</Gate>
 	{:else}
-		{#if !isSettings}
+		{#if !isSettings && !showSidebar}
 			<TopBar />
 		{/if}
 		<div class="layout__body">
-			{#if !isWorkbench && !isSettings}
-				<Sidebar groups={navGroups} brand={false} bind:collapsed={sidebarCollapsed} />
+			{#if showSidebar}
+				<Sidebar groups={navGroups} brand={false} bind:collapsed={sidebarCollapsed}>
+					{#snippet header()}
+						<ProjectSwitcher inverse />
+					{/snippet}
+				</Sidebar>
 			{/if}
 			<div class="layout__main">
+				{#if showSidebar}
+					<TopBar project={false} />
+				{/if}
 				<main class="layout__content" class:layout__content--fullscreen={isFullscreen}>
 					{#key projectStore.selectedId}
 						{@render children()}

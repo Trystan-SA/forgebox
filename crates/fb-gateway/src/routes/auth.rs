@@ -3,11 +3,13 @@ use std::time::Instant;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use fb_sdk::UserRecord;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
+use crate::setup_guard::Attempt;
 use crate::state::AppState;
 
 #[derive(Debug, Default, Deserialize)]
@@ -109,37 +111,86 @@ fn secrets_equal(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResult {
+fn locked_response(retry_after: std::time::Duration) -> Response {
+    let mut response = json_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        &json!({ "error": "too many failed setup attempts \u{2014} try again later" }),
+    );
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(retry_after.as_secs().max(1)),
+    );
+    response
+}
+
+async fn open_setup(state: &AppState) -> Result<String, Response> {
     let deps = &state.deps;
-    let count = deps
-        .store
-        .count_users()
-        .await
-        .map_err(|err| ApiError::internal("failed to check user count", &err))?;
+    let count =
+        deps.store.count_users().await.map_err(|err| {
+            ApiError::internal("failed to check user count", &err).into_response()
+        })?;
     if count > 0 {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "setup already completed \u{2014} users exist",
-        ));
+        )
+        .into_response());
     }
     let Some(setup_password) = deps.first_password.as_deref().filter(|p| !p.is_empty()) else {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "FORGEBOX_FIRST_PASSWORD not set \u{2014} cannot bootstrap",
-        ));
+        )
+        .into_response());
     };
 
     if let Err(retry_after) = state.setup_guard.check(Instant::now()) {
-        let mut response = json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            &json!({ "error": "too many failed setup attempts \u{2014} try again later" }),
-        );
-        response.headers_mut().insert(
-            header::RETRY_AFTER,
-            HeaderValue::from(retry_after.as_secs().max(1)),
-        );
+        return Err(locked_response(retry_after));
+    }
+    Ok(setup_password.to_owned())
+}
+
+fn check_setup_password(state: &AppState, given: &str, expected: &str) -> Result<(), Response> {
+    match state
+        .setup_guard
+        .attempt(Instant::now(), || secrets_equal(given, expected))
+    {
+        Attempt::Accepted => Ok(()),
+        Attempt::Locked(retry_after) => Err(locked_response(retry_after)),
+        Attempt::Wrong => {
+            tracing::warn!("setup attempted with an invalid setup password");
+            Err(ApiError::new(StatusCode::FORBIDDEN, "invalid setup password").into_response())
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SetupVerify {
+    #[serde(default, deserialize_with = "nullable")]
+    setup_password: String,
+}
+
+pub(super) async fn setup_verify(State(state): State<AppState>, body: Bytes) -> ApiResult {
+    let expected = match open_setup(&state).await {
+        Ok(expected) => expected,
+        Err(response) => return Ok(response),
+    };
+    let req: SetupVerify = decode_body(&body)?;
+    if req.setup_password.is_empty() {
+        return Err(ApiError::bad_request("setup_password is required"));
+    }
+    if let Err(response) = check_setup_password(&state, &req.setup_password, &expected) {
         return Ok(response);
     }
+    Ok(json_response(StatusCode::OK, &json!({ "verified": true })))
+}
+
+pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResult {
+    let deps = &state.deps;
+    let setup_password = match open_setup(&state).await {
+        Ok(expected) => expected,
+        Err(response) => return Ok(response),
+    };
 
     let req: Setup = decode_body(&body)?;
     if req.name.is_empty()
@@ -151,13 +202,8 @@ pub(super) async fn setup(State(state): State<AppState>, body: Bytes) -> ApiResu
             "name, email, password, and setup_password are required",
         ));
     }
-    if !secrets_equal(&req.setup_password, setup_password) {
-        state.setup_guard.record_failure(Instant::now());
-        tracing::warn!("setup attempted with an invalid setup password");
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "invalid setup password",
-        ));
+    if let Err(response) = check_setup_password(&state, &req.setup_password, &setup_password) {
+        return Ok(response);
     }
 
     let password = req.password;

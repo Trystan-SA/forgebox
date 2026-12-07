@@ -54,7 +54,8 @@
 		busy = true;
 		error = null;
 		try {
-			onadded?.(await addProject(repository));
+			const project = await addProject(repository);
+			onadded?.(project);
 		} catch (err) {
 			error = failureMessage('Project not added', err);
 		} finally {

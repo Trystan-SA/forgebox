@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
 
 	interface NavItem {
@@ -22,9 +23,10 @@
 		title?: string;
 		collapsed?: boolean;
 		brand?: boolean;
+		header?: Snippet;
 	}
 
-	let { groups, title = 'ForgeBox', collapsed = $bindable(false), brand = true }: Props = $props();
+	let { groups, title = 'ForgeBox', collapsed = $bindable(false), brand = true, header }: Props = $props();
 
 	function isActive(href: string, exact = false): boolean {
 		if (exact) return page.url.pathname === href;
@@ -83,6 +85,9 @@
 				<span class="sb__brand-name">{title}</span>
 			{/if}
 		</a>
+		{/if}
+		{#if header && !collapsed}
+			<div class="sb__header">{@render header()}</div>
 		{/if}
 		<button class="sb__toggle" onclick={() => { collapsed = !collapsed; }} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -228,6 +233,11 @@
 				padding: $space-2;
 				gap: $space-2;
 			}
+		}
+
+		&__header {
+			flex: 1;
+			min-width: 0;
 		}
 
 		&__brand {

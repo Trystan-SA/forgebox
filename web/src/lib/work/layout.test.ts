@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FactoryEntry, FactoryExit, FactoryLine } from '#lib/api/types';
+import { GRID } from './canvas';
 import { SIZE, TOOLBAR, boundsOf, pathBetween, portOf, clampSpot, extent, home, keyOf, layoutOf, linkPath, rectOf } from './layout';
 
 const line = (id: string, at: FactoryLine['at'] = null): FactoryLine => ({
@@ -114,21 +115,49 @@ describe('extent', () => {
 
 describe('ports and links', () => {
 	it.each([
-		['out', { x: 192, y: 28 }],
-		['in', { x: 0, y: 28 }]
+		['out', { x: 192, y: 36 }],
+		['in', { x: 0, y: 36 }]
 	] as const)('puts the %s port of a line on its %s side', (side, expected) => {
 		expect(portOf('line', { x: 0, y: 0 }, side)).toEqual(expected);
 	});
 
 	it('draws a link from the out port of the first node to the in port of the second', () => {
 		const path = linkPath(rectOf('line', { x: 0, y: 0 }), rectOf('line', { x: 400, y: 100 }));
-		expect(path.startsWith('M192 28 ')).toBe(true);
-		expect(path.endsWith('400 128')).toBe(true);
+		expect(path.startsWith('M192 36 ')).toBe(true);
+		expect(path.endsWith('400 136')).toBe(true);
 	});
 
 	it('still draws a link when the target is left of the source', () => {
 		const path = pathBetween({ x: 500, y: 0 }, { x: 100, y: 0 });
-		expect(path).toBe('M500 0 C700 0 -100 0 100 0');
+		expect(path).toBe('M500 0 C524 0 76 0 100 0');
+	});
+
+	const xs = (path: string) => (path.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+
+	it.each([0, 6, 12, 24, 48, 96, 240, 400])(
+		'never goes back on itself when the target is %i px to the right',
+		(dx) => {
+			const [x0, , x1, , x2, , x3] = xs(pathBetween({ x: 0, y: 0 }, { x: dx, y: 120 }));
+			expect(x1).toBeGreaterThanOrEqual(x0);
+			expect(x1).toBeLessThanOrEqual(x2);
+			expect(x2).toBeLessThanOrEqual(x3);
+		}
+	);
+
+	it.each([
+		[0, 0],
+		[24, 12],
+		[400, 200]
+	])('leaves a link %i px long by %i px', (dx, handle) => {
+		expect(xs(pathBetween({ x: 0, y: 0 }, { x: dx, y: 0 }))[2]).toBe(handle);
+	});
+
+	it.each([
+		[-30, 200, 15],
+		[-400, 0, 24],
+		[-400, 400, 200]
+	])('keeps the loop of a backward link (%i, %i) short', (dx, dy, handle) => {
+		expect(xs(pathBetween({ x: 0, y: 0 }, { x: dx, y: dy }))[2]).toBe(handle);
 	});
 });
 
@@ -147,6 +176,42 @@ describe('boundsOf and home', () => {
 		const bounds = boundsOf(spots);
 		expect(bounds.origin).toEqual({ x: -400, y: -100 });
 		expect(bounds.size.width).toBeGreaterThan(700 + SIZE.exit.w);
-		expect(home(spots)).toEqual({ x: 432, y: 132 + TOOLBAR });
+		expect(home(spots)).toEqual({ x: 448, y: 148 + TOOLBAR });
+	});
+});
+
+describe('grid alignment', () => {
+	it.each(Object.entries(SIZE))('gives a %s node whole grid cells', (_kind, size) => {
+		expect(size.w % GRID).toBe(0);
+		expect(size.h % GRID).toBe(0);
+	});
+
+	it('puts every node of the default layout on a grid line', () => {
+		const spots = layoutOf(
+			[
+				{ id: 'e1', kind: 'sentry', name: 'a', line_id: 'a1', detached: false, form: null, at: null },
+				{ id: 'e2', kind: 'manual', name: 'b', line_id: 'a1', detached: false, form: null, at: null }
+			],
+			[{ id: 'x1', kind: 'merge', name: 'm', line_id: 'a2', detached: false, harness: null, model: '', at: null }],
+			[
+				{ automation_id: 'a1', name: 'A', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [] },
+				{ automation_id: 'a2', name: 'B', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [] }
+			]
+		);
+		for (const spot of Object.values(spots)) {
+			expect(spot.x % GRID).toBe(0);
+			expect(spot.y % GRID).toBe(0);
+		}
+	});
+
+	it('keeps an entry clear of the line it feeds by whole grid cells', () => {
+		const spots = layoutOf(
+			[{ id: 'e1', kind: 'sentry', name: 'a', line_id: 'a1', detached: false, form: null, at: null }],
+			[],
+			[{ automation_id: 'a1', name: 'A', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [] }]
+		);
+		const gap = spots[keyOf('line', 'a1')].y - (spots[keyOf('entry', 'e1')].y + SIZE.entry.h);
+		expect(gap).toBeGreaterThan(0);
+		expect(gap % GRID).toBe(0);
 	});
 });

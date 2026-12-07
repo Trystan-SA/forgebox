@@ -95,6 +95,13 @@ export async function checkSetupStatus(): Promise<SetupStatusResponse> {
 	return request('/setup/status');
 }
 
+export async function verifySetupPassword(setupPassword: string): Promise<void> {
+	await request('/setup/verify', {
+		method: 'POST',
+		body: JSON.stringify({ setup_password: setupPassword })
+	});
+}
+
 export async function setupAccount(req: SetupRequest): Promise<SetupResponse> {
 	return request('/setup', {
 		method: 'POST',

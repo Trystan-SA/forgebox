@@ -62,3 +62,13 @@ export function installLinks(shared: GitHubShared | null, apps: GitHubApp[]): In
 	}
 	return apps.map((app) => ({ label: `Choose repositories for ${app.owner}`, href: app.install_url }));
 }
+
+export function canConnect(linked: boolean, manage: boolean): boolean {
+	return manage || !linked;
+}
+
+export function filterRepositories(repositories: GitHubRepository[], query: string): GitHubRepository[] {
+	const needle = query.trim().toLowerCase();
+	if (needle === '') return repositories;
+	return repositories.filter((repo) => repo.repository.toLowerCase().includes(needle));
+}

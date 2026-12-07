@@ -12,10 +12,7 @@ wait_running() {
 
 push() {
   local service="$1" root="$2" dest="$3"; shift 3
-  local files
-  files="$(cd "$root" && find . "$@" -type f -newer "$stamp" -print0 | tr '\0' '\n')"
-  [ -z "$files" ] && return 0
-  (cd "$root" && printf '%s\n' "$files" | tar -c -T -) \
+  (cd "$root" && find . "$@" -type f -newer "$stamp" -print0 | tar -c --null -T -) \
     | "${compose[@]}" exec -T "$service" tar -x -C "$dest" \
     || echo "dev-sync: $service: copy failed" >&2
 }

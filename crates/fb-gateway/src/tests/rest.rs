@@ -1161,6 +1161,9 @@ async fn setup_verify_checks_the_first_password_alone() {
     });
     let attempt = |setup: &str| json!({ "setup_password": setup }).to_string();
 
+    let malformed = app.post("/api/v1/setup/verify", "{bad").await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+
     let missing = app.post("/api/v1/setup/verify", "{}").await;
     assert_eq!(missing.status, StatusCode::BAD_REQUEST);
     assert_eq!(missing.error(), "setup_password is required");
@@ -1194,7 +1197,7 @@ async fn setup_verify_is_unavailable_without_the_first_password() {
 }
 
 #[tokio::test]
-async fn setup_verify_shares_the_lockout_and_stops_once_users_exist() {
+async fn setup_verify_locks_with_a_retry_delay() {
     let app = TestApp::with(Options {
         first_password: Some("s3cret".into()),
         ..Options::default()
@@ -1206,16 +1209,71 @@ async fn setup_verify_shares_the_lockout_and_stops_once_users_exist() {
     }
     let locked = app.post("/api/v1/setup/verify", &attempt("s3cret")).await;
     assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        locked.error(),
+        "too many failed setup attempts \u{2014} try again later"
+    );
+    assert!(locked.headers.contains_key("retry-after"));
+}
 
-    let done = TestApp::with(Options {
+#[tokio::test]
+async fn setup_verify_and_setup_share_one_failure_budget() {
+    let app = TestApp::with(Options {
         first_password: Some("s3cret".into()),
         ..Options::default()
     });
-    done.store
+    let verify = |setup: &str| json!({ "setup_password": setup }).to_string();
+    let create = |setup: &str| {
+        json!({"name":"Ada","email":"ada@x.io","password":"pw123456","setup_password":setup})
+            .to_string()
+    };
+    for _ in 0..3 {
+        let wrong = app.post("/api/v1/setup/verify", &verify("nope")).await;
+        assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    }
+    for _ in 0..2 {
+        let wrong = app.post("/api/v1/setup", &create("nope")).await;
+        assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    }
+    let locked = app.post("/api/v1/setup", &create("s3cret")).await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+    let locked = app.post("/api/v1/setup/verify", &verify("s3cret")).await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn setup_verify_answers_conflict_before_anything_else() {
+    let attempt = |setup: &str| json!({ "setup_password": setup }).to_string();
+    for first_password in [Some("s3cret".to_owned()), None] {
+        let app = TestApp::with(Options {
+            first_password,
+            ..Options::default()
+        });
+        app.store
+            .lock()
+            .users
+            .push(user("ada@x.io", "right", false));
+        for given in ["s3cret", "nope"] {
+            let reply = app.post("/api/v1/setup/verify", &attempt(given)).await;
+            assert_eq!(reply.status, StatusCode::CONFLICT);
+        }
+    }
+
+    let locked = TestApp::with(Options {
+        first_password: Some("s3cret".into()),
+        ..Options::default()
+    });
+    for _ in 0..5 {
+        locked.post("/api/v1/setup/verify", &attempt("nope")).await;
+    }
+    locked
+        .store
         .lock()
         .users
         .push(user("ada@x.io", "right", false));
-    let reply = done.post("/api/v1/setup/verify", &attempt("s3cret")).await;
+    let reply = locked
+        .post("/api/v1/setup/verify", &attempt("s3cret"))
+        .await;
     assert_eq!(reply.status, StatusCode::CONFLICT);
 }
 

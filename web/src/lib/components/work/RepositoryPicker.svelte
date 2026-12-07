@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { GitHubRepository } from '#lib/api/types';
-	import type { InstallLink } from '#lib/work/github';
+	import { filterRepositories, type InstallLink } from '#lib/work/github';
 	import { moveIndex } from '#lib/work/picker';
 
 	interface Props {
@@ -14,12 +14,20 @@
 
 	let open = $state(false);
 	let active = $state(0);
+	let query = $state('');
 	let root: HTMLDivElement | undefined = $state();
 	let trigger: HTMLButtonElement | undefined = $state();
+	let search: HTMLInputElement | undefined = $state();
 
 	const selected = $derived(choices.find((repo) => repo.repository === value));
+	const shown = $derived(filterRepositories(choices, query));
+
+	$effect(() => {
+		if (open) search?.focus();
+	});
 
 	function show() {
+		query = '';
 		active = Math.max(0, choices.findIndex((repo) => repo.repository === value));
 		open = true;
 	}
@@ -45,16 +53,13 @@
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			close(true);
-		} else if (event.key === 'Enter' || event.key === ' ') {
+		} else if (event.key === 'Enter') {
 			event.preventDefault();
-			const repo = choices[active];
+			const repo = shown[active];
 			if (repo) pick(repo);
-		} else if (event.key !== 'Tab') {
-			const next = moveIndex(active, event.key, choices.length);
-			if (next !== active || ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-				event.preventDefault();
-				active = next;
-			}
+		} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			event.preventDefault();
+			active = moveIndex(active, event.key, shown.length);
 		}
 	}
 
@@ -87,9 +92,24 @@
 
 	{#if open}
 		<div class="picker__panel">
-			<span class="picker__caption">Repositories ForgeBox can access</span>
+			<input
+				bind:this={search}
+				bind:value={query}
+				oninput={() => (active = 0)}
+				type="text"
+				class="picker__search"
+				placeholder="Search repositories"
+				aria-label="Search repositories"
+				aria-controls="{id}-list"
+				aria-activedescendant={shown.length > 0 ? `${id}-option-${active}` : undefined}
+				autocomplete="off"
+				spellcheck="false"
+			/>
+			{#if shown.length === 0}
+				<p class="picker__empty">No repository matches.</p>
+			{:else}
 			<ul id="{id}-list" role="listbox" class="picker__list" aria-label="Git repository">
-				{#each choices as repo, index (repo.repository)}
+				{#each shown as repo, index (repo.repository)}
 					<!-- svelte-ignore a11y_click_events_have_key_events -->
 					<li
 						id="{id}-option-{index}"
@@ -114,6 +134,7 @@
 					</li>
 				{/each}
 			</ul>
+			{/if}
 			{#each links as link (link.href)}
 				<a class="picker__link" href={link.href}>
 					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
@@ -208,17 +229,20 @@
 			box-shadow: 0 8px 24px rgba(17, 24, 39, 0.14);
 		}
 
-		&__caption {
-			padding: $space-2 $space-2 $space-1;
-			font-size: 11px;
-			font-weight: $font-semibold;
-			letter-spacing: 0.04em;
-			text-transform: uppercase;
+		&__search {
+			@include input-base;
+			margin-bottom: $space-1;
+		}
+
+		&__empty {
+			padding: $space-3 $space-2;
+			font-size: $text-sm;
 			color: $neutral-500;
 		}
 
 		&__list {
 			display: flex;
+
 			flex-direction: column;
 			gap: 2px;
 			max-height: 15rem;

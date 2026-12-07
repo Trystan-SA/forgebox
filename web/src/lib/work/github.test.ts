@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { GitHubApp, GitHubRepository, GitHubShared, Project } from '#lib/api/types';
-import { addable, installLinks, manifest, randomHex, registrationUrl, returned, validOrganisation } from './github';
+import { addable, canConnect, filterRepositories, installLinks, manifest, randomHex, registrationUrl, returned, validOrganisation } from './github';
 
 describe('validOrganisation', () => {
 	it.each([
@@ -158,5 +158,37 @@ describe('installLinks', () => {
 		]
 	])('lists %s', (_name, sharedApp, apps, expected) => {
 		expect(installLinks(sharedApp, apps)).toEqual(expected);
+	});
+});
+
+describe('canConnect', () => {
+	it.each([
+		['nothing linked, in a form', false, false, true],
+		['nothing linked, in the settings', false, true, true],
+		['linked, in a form', true, false, false],
+		['linked, in the settings', true, true, true]
+	])('%s', (_name, linked, manage, expected) => {
+		expect(canConnect(linked, manage)).toBe(expected);
+	});
+});
+
+describe('filterRepositories', () => {
+	const repos: GitHubRepository[] = [
+		{ name: 'forgebox', repository: 'Trystan-SA/forgebox', private: false },
+		{ name: 'blog', repository: 'Trystan-SA/blog', private: true },
+		{ name: 'api', repository: 'acme/forge-api', private: true }
+	];
+
+	it.each([
+		['an empty query keeps every repository, in order', '', ['forgebox', 'blog', 'api']],
+		['a blank query keeps every repository', '   ', ['forgebox', 'blog', 'api']],
+		['matches the name, ignoring case', 'BLOG', ['blog']],
+		['matches the owner', 'acme', ['api']],
+		['matches across the owner and the name', 'sa/for', ['forgebox']],
+		['matches a part of the name', 'forge', ['forgebox', 'api']],
+		['trims the query', '  blog ', ['blog']],
+		['finds nothing', 'zzz', []]
+	])('%s', (_name, query, expected) => {
+		expect(filterRepositories(repos, query).map((repo) => repo.name)).toEqual(expected);
 	});
 });

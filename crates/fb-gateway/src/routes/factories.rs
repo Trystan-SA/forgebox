@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use chrono::Utc;
 use fb_storage::{
     Entry, Exit, Factory, Field, Harness, Line, LineError, LineKind, Point, Removal, Revision,
-    Route, Router,
+    Route, Router, check_feeds,
 };
 use serde::Deserialize;
 
@@ -112,15 +112,20 @@ struct EntryBody {
 
 fn entries(
     bodies: &[EntryBody],
-    lines: &[Line],
     renamed: &HashMap<String, String>,
+    owned: &HashSet<String>,
 ) -> Result<Vec<Entry>, ApiError> {
     let mut seen = HashSet::new();
     let mut entries = Vec::with_capacity(bodies.len());
     for body in bodies {
         let id = match body.id.trim() {
             "" => uuid::Uuid::new_v4().to_string(),
-            given => given.to_owned(),
+            given if owned.contains(given) => given.to_owned(),
+            given => {
+                return Err(ApiError::bad_request(format!(
+                    "entry is not in this factory: {given}"
+                )));
+            }
         };
         if !seen.insert(id.clone()) {
             return Err(ApiError::bad_request(format!("entry listed twice: {id}")));
@@ -136,12 +141,6 @@ fn entries(
             .and_then(|entry| entry.detach(body.detached))
             .map_err(|err| ApiError::bad_request(err.to_string()))?;
         entry.at = Point::optional(body.x, body.y);
-        if !entry.line_id.is_empty() && !lines.iter().any(|l| l.automation_id == entry.line_id) {
-            return Err(ApiError::bad_request(format!(
-                "entry feeds an unknown line: {}",
-                entry.line_id
-            )));
-        }
         entries.push(entry);
     }
     Ok(entries)
@@ -149,15 +148,20 @@ fn entries(
 
 fn exits(
     bodies: &[EntryBody],
-    lines: &[Line],
     renamed: &HashMap<String, String>,
+    owned: &HashSet<String>,
 ) -> Result<Vec<Exit>, ApiError> {
     let mut seen = HashSet::new();
     let mut exits = Vec::with_capacity(bodies.len());
     for body in bodies {
         let id = match body.id.trim() {
             "" => uuid::Uuid::new_v4().to_string(),
-            given => given.to_owned(),
+            given if owned.contains(given) => given.to_owned(),
+            given => {
+                return Err(ApiError::bad_request(format!(
+                    "exit is not in this factory: {given}"
+                )));
+            }
         };
         if !seen.insert(id.clone()) {
             return Err(ApiError::bad_request(format!("exit listed twice: {id}")));
@@ -167,12 +171,6 @@ fn exits(
             .and_then(|exit| exit.with_agent(&body.harness, &body.model))
             .and_then(|exit| exit.detach(body.detached))
             .map_err(|err| ApiError::bad_request(err.to_string()))?;
-        if !exit.line_id.is_empty() && !lines.iter().any(|l| l.automation_id == exit.line_id) {
-            return Err(ApiError::bad_request(format!(
-                "exit is fed by an unknown line: {}",
-                exit.line_id
-            )));
-        }
         exit.at = Point::optional(body.x, body.y);
         exits.push(exit);
     }
@@ -331,8 +329,10 @@ pub(super) async fn create(
     }
     let project = projects::known(&state, &req.project_id).await?;
     let (lines, renamed) = lines(&state, &req.lines).await?;
-    let entries = entries(&req.entries, &lines, &renamed)?;
-    let exits = exits(&req.exits, &lines, &renamed)?;
+    let none = HashSet::new();
+    let entries = entries(&req.entries, &renamed, &none)?;
+    let exits = exits(&req.exits, &renamed, &none)?;
+    check_feeds(&lines, &entries, &exits).map_err(|err| ApiError::bad_request(err.to_string()))?;
     let now = Utc::now();
     let factory = Factory {
         id: uuid::Uuid::new_v4().to_string(),
@@ -372,14 +372,17 @@ pub(super) async fn revise(
     if req.name.trim().is_empty() {
         return Err(ApiError::bad_request("name is required"));
     }
-    match state.deps.work.get_factory(&id).await {
-        Ok(Some(_)) => {}
+    let current = match state.deps.work.get_factory(&id).await {
+        Ok(Some(factory)) => factory,
         Ok(None) => return Err(ApiError::not_found(NOT_FOUND)),
         Err(err) => return Err(ApiError::internal("failed to get factory", &err)),
-    }
+    };
+    let owned_entries: HashSet<String> = current.entries.iter().map(|e| e.id.clone()).collect();
+    let owned_exits: HashSet<String> = current.exits.iter().map(|e| e.id.clone()).collect();
     let (lines, renamed) = lines(&state, &req.lines).await?;
-    let entries = entries(&req.entries, &lines, &renamed)?;
-    let exits = exits(&req.exits, &lines, &renamed)?;
+    let entries = entries(&req.entries, &renamed, &owned_entries)?;
+    let exits = exits(&req.exits, &renamed, &owned_exits)?;
+    check_feeds(&lines, &entries, &exits).map_err(|err| ApiError::bad_request(err.to_string()))?;
     match state
         .deps
         .work

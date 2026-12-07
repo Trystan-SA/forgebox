@@ -728,7 +728,7 @@ async fn a_factory_is_created_with_entries_that_get_an_id() {
         "/api/v1/factories",
         json!({"project_id": PROJECT, "name": "F", "lines": ["a1"], "entries": [
             {"kind": "sentry", "name": "  Sentry errors "},
-            {"id": "keep", "kind": "manual", "name": "Product team"},
+            {"kind": "manual", "name": "Product team"},
         ]}),
     )
     .await;
@@ -737,9 +737,11 @@ async fn a_factory_is_created_with_entries_that_get_an_id() {
     assert_eq!(entries[0]["kind"], "sentry");
     assert_eq!(entries[0]["name"], "Sentry errors");
     assert!(!entries[0]["id"].as_str().unwrap().is_empty());
+    let id = entries[1]["id"].as_str().unwrap();
+    assert!(!id.is_empty());
     assert_eq!(
         entries[1],
-        json!({"id": "keep", "kind": "manual", "name": "Product team", "line_id": "", "detached": false, "form": null, "at": null})
+        json!({"id": id, "kind": "manual", "name": "Product team", "line_id": "", "detached": false, "form": null, "at": null})
     );
 }
 
@@ -910,7 +912,7 @@ async fn exits_are_stored_in_order_and_checked_like_entries() {
         "/api/v1/factories",
         json!({"project_id": PROJECT, "name": "F", "exits": [
             {"kind": "pull_request", "name": " Open a pull request "},
-            {"id": "keep", "kind": "message", "name": "Tell the team"},
+            {"kind": "message", "name": "Tell the team"},
         ]}),
     )
     .await;
@@ -919,9 +921,11 @@ async fn exits_are_stored_in_order_and_checked_like_entries() {
     assert_eq!(exits[0]["kind"], "pull_request");
     assert_eq!(exits[0]["name"], "Open a pull request");
     assert!(!exits[0]["id"].as_str().unwrap().is_empty());
+    let id = exits[1]["id"].as_str().unwrap();
+    assert!(!id.is_empty());
     assert_eq!(
         exits[1],
-        json!({"id": "keep", "kind": "message", "name": "Tell the team", "line_id": "", "detached": false, "harness": null, "model": "", "at": null})
+        json!({"id": id, "kind": "message", "name": "Tell the team", "line_id": "", "detached": false, "harness": null, "model": "", "at": null})
     );
 
     let revised = put(
@@ -1028,7 +1032,8 @@ async fn a_factory_is_revised_as_a_whole() {
 #[case(json!({"name": "F", "lines": [LINE, "ghost"]}), StatusCode::BAD_REQUEST, "unknown automation: ghost")]
 #[case(json!({"name": "F", "lines": [LINE, LINE]}), StatusCode::BAD_REQUEST, "automation listed twice: a1")]
 #[case(json!({"name": "F", "lines": [{"kind": "script", "id": "", "name": "Lint", "body": "make lint"}]}), StatusCode::BAD_REQUEST, "a line needs an id")]
-#[case(json!({"name": "F", "entries": [{"id": "x", "kind": "manual", "name": "A"}, {"id": "x", "kind": "manual", "name": "B"}], "lines": [LINE]}), StatusCode::BAD_REQUEST, "entry listed twice: x")]
+#[case(json!({"name": "F", "entries": [{"id": "x", "kind": "manual", "name": "A"}, {"id": "x", "kind": "manual", "name": "B"}], "lines": [LINE]}), StatusCode::BAD_REQUEST, "entry is not in this factory: x")]
+#[case(json!({"name": "F", "exits": [{"id": "y", "kind": "merge", "name": "A"}], "lines": [LINE]}), StatusCode::BAD_REQUEST, "exit is not in this factory: y")]
 #[tokio::test]
 async fn a_revision_is_checked_before_anything_changes(
     #[case] body: Value,
@@ -1669,8 +1674,8 @@ async fn an_entry_and_an_exit_can_be_disconnected_and_a_disconnected_entry_recei
         &app,
         "/api/v1/factories",
         json!({"project_id": PROJECT, "name": "F", "lines": [LINE], "entries": [
-            {"id": "e1", "kind": "manual", "name": "Loose", "detached": true},
-            {"id": "e2", "kind": "manual", "name": "Fed"}
+            {"kind": "manual", "name": "Loose", "detached": true},
+            {"kind": "manual", "name": "Fed"}
         ], "exits": [{"kind": "merge", "name": "Loose", "detached": true}]}),
     )
     .await;
@@ -1680,12 +1685,14 @@ async fn an_entry_and_an_exit_can_be_disconnected_and_a_disconnected_entry_recei
     assert_eq!(body["entries"][1]["detached"], false);
     assert_eq!(body["exits"][0]["detached"], true);
     let id = body["id"].as_str().unwrap();
+    let loose_id = body["entries"][0]["id"].as_str().unwrap();
+    let fed_id = body["entries"][1]["id"].as_str().unwrap();
 
-    let loose = post(&app, &requests(id, "e1"), json!({"text": "hello"})).await;
+    let loose = post(&app, &requests(id, loose_id), json!({"text": "hello"})).await;
     assert_eq!(loose.status, StatusCode::CONFLICT);
     assert_eq!(loose.error(), "entry is not connected to a line");
     assert_eq!(
-        post(&app, &requests(id, "e2"), json!({"text": "hello"}))
+        post(&app, &requests(id, fed_id), json!({"text": "hello"}))
             .await
             .status,
         StatusCode::CREATED

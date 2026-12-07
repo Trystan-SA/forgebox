@@ -63,8 +63,8 @@ pub use unit_journal::{
 };
 pub use work::{
     Direction, Edit, Entry, EntryError, EntryKind, Exit, ExitError, ExitKind, Factory,
-    FactoryStore, Handoff, Harness, HarnessInfo, Line, LineError, LineKind, Model, Move, Place,
-    Point, Removal, Revision, Unit, UnitFilter, UnitState, UnitStore, title_of,
+    FactoryStore, FeedError, Handoff, Harness, HarnessInfo, Line, LineError, LineKind, Model, Move,
+    Place, Point, Removal, Revision, Unit, UnitFilter, UnitState, UnitStore, check_feeds, title_of,
 };
 #[cfg(feature = "mocks")]
 pub use work::{MockFactoryStore, MockUnitStore};

@@ -848,6 +848,25 @@ impl Exit {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FeedError {
+    #[error("entry feeds an unknown line: {0}")]
+    EntryLine(String),
+    #[error("exit is fed by an unknown line: {0}")]
+    ExitLine(String),
+}
+
+pub fn check_feeds(lines: &[Line], entries: &[Entry], exits: &[Exit]) -> Result<(), FeedError> {
+    let known = |id: &str| id.is_empty() || lines.iter().any(|l| l.automation_id == id);
+    if let Some(entry) = entries.iter().find(|e| !known(&e.line_id)) {
+        return Err(FeedError::EntryLine(entry.line_id.clone()));
+    }
+    if let Some(exit) = exits.iter().find(|e| !known(&e.line_id)) {
+        return Err(FeedError::ExitLine(exit.line_id.clone()));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Factory {
     pub id: String,
@@ -1274,6 +1293,22 @@ mod tests {
         let exit = Exit::parse("x1", "merge", "Merge", line_id).and_then(|e| e.detach(detached));
         assert_eq!(entry.map(|e| e.detached).is_ok(), allowed);
         assert_eq!(exit.map(|e| e.detached).is_ok(), allowed);
+    }
+
+    #[rstest]
+    #[case("", "", Ok(()))]
+    #[case("l1", "l1", Ok(()))]
+    #[case("ghost", "", Err(FeedError::EntryLine("ghost".into())))]
+    #[case("", "ghost", Err(FeedError::ExitLine("ghost".into())))]
+    fn entries_and_exits_feed_known_lines_only(
+        #[case] entry_line: &str,
+        #[case] exit_line: &str,
+        #[case] expected: Result<(), FeedError>,
+    ) {
+        let lines = [Line::custom("l1", "script", "Lint", "make lint", "", "").unwrap()];
+        let entries = [Entry::parse("e1", "manual", "Team", entry_line).unwrap()];
+        let exits = [Exit::parse("x1", "merge", "Done", exit_line).unwrap()];
+        assert_eq!(check_feeds(&lines, &entries, &exits), expected);
     }
 
     #[test]

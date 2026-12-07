@@ -2,4 +2,9 @@
 .env
 encryption.key
 target
+bin
+tmp
+node_modules
 web/node_modules
+web/.svelte-kit
+web/build

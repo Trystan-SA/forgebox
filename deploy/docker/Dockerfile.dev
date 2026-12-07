@@ -4,12 +4,15 @@
 FROM rust:1-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl docker.io git jq strace iproute2 iptables cmake \
+        curl xz-utils docker.io git jq strace iproute2 iptables cmake \
     && rm -rf /var/lib/apt/lists/* \
-    && rustup component add clippy rustfmt \
-    && cargo install --locked watchexec-cli
+    && rustup component add clippy rustfmt
 
-WORKDIR /app
+ARG WATCHEXEC_VERSION=2.8.0
+RUN curl -fsSL "https://github.com/watchexec/watchexec/releases/download/v${WATCHEXEC_VERSION}/watchexec-${WATCHEXEC_VERSION}-$(uname -m)-unknown-linux-gnu.tar.xz" \
+    | tar -xJ --strip-components=1 -C /usr/local/bin --wildcards '*/watchexec'
+
+WORKDIR /workspace
 COPY . .
 
 EXPOSE 8420 8421

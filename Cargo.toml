@@ -46,3 +46,6 @@ unsafe_code = "forbid"
 all = { level = "deny", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
+
+[profile.dev]
+debug = "line-tables-only"

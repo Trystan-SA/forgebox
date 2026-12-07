@@ -20,9 +20,9 @@ services:
         make dev-watch
       "
     volumes:
-      - .:/workspace
       - cargo-registry:/usr/local/cargo/registry
       - cargo-target:/workspace/target
+      - cargo-git:/usr/local/cargo/git
       - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "8420:8420"
@@ -50,16 +50,22 @@ services:
 
   # Web dashboard (Vite dev server)
   dashboard:
-    image: node:22-bookworm-slim
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.web.dev
     working_dir: /app
     command: >
       bash -c "
-        npm install &&
+        h=$$(sha256sum package-lock.json | cut -d' ' -f1);
+        if [ ! -f node_modules/.lock-hash ] || [ \"$$h\" != \"$$(cat node_modules/.lock-hash)\" ]; then
+          npm ci --prefer-offline --no-audit --no-fund && echo \"$$h\" > node_modules/.lock-hash;
+        fi &&
         npm run dev -- --host 0.0.0.0
       "
     volumes:
-      - ./web:/app
       - dashboard-node-modules:/app/node_modules
+      - dashboard-svelte-kit:/app/.svelte-kit
+      - npm-cache:/root/.npm
     ports:
       - "3000:3000"
     environment:
@@ -87,5 +93,8 @@ services:
 volumes:
   cargo-registry:
   cargo-target:
+  cargo-git:
   dashboard-node-modules:
+  dashboard-svelte-kit:
+  npm-cache:
   pgdata:

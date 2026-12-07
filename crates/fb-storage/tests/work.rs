@@ -4,8 +4,9 @@
 use chrono::{DateTime, SubsecRound, Utc};
 use fb_sdk::{AutomationRecord, AutomationStore};
 use fb_storage::{
-    Addition, Direction, Edit, Factory, FactoryStore, Line, Move, PgStore, Place, Project,
-    ProjectStore, Removal, Unit, UnitFilter, UnitState, UnitStore,
+    Addition, Condition, Direction, Edit, Entry, EntryKind, Exit, ExitKind, Factory, FactoryStore,
+    Harness, Line, Move, Note, PgStore, Place, Point, Project, ProjectStore, RecordKind, Removal,
+    Revision, Unit, UnitFilter, UnitJournal, UnitState, UnitStore,
 };
 use rstest::rstest;
 use uuid::Uuid;
@@ -67,6 +68,12 @@ async fn factory_of(s: &PgStore, project_id: &str, line_names: &[&str]) -> Facto
     let mut lines = Vec::new();
     for name in line_names {
         lines.push(Line {
+            at: None,
+            kind: fb_storage::LineKind::Workflow,
+            body: String::new(),
+            harness: None,
+            model: String::new(),
+            router: None,
             automation_id: automation(s, name).await,
             name: (*name).to_owned(),
             skills: vec![],
@@ -76,6 +83,8 @@ async fn factory_of(s: &PgStore, project_id: &str, line_names: &[&str]) -> Facto
         id: id("factory"),
         project_id: project_id.to_owned(),
         name: "Product factory".into(),
+        entries: vec![],
+        exits: Vec::new(),
         lines,
         created_by: "ana".into(),
         created_at: now(),
@@ -378,7 +387,7 @@ async fn reject_needs_a_unit_in_progress() {
     let unit = sent(&s, &sender, &factory).await;
 
     let rejected = moved(
-        s.reject_unit(&unit.id, "no acceptance criteria")
+        s.reject_unit(&unit.id, "reviewer", "no acceptance criteria")
             .await
             .unwrap(),
     );
@@ -388,16 +397,20 @@ async fn reject_needs_a_unit_in_progress() {
     assert_eq!(rejected.factory_id, factory.id);
 
     assert_eq!(
-        s.reject_unit(&unit.id, "again").await.unwrap(),
+        s.reject_unit(&unit.id, "reviewer", "again").await.unwrap(),
         Move::Refused(rejected)
     );
     let on_workbench = opened(&s, &sender).await;
     assert_eq!(
-        s.reject_unit(&on_workbench.id, "no").await.unwrap(),
+        s.reject_unit(&on_workbench.id, "reviewer", "no")
+            .await
+            .unwrap(),
         Move::Refused(on_workbench)
     );
     assert_eq!(
-        s.reject_unit(&id("missing"), "no").await.unwrap(),
+        s.reject_unit(&id("missing"), "reviewer", "no")
+            .await
+            .unwrap(),
         Move::Missing
     );
     assert_eq!(s.list_handoffs(&unit.id).await.unwrap().len(), 1);
@@ -621,6 +634,8 @@ async fn a_unit_or_a_factory_needs_an_existing_project() {
         id: id("factory"),
         project_id: id("missing"),
         name: "Orphan".into(),
+        entries: vec![],
+        exits: Vec::new(),
         lines: Vec::new(),
         created_by: "ana".into(),
         created_at: at,
@@ -753,4 +768,908 @@ async fn migrating_twice_keeps_the_schema() {
     let unit = opened(&s, &id("holder")).await;
     s.migrate().await.unwrap();
     assert_eq!(s.get_unit(&unit.id).await.unwrap(), Some(unit));
+}
+
+fn entry(kind: EntryKind, name: &str) -> Entry {
+    Entry {
+        at: None,
+        id: id("entry"),
+        kind,
+        name: name.to_owned(),
+        line_id: String::new(),
+        detached: false,
+        form: None,
+    }
+}
+
+fn exit(kind: ExitKind, name: &str) -> Exit {
+    Exit {
+        at: None,
+        id: id("exit"),
+        kind,
+        name: name.to_owned(),
+        line_id: String::new(),
+        detached: false,
+        harness: (kind == ExitKind::PullRequest).then_some(Harness::ClaudeCode),
+        model: String::new(),
+    }
+}
+
+fn revised(revision: Revision) -> Factory {
+    match revision {
+        Revision::Revised(factory) => *factory,
+        other => panic!("expected a revised factory, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_factory_keeps_its_entries_in_order() {
+    let s = store().await;
+    let mut built = factory(&s, &["Review"]).await;
+    let second = Factory {
+        id: id("factory"),
+        entries: vec![
+            entry(EntryKind::Manual, "Product team"),
+            entry(EntryKind::Sentry, "Sentry errors"),
+            entry(EntryKind::Linear, "Backlog"),
+        ],
+        exits: vec![
+            exit(ExitKind::Message, "Tell the team"),
+            exit(ExitKind::Merge, "Merge"),
+        ],
+        lines: vec![],
+        ..built.clone()
+    };
+    s.create_factory(&second).await.unwrap();
+    built.entries = vec![];
+    assert_eq!(
+        s.get_factory(&second.id).await.unwrap(),
+        Some(second.clone())
+    );
+    let listed = s.list_factories(Some(&second.project_id)).await.unwrap();
+    assert!(listed.contains(&second));
+    assert!(
+        listed
+            .iter()
+            .any(|f| f.id == built.id && f.entries.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn a_revision_replaces_name_entries_and_line_order_and_keeps_what_stays() {
+    let s = store().await;
+    let first = factory(&s, &["Ticket review", "Code"]).await;
+    let review = automation(&s, "Review").await;
+    let (ticket, code) = (
+        first.lines[0].automation_id.clone(),
+        first.lines[1].automation_id.clone(),
+    );
+    let entries = vec![entry(EntryKind::Notion, "Backlog")];
+    let exits = vec![exit(ExitKind::PullRequest, "Open a pull request")];
+    let at = now();
+
+    let revision = s
+        .revise_factory(
+            &first.id,
+            "Bug factory",
+            &entries,
+            &exits,
+            &workflows(&[review.clone(), code.clone(), ticket.clone()]),
+            at,
+        )
+        .await
+        .unwrap();
+    let after = revised(revision);
+
+    assert_eq!(after.name, "Bug factory");
+    assert_eq!(after.entries, entries);
+    assert_eq!(after.exits, exits);
+    assert_eq!(after.updated_at, at);
+    assert_eq!(after.created_at, first.created_at);
+    assert_eq!(
+        after
+            .lines
+            .iter()
+            .map(|l| (l.automation_id.as_str(), l.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (review.as_str(), "Review"),
+            (code.as_str(), "Code"),
+            (ticket.as_str(), "Ticket review"),
+        ]
+    );
+    assert_eq!(s.get_factory(&first.id).await.unwrap(), Some(after));
+
+    let emptied = revised(
+        s.revise_factory(&first.id, "Bug factory", &[], &[], &[], now())
+            .await
+            .unwrap(),
+    );
+    assert!(emptied.entries.is_empty() && emptied.lines.is_empty());
+}
+
+#[tokio::test]
+async fn an_entry_keeps_the_line_it_feeds() {
+    let s = store().await;
+    let built = factory(&s, &["Ticket review", "Code"]).await;
+    let code = built.lines[1].automation_id.clone();
+    let feeding = Entry {
+        line_id: code.clone(),
+        ..entry(EntryKind::Sentry, "Sentry errors")
+    };
+    let free = entry(EntryKind::Manual, "Product team");
+
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[feeding.clone(), free.clone()],
+            &[],
+            &workflows(&[built.lines[0].automation_id.clone(), code.clone()]),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    assert_eq!(after.entries, vec![feeding, free]);
+    assert_eq!(after.entries[0].line_id, code);
+    assert_eq!(after.entries[1].line_id, "");
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
+}
+
+#[tokio::test]
+async fn a_revision_keeps_the_units_of_a_line_that_stays() {
+    let s = store().await;
+    let holder = id("holder");
+    let built = factory(&s, &["Review", "Code"]).await;
+    let unit = sent(&s, &holder, &built).await;
+    let (review, code) = (
+        built.lines[0].automation_id.clone(),
+        built.lines[1].automation_id.clone(),
+    );
+
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Renamed",
+            &[],
+            &[],
+            &workflows(&[code, review.clone()]),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    assert_eq!(after.lines[1].automation_id, review);
+    let held = s.get_unit(&unit.id).await.unwrap().unwrap();
+    assert_eq!(held.factory_id, built.id);
+    assert_eq!(held.line_id, review);
+    assert_eq!(held.place, Place::Factory);
+}
+
+#[tokio::test]
+async fn a_revision_refuses_to_remove_a_line_that_holds_a_unit_and_changes_nothing() {
+    let s = store().await;
+    let holder = id("holder");
+    let built = factory(&s, &["Review", "Code"]).await;
+    sent(&s, &holder, &built).await;
+    let code = built.lines[1].automation_id.clone();
+    let added = automation(&s, "Deploy").await;
+
+    let outcome = s
+        .revise_factory(
+            &built.id,
+            "Renamed",
+            &[entry(EntryKind::Manual, "Product team")],
+            &[exit(ExitKind::Merge, "Merge")],
+            &workflows(&[code, added]),
+            now(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome, Revision::InUse);
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(built));
+}
+
+#[tokio::test]
+async fn a_revision_of_an_unknown_factory_is_missing() {
+    let s = store().await;
+    assert_eq!(
+        s.revise_factory(&id("nope"), "x", &[], &[], &[], now())
+            .await
+            .unwrap(),
+        Revision::Missing
+    );
+}
+
+fn workflows(ids: &[String]) -> Vec<Line> {
+    ids.iter().map(|id| Line::workflow(id, "")).collect()
+}
+
+#[tokio::test]
+async fn script_and_agent_lines_are_stored_in_order_with_their_content() {
+    let s = store().await;
+    let built = factory(&s, &["Ticket review"]).await;
+    let review = built.lines[0].clone();
+    let script = Line::custom("script-1", "script", "Lint", "make lint\n", "", "").unwrap();
+    let agent = Line::custom(
+        "agent-1",
+        "agent",
+        "Triage",
+        "Sort it",
+        "codex",
+        "gpt-5-codex",
+    )
+    .unwrap();
+    let lines = vec![script.clone(), review.clone(), agent.clone()];
+
+    let after = revised(
+        s.revise_factory(&built.id, "Product factory", &[], &[], &lines, now())
+            .await
+            .unwrap(),
+    );
+
+    assert_eq!(after.lines, lines);
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
+
+    let edited = Line::custom("script-1", "script", "Lint", "make fmt\n", "", "").unwrap();
+    let again = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[],
+            &[],
+            std::slice::from_ref(&edited),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(again.lines, vec![edited]);
+}
+
+#[tokio::test]
+async fn nodes_keep_the_place_they_were_given() {
+    let s = store().await;
+    let built = factory(&s, &["Ticket review"]).await;
+    let placed_line = Line {
+        at: Some(Point { x: 300, y: -40 }),
+        ..built.lines[0].clone()
+    };
+    let placed_entry = Entry {
+        at: Some(Point { x: 10, y: 20 }),
+        ..entry(EntryKind::Manual, "Team")
+    };
+    let placed_exit = Exit {
+        at: Some(Point { x: 900, y: 5 }),
+        ..exit(ExitKind::Merge, "Merge")
+    };
+    let loose = entry(EntryKind::Sentry, "Sentry");
+
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[placed_entry.clone(), loose.clone()],
+            std::slice::from_ref(&placed_exit),
+            std::slice::from_ref(&placed_line),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    assert_eq!(after.lines[0].at, placed_line.at);
+    assert_eq!(after.entries[0].at, placed_entry.at);
+    assert_eq!(after.entries[1].at, None);
+    assert_eq!(after.exits[0].at, placed_exit.at);
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
+}
+
+#[tokio::test]
+async fn an_exit_keeps_the_line_that_feeds_it() {
+    let s = store().await;
+    let built = factory(&s, &["Ticket review", "Code"]).await;
+    let first = built.lines[0].automation_id.clone();
+    let fed = Exit {
+        line_id: first.clone(),
+        ..exit(ExitKind::Merge, "Merge")
+    };
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[],
+            std::slice::from_ref(&fed),
+            &built.lines,
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(after.exits[0].line_id, first);
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
+}
+
+fn kinds(records: &[fb_storage::UnitRecord]) -> Vec<RecordKind> {
+    records.iter().map(|r| r.kind).collect()
+}
+
+#[tokio::test]
+async fn opening_a_unit_writes_its_request_in_the_journal() {
+    let s = store().await;
+    let unit = opened(&s, "ana").await;
+    let journal = s.list_journal(&unit.id).await.unwrap();
+    assert_eq!(kinds(&journal), [RecordKind::Opened]);
+    assert_eq!(journal[0].actor, "ana");
+    assert_eq!(journal[0].text, "Reject an empty cart");
+    assert_eq!(journal[0].unit_id, unit.id);
+    assert_eq!(journal[0].factory_id, "");
+}
+
+#[tokio::test]
+async fn a_unit_can_be_replayed_from_its_first_request_to_its_last_state() {
+    let s = store().await;
+    let factory = factory(&s, &["Triage", "Code"]).await;
+    let (triage, code) = (
+        factory.lines[0].automation_id.clone(),
+        factory.lines[1].automation_id.clone(),
+    );
+    let unit = sent(&s, "ana", &factory).await;
+
+    let thinking = "First I read the ticket.\nThen I look at the cart code.";
+    let noted = s
+        .note_unit(&unit.id, "Triage", Note::Thought, thinking)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(noted.kind, RecordKind::Thought);
+    assert_eq!(noted.line_id, triage);
+    assert_eq!(noted.text, thinking);
+    s.note_unit(&unit.id, "Triage", Note::Output, "Looks like a bug")
+        .await
+        .unwrap();
+    let advanced = moved(s.advance_unit(&unit.id, &code, "Triage").await.unwrap());
+    assert_eq!(advanced.line_id, code);
+    moved(
+        s.transition_unit(&unit.id, "Code", UnitState::Waiting, "Which branch?")
+            .await
+            .unwrap(),
+    );
+    moved(
+        s.transition_unit(&unit.id, "ana", UnitState::InProgress, "")
+            .await
+            .unwrap(),
+    );
+    let crashed = moved(
+        s.transition_unit(
+            &unit.id,
+            "Code",
+            UnitState::Stalled,
+            "container exited with 137",
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(crashed.reason, "container exited with 137");
+    moved(s.take_unit(&unit.id, "ana").await.unwrap());
+
+    let journal = s.list_journal(&unit.id).await.unwrap();
+    assert_eq!(
+        kinds(&journal),
+        [
+            RecordKind::Opened,
+            RecordKind::Sent,
+            RecordKind::Thought,
+            RecordKind::Output,
+            RecordKind::Moved,
+            RecordKind::State,
+            RecordKind::State,
+            RecordKind::Failed,
+            RecordKind::Taken,
+        ]
+    );
+    assert!(journal.windows(2).all(|pair| pair[0].at <= pair[1].at));
+    let sent = &journal[1];
+    assert_eq!(
+        (sent.line_id.as_str(), sent.to_state),
+        (triage.as_str(), Some(UnitState::InProgress))
+    );
+    let moves = &journal[4];
+    assert_eq!(moves.from_line_id, triage);
+    assert_eq!(moves.line_id, code);
+    assert_eq!(moves.actor, "Triage");
+    let asked = &journal[5];
+    assert_eq!(
+        (asked.from_state, asked.to_state, asked.text.as_str()),
+        (
+            Some(UnitState::InProgress),
+            Some(UnitState::Waiting),
+            "Which branch?"
+        )
+    );
+    let failed = &journal[7];
+    assert_eq!(
+        (failed.from_state, failed.to_state, failed.text.as_str()),
+        (
+            Some(UnitState::InProgress),
+            Some(UnitState::Stalled),
+            "container exited with 137"
+        )
+    );
+    let taken = &journal[8];
+    assert_eq!(taken.actor, "ana");
+    assert_eq!(taken.from_state, Some(UnitState::Stalled));
+    assert_eq!(taken.to_state, None);
+    assert_eq!(taken.text, "container exited with 137");
+    assert_eq!(taken.line_id, code);
+}
+
+#[tokio::test]
+async fn a_rejection_is_written_with_who_and_why() {
+    let s = store().await;
+    let factory = factory(&s, &["Review"]).await;
+    let unit = sent(&s, "ana", &factory).await;
+    moved(s.reject_unit(&unit.id, "bob", "no criteria").await.unwrap());
+    let journal = s.list_journal(&unit.id).await.unwrap();
+    let last = journal.last().unwrap();
+    assert_eq!(last.kind, RecordKind::State);
+    assert_eq!(last.actor, "bob");
+    assert_eq!(last.text, "no criteria");
+    assert_eq!(
+        (last.from_state, last.to_state),
+        (Some(UnitState::InProgress), Some(UnitState::Rejected))
+    );
+
+    assert!(matches!(
+        s.reject_unit(&unit.id, "bob", "again").await.unwrap(),
+        Move::Refused(_)
+    ));
+    assert_eq!(s.list_journal(&unit.id).await.unwrap().len(), journal.len());
+}
+
+#[rstest]
+#[case(UnitState::InProgress, UnitState::Done)]
+#[case(UnitState::Done, UnitState::InProgress)]
+#[case(UnitState::Rejected, UnitState::InProgress)]
+#[case(UnitState::Waiting, UnitState::Done)]
+#[case(UnitState::Stalled, UnitState::Done)]
+#[tokio::test]
+async fn a_change_the_rules_refuse_writes_nothing(#[case] from: UnitState, #[case] to: UnitState) {
+    let s = store().await;
+    let factory = factory(&s, &["Review"]).await;
+    let unit = sent(&s, "ana", &factory).await;
+    line_reports(&s, &unit.id, from, "", "").await;
+    let before = s.list_journal(&unit.id).await.unwrap().len();
+
+    let outcome = s
+        .transition_unit(&unit.id, "Review", to, "r")
+        .await
+        .unwrap();
+    if from.can_become(to) {
+        assert!(matches!(outcome, Move::Moved(_)));
+        assert_eq!(s.list_journal(&unit.id).await.unwrap().len(), before + 1);
+    } else {
+        assert!(matches!(outcome, Move::Refused(_)));
+        assert_eq!(s.list_journal(&unit.id).await.unwrap().len(), before);
+    }
+}
+
+#[tokio::test]
+async fn a_move_is_refused_to_the_same_line_a_foreign_line_or_a_unit_not_in_progress() {
+    let s = store().await;
+    let factory = factory(&s, &["Triage", "Code"]).await;
+    let other = self::factory(&s, &["Elsewhere"]).await;
+    let unit = sent(&s, "ana", &factory).await;
+    let before = s.list_journal(&unit.id).await.unwrap().len();
+
+    for line in [
+        factory.lines[0].automation_id.clone(),
+        other.lines[0].automation_id.clone(),
+        id("nope"),
+    ] {
+        assert!(matches!(
+            s.advance_unit(&unit.id, &line, "Triage").await.unwrap(),
+            Move::Refused(_)
+        ));
+    }
+    line_reports(&s, &unit.id, UnitState::Waiting, "", "").await;
+    assert!(matches!(
+        s.advance_unit(&unit.id, &factory.lines[1].automation_id, "Triage")
+            .await
+            .unwrap(),
+        Move::Refused(_)
+    ));
+    assert_eq!(
+        s.advance_unit(&id("missing"), &factory.lines[1].automation_id, "Triage")
+            .await
+            .unwrap(),
+        Move::Missing
+    );
+    assert_eq!(s.list_journal(&unit.id).await.unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn a_note_needs_a_unit_in_a_factory_and_a_text_kept_whole() {
+    let s = store().await;
+    let factory = factory(&s, &["Review"]).await;
+    let on_bench = opened(&s, "ana").await;
+    assert!(
+        s.note_unit(&on_bench.id, "x", Note::Thought, "hm")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        s.note_unit(&id("missing"), "x", Note::Output, "hm")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let unit = sent(&s, "ana", &factory).await;
+    assert!(
+        s.note_unit(&unit.id, "x", Note::Thought, "  ")
+            .await
+            .is_err()
+    );
+    let long = "é".repeat(fb_storage::MAX_RECORD_TEXT / 2);
+    assert_eq!(long.len(), fb_storage::MAX_RECORD_TEXT);
+    let kept = s
+        .note_unit(&unit.id, "Review", Note::Thought, &long)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.text, long);
+    assert!(
+        s.note_unit(&unit.id, "Review", Note::Thought, &format!("{long}x"))
+            .await
+            .is_err()
+    );
+    assert_eq!(kinds(&s.list_journal(&unit.id).await.unwrap()).len(), 3);
+}
+
+#[tokio::test]
+async fn a_received_request_is_a_unit_in_the_line_and_its_first_record() {
+    let s = store().await;
+    let factory = factory(&s, &["Triage"]).await;
+    let text = "Customers report a 500\non an empty cart.";
+    let received = Unit {
+        id: id("unit"),
+        project_id: factory.project_id.clone(),
+        title: fb_storage::title_of(text),
+        request: text.into(),
+        branch: String::new(),
+        place: Place::Factory,
+        holder: String::new(),
+        factory_id: factory.id.clone(),
+        line_id: factory.lines[0].automation_id.clone(),
+        node_id: String::new(),
+        state: Some(UnitState::InProgress),
+        reason: String::new(),
+        created_by: "ana".into(),
+        created_at: now(),
+        updated_at: now(),
+    };
+    s.receive_request(&received, "Product team (manual)", &received.request, &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        s.get_unit(&received.id).await.unwrap(),
+        Some(received.clone())
+    );
+    let journal = s.list_journal(&received.id).await.unwrap();
+    assert_eq!(kinds(&journal), [RecordKind::Received]);
+    assert_eq!(journal[0].actor, "Product team (manual)");
+    assert_eq!(journal[0].text, text);
+    assert_eq!(journal[0].to_state, Some(UnitState::InProgress));
+    assert_eq!(journal[0].line_id, received.line_id);
+    assert_eq!(journal[0].factory_id, factory.id);
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_stored_leaves_no_record() {
+    let s = store().await;
+    let factory = factory(&s, &["Triage"]).await;
+    let lost = Unit {
+        id: id("unit"),
+        project_id: factory.project_id.clone(),
+        title: "t".into(),
+        request: "r".into(),
+        branch: String::new(),
+        place: Place::Factory,
+        holder: String::new(),
+        factory_id: factory.id.clone(),
+        line_id: id("not-a-line"),
+        node_id: String::new(),
+        state: Some(UnitState::InProgress),
+        reason: String::new(),
+        created_by: "ana".into(),
+        created_at: now(),
+        updated_at: now(),
+    };
+    assert!(s.receive_request(&lost, "entry", "r", &[]).await.is_err());
+    assert_eq!(s.get_unit(&lost.id).await.unwrap(), None);
+    assert!(s.list_journal(&lost.id).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_router_line_keeps_its_routes_filters_and_targets() {
+    let s = store().await;
+    let built = factory(&s, &["Ticket review"]).await;
+    let review = built.lines[0].clone();
+    let route = fb_storage::Route {
+        name: "bug".into(),
+        when: String::new(),
+        condition: Some(Condition {
+            path: "user.kind".into(),
+            op: fb_storage::RouterOp::Contains,
+            value: "bug".into(),
+        }),
+        to: vec!["script-1".into(), review.automation_id.clone()],
+        keep: vec!["title".into(), "user.name".into()],
+    };
+    let router = fb_storage::Router::new("json", vec![route], vec!["script-1".into()]).unwrap();
+    let triage = Line::routing("router-1", "Triage", "", "", "", router).unwrap();
+    let script = Line::custom("script-1", "script", "Fix", "make fix\n", "", "").unwrap();
+    let agent_router = fb_storage::Router::new(
+        "agent",
+        vec![fb_storage::Route {
+            name: "ship".into(),
+            when: "ready to merge".into(),
+            to: vec!["script-1".into()],
+            ..fb_storage::Route::default()
+        }],
+        vec![],
+    )
+    .unwrap();
+    let chooser = Line::routing(
+        "router-2",
+        "Chooser",
+        "Pick the routes",
+        "claude_code",
+        "claude-opus-5-5",
+        agent_router,
+    )
+    .unwrap();
+    let lines = vec![triage, script, review, chooser];
+
+    let after = revised(
+        s.revise_factory(&built.id, "Product factory", &[], &[], &lines, now())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(after.lines, lines);
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
+    assert_eq!(
+        s.list_factories(None)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == built.id)
+            .unwrap()
+            .lines[0]
+            .router
+            .as_ref()
+            .unwrap()
+            .routes[0]
+            .keep,
+        ["title", "user.name"]
+    );
+
+    let plain = Line::custom("script-1", "script", "Fix", "make fix\n", "", "").unwrap();
+    let again = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[],
+            &[],
+            std::slice::from_ref(&plain),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(again.lines, vec![plain]);
+    assert!(again.lines[0].router.is_none());
+}
+
+fn received_unit(factory: &Factory, request: &str) -> Unit {
+    Unit {
+        id: id("unit"),
+        project_id: factory.project_id.clone(),
+        title: "t".into(),
+        request: request.into(),
+        branch: String::new(),
+        place: Place::Factory,
+        holder: String::new(),
+        factory_id: factory.id.clone(),
+        line_id: factory.lines[0].automation_id.clone(),
+        node_id: String::new(),
+        state: Some(UnitState::InProgress),
+        reason: String::new(),
+        created_by: "ana".into(),
+        created_at: now(),
+        updated_at: now(),
+    }
+}
+
+#[tokio::test]
+async fn images_sent_with_a_request_are_stored_with_the_unit_and_read_back() {
+    let s = store().await;
+    let factory = factory(&s, &["Triage"]).await;
+    let unit = received_unit(&factory, "SHOT: a.png");
+    let png = fb_storage::Attachment {
+        id: id("att"),
+        name: "a.png".into(),
+        media_type: "image/png".into(),
+        bytes: vec![137, 80, 78, 71, 0, 255],
+    };
+    let jpg = fb_storage::Attachment {
+        id: id("att"),
+        name: "b.jpg".into(),
+        media_type: "image/jpeg".into(),
+        bytes: vec![1, 2, 3],
+    };
+    s.receive_request(
+        &unit,
+        "Form (manual)",
+        "{\"shot\": 1}",
+        &[png.clone(), jpg.clone()],
+    )
+    .await
+    .unwrap();
+
+    let listed = s.list_attachments(&unit.id).await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|a| (a.name.as_str(), a.media_type.as_str(), a.size))
+            .collect::<Vec<_>>(),
+        [("a.png", "image/png", 6), ("b.jpg", "image/jpeg", 3)]
+    );
+    assert_eq!(
+        s.get_attachment(&unit.id, &png.id).await.unwrap(),
+        Some(png.clone())
+    );
+    assert_eq!(
+        s.get_attachment(&unit.id, &jpg.id).await.unwrap(),
+        Some(jpg)
+    );
+    assert_eq!(s.get_attachment("other-unit", &png.id).await.unwrap(), None);
+    assert_eq!(s.get_attachment(&unit.id, "missing").await.unwrap(), None);
+    assert_eq!(
+        s.list_journal(&unit.id).await.unwrap()[0].text,
+        "{\"shot\": 1}"
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_fails_stores_no_image() {
+    let s = store().await;
+    let factory = factory(&s, &["Triage"]).await;
+    let mut unit = received_unit(&factory, "r");
+    unit.line_id = id("not-a-line");
+    let stray = fb_storage::Attachment {
+        id: id("att"),
+        name: "a.png".into(),
+        media_type: "image/png".into(),
+        bytes: vec![1],
+    };
+    assert!(
+        s.receive_request(&unit, "entry", "r", std::slice::from_ref(&stray))
+            .await
+            .is_err()
+    );
+    assert_eq!(s.get_attachment(&unit.id, &stray.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_manual_entry_keeps_its_form_fields_in_order() {
+    let s = store().await;
+    let built = factory(&s, &["Triage"]).await;
+    let form = fb_storage::Form::new(vec![
+        fb_storage::Field {
+            key: "title".into(),
+            label: "Title".into(),
+            kind: fb_storage::FieldKind::Text,
+            required: true,
+            options: vec![],
+        },
+        fb_storage::Field {
+            key: "kind".into(),
+            label: "Kind".into(),
+            kind: fb_storage::FieldKind::Choice,
+            required: false,
+            options: vec!["bug".into(), "idea".into()],
+        },
+        fb_storage::Field {
+            key: "shot".into(),
+            label: "Screenshot".into(),
+            kind: fb_storage::FieldKind::Image,
+            required: false,
+            options: vec![],
+        },
+    ])
+    .unwrap();
+    let mut manual = entry(EntryKind::Manual, "Product team");
+    manual.form = Some(form.clone());
+    let plain = entry(EntryKind::Manual, "Plain");
+
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[manual.clone(), plain.clone()],
+            &[],
+            &built.lines,
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(after.entries, vec![manual, plain]);
+    assert_eq!(after.entries[0].form.as_ref().unwrap(), &form);
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
+}
+
+#[tokio::test]
+async fn a_pull_request_exit_keeps_its_harness_and_model() {
+    let s = store().await;
+    let built = factory(&s, &["Triage"]).await;
+    let gemini = Exit {
+        harness: Some(Harness::GeminiCli),
+        model: "gemini-2.5-pro".into(),
+        ..exit(ExitKind::PullRequest, "Open PR")
+    };
+    let default = exit(ExitKind::PullRequest, "Default PR");
+    let merge = exit(ExitKind::Merge, "Merge");
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[],
+            &[gemini.clone(), default.clone(), merge.clone()],
+            &built.lines,
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(after.exits, vec![gemini, default, merge]);
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
+}
+
+#[tokio::test]
+async fn a_disconnected_entry_and_exit_stay_disconnected() {
+    let s = store().await;
+    let built = factory(&s, &["Triage"]).await;
+    let loose_entry = Entry {
+        detached: true,
+        ..entry(EntryKind::Manual, "Loose")
+    };
+    let fed_entry = entry(EntryKind::Sentry, "Default");
+    let loose_exit = Exit {
+        detached: true,
+        ..exit(ExitKind::Merge, "Loose")
+    };
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[loose_entry.clone(), fed_entry.clone()],
+            std::slice::from_ref(&loose_exit),
+            &built.lines,
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(after.entries, vec![loose_entry, fed_entry]);
+    assert_eq!(after.exits, vec![loose_exit]);
+    assert!(after.entries[0].detached && !after.entries[1].detached);
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
 }

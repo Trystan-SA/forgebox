@@ -1,4 +1,4 @@
-import type { Factory, Handoff, LineSkill, Unit, UnitState } from '#lib/api/types';
+import type { Factory, Handoff, HarnessKind, LineKind, LineSkill, Router, Unit, UnitState } from '#lib/api/types';
 
 export type FactoryState = Exclude<UnitState, ''>;
 
@@ -28,13 +28,14 @@ export function needsPerson(units: Unit[]): number {
 	return units.filter(canTake).length;
 }
 
-export const EXIT_STATION = 'done';
-
 export interface Station {
 	id: string;
 	name: string;
-	exit: boolean;
+	kind: LineKind;
 	skills: LineSkill[];
+	router: Router | null;
+	harness: HarnessKind | null;
+	model: string;
 	units: Unit[];
 }
 
@@ -43,20 +44,14 @@ export function stations(factory: Factory, units: Unit[]): Station[] {
 	const lines = (factory.lines ?? []).map((line) => ({
 		id: line.automation_id,
 		name: line.name,
-		exit: false,
+		kind: line.kind,
 		skills: line.skills ?? [],
-		units: inFactory.filter((u) => u.line_id === line.automation_id && u.state !== 'done')
+		router: line.router,
+		harness: line.harness,
+		model: line.model,
+		units: inFactory.filter((u) => u.line_id === line.automation_id)
 	}));
-	return [
-		...lines,
-		{
-			id: EXIT_STATION,
-			name: 'Done',
-			exit: true,
-			skills: [],
-			units: inFactory.filter((u) => u.state === 'done')
-		}
-	];
+	return lines;
 }
 
 export function lastTake(history: Handoff[] | null | undefined): Handoff | null {

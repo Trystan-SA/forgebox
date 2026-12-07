@@ -1,18 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	ApiError,
-	getAutomationYaml,
 	createSkill,
 	deleteSkill,
 	getWorkbenchSession,
 	listSkills,
 	listUnitSkills,
+	deleteFactory,
+	reviseFactory,
 	setLineSkills,
 	setUnitDisabledSkills,
 	shareSkill,
 	unshareSkill,
 	updateSkill,
 	listProviders,
+	attachmentUrl,
+	listAttachments,
+	listJournal,
+	receiveRequest,
 	startWorkbenchSession,
 	stopWorkbenchSession
 } from './client';
@@ -91,17 +96,6 @@ describe('request failures', () => {
 		expect(err.request).toBe('DELETE /units/u1/session');
 	});
 
-	it('raises ApiError when the YAML export fails', async () => {
-		vi.stubGlobal('fetch', reply(404, { error: 'automation not found' }));
-		const err = await getAutomationYaml('a1').catch((e) => e);
-		expect(err).toBeInstanceOf(ApiError);
-		expect(err).toMatchObject({
-			status: 404,
-			serverMessage: 'automation not found',
-			request: 'GET /automations/a1/yaml'
-		});
-	});
-
 	it('lets a network failure through for the caller to describe', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
 		await expect(listProviders()).rejects.toBeInstanceOf(TypeError);
@@ -125,6 +119,8 @@ describe('skills client', () => {
 		['unshares', () => unshareSkill('s1'), '/api/v1/skills/s1/unshare', 'POST', undefined],
 		['reads a worker', () => listUnitSkills('u1'), '/api/v1/units/u1/skills', 'GET', undefined],
 		['switches off for a worker', () => setUnitDisabledSkills('u1', ['s1']), '/api/v1/units/u1/skills', 'PUT', { disabled: ['s1'] }],
+		['revises a factory', () => reviseFactory('f1', { name: 'F', entries: [{ kind: 'manual', name: 'Team', line_id: '' }], exits: [{ kind: 'merge', name: 'Merge', line_id: '' }], lines: ['a1'] }), '/api/v1/factories/f1', 'PUT', { name: 'F', entries: [{ kind: 'manual', name: 'Team', line_id: '' }], exits: [{ kind: 'merge', name: 'Merge', line_id: '' }], lines: ['a1'] }],
+		['deletes a factory', () => deleteFactory('f1'), '/api/v1/factories/f1', 'DELETE', undefined],
 		['sets a line', () => setLineSkills('f1', 'a1', ['s2', 's1']), '/api/v1/factories/f1/lines/a1/skills', 'PUT', { skills: ['s2', 's1'] }]
 	])('%s', async (_, call, path, method, body) => {
 		const fetch = reply(200, []);
@@ -144,5 +140,70 @@ describe('skills client', () => {
 	it('carries the 409 reason', async () => {
 		vi.stubGlobal('fetch', reply(409, { error: 'skill name already used' }));
 		await expect(shareSkill('s1')).rejects.toMatchObject({ status: 409, serverMessage: 'skill name already used' });
+	});
+});
+
+describe('unit attachments client', () => {
+	it('lists the images of a unit', async () => {
+		const fetch = reply(200, [{ id: 'a1', name: 'a.png' }]);
+		vi.stubGlobal('fetch', fetch);
+		await expect(listAttachments('u1')).resolves.toEqual([{ id: 'a1', name: 'a.png' }]);
+		expect(fetch.mock.calls[0][0]).toBe('/api/v1/units/u1/attachments');
+	});
+
+	it('reads an image as an object URL', async () => {
+		const blob = new Blob([new Uint8Array([1, 2])], { type: 'image/png' });
+		const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, blob: async () => blob });
+		vi.stubGlobal('fetch', fetch);
+		const create = vi.fn().mockReturnValue('blob:x');
+		vi.stubGlobal('URL', { createObjectURL: create });
+		await expect(attachmentUrl('u1', 'a1')).resolves.toBe('blob:x');
+		expect(fetch.mock.calls[0][0]).toBe('/api/v1/units/u1/attachments/a1');
+		expect(create).toHaveBeenCalledWith(blob);
+	});
+
+	it('carries the reason of a refusal', async () => {
+		vi.stubGlobal('fetch', reply(404, { error: 'attachment not found' }));
+		await expect(attachmentUrl('u1', 'x')).rejects.toMatchObject({ status: 404, serverMessage: 'attachment not found' });
+	});
+});
+
+describe('unit journal client', () => {
+	it('reads the journal of a unit', async () => {
+		const fetch = reply(200, [{ id: 'r1', kind: 'received' }]);
+		vi.stubGlobal('fetch', fetch);
+		await expect(listJournal('u1')).resolves.toEqual([{ id: 'r1', kind: 'received' }]);
+		expect(fetch.mock.calls[0][0]).toBe('/api/v1/units/u1/journal');
+	});
+
+	it('reads a null journal as empty', async () => {
+		vi.stubGlobal('fetch', reply(200, 'null'));
+		await expect(listJournal('u1')).resolves.toEqual([]);
+	});
+
+	it('sends the request text to the entry', async () => {
+		const fetch = reply(201, { id: 'u2' });
+		vi.stubGlobal('fetch', fetch);
+		await expect(receiveRequest('f1', 'e1', { text: 'Fix the cart' })).resolves.toEqual({ id: 'u2' });
+		const [path, init] = fetch.mock.calls[0];
+		expect(path).toBe('/api/v1/factories/f1/entries/e1/requests');
+		expect(init.method).toBe('POST');
+		expect(JSON.parse(init.body)).toEqual({ text: 'Fix the cart' });
+	});
+
+	it('sends the fields of a form to the entry', async () => {
+		const fetch = reply(201, { id: 'u3' });
+		vi.stubGlobal('fetch', fetch);
+		const shot = { name: 'a.png', type: 'image/png', data: 'AA==' };
+		await receiveRequest('f1', 'e1', { fields: { title: 'Cart', shot } });
+		expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ fields: { title: 'Cart', shot } });
+	});
+
+	it('carries the reason of a refusal', async () => {
+		vi.stubGlobal('fetch', reply(409, { error: 'factory has no line' }));
+		await expect(receiveRequest('f1', 'e1', { text: 'x' })).rejects.toMatchObject({
+			status: 409,
+			message: 'factory has no line'
+		});
 	});
 });

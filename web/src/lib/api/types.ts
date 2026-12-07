@@ -173,27 +173,6 @@ export interface Automation {
 	updated_at: string;
 }
 
-export interface CreateAutomationRequest {
-	name: string;
-	description?: string;
-	sharing?: AutomationSharing;
-	team_id?: string;
-	trigger?: string;
-	nodes?: string;
-	edges?: string;
-}
-
-export interface UpdateAutomationRequest {
-	name?: string;
-	description?: string;
-	sharing?: AutomationSharing;
-	team_id?: string;
-	trigger?: string;
-	nodes?: string;
-	edges?: string;
-	enabled?: boolean;
-}
-
 export interface TokenUsage {
 	user_id: string;
 	provider: string;
@@ -409,6 +388,32 @@ export interface Handoff {
 	reason: string;
 }
 
+export type RecordKind =
+	| 'opened'
+	| 'received'
+	| 'sent'
+	| 'taken'
+	| 'moved'
+	| 'state'
+	| 'thought'
+	| 'output'
+	| 'failed';
+
+export interface UnitRecord {
+	id: string;
+	unit_id: string;
+	at: string;
+	kind: RecordKind;
+	actor: string;
+	factory_id: string;
+	line_id: string;
+	node_id: string;
+	from_line_id: string;
+	from_state: UnitState;
+	to_state: UnitState;
+	text: string;
+}
+
 export interface UnitWithHistory extends Unit {
 	history: Handoff[] | null;
 }
@@ -439,10 +444,75 @@ export interface LineSkill {
 	description: string;
 }
 
+export type LineKind = 'workflow' | 'script' | 'agent' | 'router';
+
+export type RouterMode = 'agent' | 'json';
+
+export type RouterOp = 'equals' | 'not_equals' | 'contains' | 'exists' | 'missing' | 'greater' | 'less';
+
+export interface RouteCondition {
+	path: string;
+	op: RouterOp;
+	value: string;
+}
+
+export interface Route {
+	name: string;
+	when: string;
+	condition: RouteCondition | null;
+	to: string[];
+	keep: string[];
+}
+
+export interface Router {
+	mode: RouterMode;
+	routes: Route[];
+	otherwise: string[];
+}
+
+export type HarnessKind = 'claude_code' | 'codex' | 'gemini_cli';
+
+export interface HarnessModel {
+	id: string;
+	label: string;
+	note: string;
+	cost: number;
+	intelligence: number;
+}
+
+export interface HarnessInfo {
+	id: HarnessKind;
+	label: string;
+	models: HarnessModel[];
+}
+
+export interface Spot {
+	x: number;
+	y: number;
+}
+
 export interface FactoryLine {
+	at: Spot | null;
 	automation_id: string;
 	name: string;
+	kind: LineKind;
+	body: string;
+	harness: HarnessKind | null;
+	model: string;
+	router: Router | null;
 	skills: LineSkill[] | null;
+}
+
+export interface LineRequest {
+	x?: number;
+	y?: number;
+	id: string;
+	kind: LineKind;
+	name: string;
+	body: string;
+	harness: HarnessKind | '';
+	model: string;
+	router?: Router;
 }
 
 export interface Skill {
@@ -486,10 +556,66 @@ export interface UnitSkill extends Skill {
 	enabled: boolean;
 }
 
+export type EntryKind = 'manual' | 'github' | 'linear' | 'notion' | 'sentry';
+
+export type FormFieldKind = 'text' | 'long_text' | 'number' | 'choice' | 'image';
+
+export interface FormField {
+	key: string;
+	label: string;
+	kind: FormFieldKind;
+	required: boolean;
+	options: string[];
+}
+
+export interface EntryForm {
+	fields: FormField[];
+}
+
+export interface FormUpload {
+	name: string;
+	type: string;
+	data: string;
+}
+
+export interface UnitAttachment {
+	id: string;
+	unit_id: string;
+	name: string;
+	media_type: string;
+	size: number;
+	at: string;
+}
+
+export interface FactoryEntry {
+	id: string;
+	kind: EntryKind;
+	name: string;
+	line_id: string;
+	detached: boolean;
+	form: EntryForm | null;
+	at: Spot | null;
+}
+
+export type ExitKind = 'message' | 'merge' | 'pull_request';
+
+export interface FactoryExit {
+	id: string;
+	kind: ExitKind;
+	name: string;
+	line_id: string;
+	detached: boolean;
+	harness: HarnessKind | null;
+	model: string;
+	at: Spot | null;
+}
+
 export interface Factory {
 	id: string;
 	project_id: string;
 	name: string;
+	entries: FactoryEntry[] | null;
+	exits: FactoryExit[] | null;
 	lines: FactoryLine[] | null;
 	created_by: string;
 	created_at: string;
@@ -499,7 +625,39 @@ export interface Factory {
 export interface CreateFactoryRequest {
 	project_id: string;
 	name: string;
-	lines: string[];
+	lines: (string | LineRequest)[];
+	entries?: EntryRequest[];
+	exits?: ExitRequest[];
+}
+
+export interface EntryRequest {
+	id?: string;
+	kind: EntryKind;
+	name: string;
+	line_id: string;
+	form?: FormField[];
+	detached?: boolean;
+	x?: number;
+	y?: number;
+}
+
+export interface ExitRequest {
+	detached?: boolean;
+	harness?: HarnessKind;
+	model?: string;
+	line_id: string;
+	x?: number;
+	y?: number;
+	id?: string;
+	kind: ExitKind;
+	name: string;
+}
+
+export interface ReviseFactoryRequest {
+	name: string;
+	entries: EntryRequest[];
+	exits: ExitRequest[];
+	lines: (string | LineRequest)[];
 }
 
 export type WorkbenchAgent = 'copilot' | 'claude';

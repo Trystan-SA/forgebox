@@ -3,6 +3,8 @@ use chrono::{DateTime, Utc};
 use serde::{Serialize, Serializer};
 
 use crate::error::{Error, Result};
+use crate::form::{Field, Form};
+use crate::router::{Mode as RouterMode, Router};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +88,50 @@ impl UnitState {
     pub fn can_be_rejected(self) -> bool {
         matches!(self, Self::InProgress)
     }
+
+    #[must_use]
+    pub fn can_become(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (
+                Self::InProgress,
+                Self::Waiting | Self::Stalled | Self::Rejected | Self::Done
+            ) | (
+                Self::Waiting,
+                Self::InProgress | Self::Stalled | Self::Rejected
+            ) | (Self::Stalled, Self::InProgress)
+        )
+    }
+
+    #[must_use]
+    pub fn sources_of(next: Self) -> Vec<Self> {
+        [
+            Self::InProgress,
+            Self::Waiting,
+            Self::Stalled,
+            Self::Rejected,
+            Self::Done,
+        ]
+        .into_iter()
+        .filter(|from| from.can_become(next))
+        .collect()
+    }
+}
+
+pub const MAX_TITLE: usize = 80;
+
+#[must_use]
+pub fn title_of(request: &str) -> String {
+    let first = request
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    if first.chars().count() <= MAX_TITLE {
+        return first.to_owned();
+    }
+    let cut: String = first.chars().take(MAX_TITLE - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -213,11 +259,612 @@ pub enum Move {
     Refused(Unit),
 }
 
+pub const MAX_COORDINATE: i32 = 100_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Point {
+    #[must_use]
+    pub fn clamped(x: i32, y: i32) -> Self {
+        Self {
+            x: x.clamp(-MAX_COORDINATE, MAX_COORDINATE),
+            y: y.clamp(-MAX_COORDINATE, MAX_COORDINATE),
+        }
+    }
+
+    #[must_use]
+    pub fn optional(x: Option<i32>, y: Option<i32>) -> Option<Self> {
+        Some(Self::clamped(x?, y?))
+    }
+}
+
+pub const MAX_LINE_NAME: usize = 60;
+pub const MAX_LINE_BODY: usize = 20_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineKind {
+    Workflow,
+    Script,
+    Agent,
+    Router,
+}
+
+impl LineKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Workflow => "workflow",
+            Self::Script => "script",
+            Self::Agent => "agent",
+            Self::Router => "router",
+        }
+    }
+
+    pub fn parse(raw: &str) -> std::result::Result<Self, LineError> {
+        match raw {
+            "workflow" => Ok(Self::Workflow),
+            "script" => Ok(Self::Script),
+            "agent" => Ok(Self::Agent),
+            "router" => Ok(Self::Router),
+            other => Err(LineError::UnknownKind(other.to_owned())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LineError {
+    #[error("line kind must be workflow, script, agent or router (kind: unknown value {0:?})")]
+    UnknownKind(String),
+    #[error("line name is required")]
+    NameMissing,
+    #[error("line name must be at most 60 characters")]
+    NameTooLong,
+    #[error("line body must be at most 20000 characters")]
+    BodyTooLong,
+    #[error("an agent line needs a harness")]
+    HarnessMissing,
+    #[error("only an agent line names a harness or a model")]
+    HarnessNotAllowed,
+    #[error("harness must be claude_code, codex or gemini_cli (harness: unknown value {0:?})")]
+    UnknownHarness(String),
+    #[error("model {model:?} is not offered by {harness}")]
+    UnknownModel {
+        harness: &'static str,
+        model: String,
+    },
+    #[error("a workflow line is built from an automation")]
+    WorkflowNotCustom,
+    #[error("a router line needs its router")]
+    RouterMissing,
+    #[error("only a router line has routes")]
+    RouterNotAllowed,
+    #[error("a json router reads the payload and has no instruction")]
+    InstructionNotAllowed,
+    #[error("{0}")]
+    Router(#[from] crate::router::Error),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Line {
     pub automation_id: String,
     pub name: String,
+    pub kind: LineKind,
+    pub body: String,
+    pub harness: Option<Harness>,
+    pub model: String,
+    pub router: Option<Router>,
+    pub at: Option<Point>,
     pub skills: Vec<crate::skill::Ref>,
+}
+
+impl Line {
+    pub fn workflow(id: &str, name: &str) -> Self {
+        Self {
+            automation_id: id.to_owned(),
+            name: name.to_owned(),
+            kind: LineKind::Workflow,
+            body: String::new(),
+            harness: None,
+            model: String::new(),
+            router: None,
+            at: None,
+            skills: Vec::new(),
+        }
+    }
+
+    pub fn custom(
+        id: &str,
+        kind: &str,
+        name: &str,
+        body: &str,
+        harness: &str,
+        model: &str,
+    ) -> std::result::Result<Self, LineError> {
+        let kind = LineKind::parse(kind)?;
+        if kind == LineKind::Workflow {
+            return Err(LineError::WorkflowNotCustom);
+        }
+        if kind == LineKind::Router {
+            return Err(LineError::RouterMissing);
+        }
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(LineError::NameMissing);
+        }
+        if name.chars().count() > MAX_LINE_NAME {
+            return Err(LineError::NameTooLong);
+        }
+        if body.chars().count() > MAX_LINE_BODY {
+            return Err(LineError::BodyTooLong);
+        }
+        let (harness, model) = (harness.trim(), model.trim());
+        let chosen = match (kind, harness.is_empty()) {
+            (LineKind::Agent, true) => return Err(LineError::HarnessMissing),
+            (LineKind::Agent, false) => {
+                let harness = Harness::parse(harness)?;
+                harness.accepts(model)?;
+                Some(harness)
+            }
+            _ if !harness.is_empty() || !model.is_empty() => {
+                return Err(LineError::HarnessNotAllowed);
+            }
+            _ => None,
+        };
+        Ok(Self {
+            automation_id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+            body: body.to_owned(),
+            harness: chosen,
+            model: model.to_owned(),
+            router: None,
+            at: None,
+            skills: Vec::new(),
+        })
+    }
+
+    pub fn routing(
+        id: &str,
+        name: &str,
+        body: &str,
+        harness: &str,
+        model: &str,
+        router: Router,
+    ) -> std::result::Result<Self, LineError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(LineError::NameMissing);
+        }
+        if name.chars().count() > MAX_LINE_NAME {
+            return Err(LineError::NameTooLong);
+        }
+        if body.chars().count() > MAX_LINE_BODY {
+            return Err(LineError::BodyTooLong);
+        }
+        let (harness, model) = (harness.trim(), model.trim());
+        let chosen = match router.mode {
+            RouterMode::Agent => {
+                if harness.is_empty() {
+                    return Err(LineError::HarnessMissing);
+                }
+                let harness = Harness::parse(harness)?;
+                harness.accepts(model)?;
+                Some(harness)
+            }
+            RouterMode::Json => {
+                if !harness.is_empty() || !model.is_empty() {
+                    return Err(LineError::HarnessNotAllowed);
+                }
+                if !body.trim().is_empty() {
+                    return Err(LineError::InstructionNotAllowed);
+                }
+                None
+            }
+        };
+        Ok(Self {
+            automation_id: id.to_owned(),
+            name: name.to_owned(),
+            kind: LineKind::Router,
+            body: body.to_owned(),
+            harness: chosen,
+            model: model.to_owned(),
+            router: Some(router),
+            at: None,
+            skills: Vec::new(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Harness {
+    ClaudeCode,
+    Codex,
+    GeminiCli,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Model {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub note: &'static str,
+    pub cost: u8,
+    pub intelligence: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct HarnessInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub models: &'static [Model],
+}
+
+const CLAUDE_CODE_MODELS: &[Model] = &[
+    Model {
+        id: "claude-opus-5-5",
+        label: "Opus 5.5",
+        note: "Most capable. Long, difficult tasks and deep reasoning.",
+        cost: 3,
+        intelligence: 3,
+    },
+    Model {
+        id: "claude-fable-5-2",
+        label: "Fable 5.2",
+        note: "Newest of the family. Complex coding and long agentic tasks.",
+        cost: 3,
+        intelligence: 3,
+    },
+    Model {
+        id: "claude-sonnet-5-5",
+        label: "Sonnet 5.5",
+        note: "Balanced. Everyday coding at a good speed and cost.",
+        cost: 2,
+        intelligence: 2,
+    },
+    Model {
+        id: "claude-haiku-5-5",
+        label: "Haiku 5.5",
+        note: "Fastest and cheapest. Simple, high-volume tasks.",
+        cost: 1,
+        intelligence: 1,
+    },
+];
+const CODEX_MODELS: &[Model] = &[
+    Model {
+        id: "gpt-5-codex",
+        label: "GPT-5 Codex",
+        note: "Tuned for coding agents. Refactors, reviews and long edits.",
+        cost: 2,
+        intelligence: 3,
+    },
+    Model {
+        id: "gpt-5",
+        label: "GPT-5",
+        note: "General reasoning. Mixed tasks beyond code.",
+        cost: 2,
+        intelligence: 3,
+    },
+];
+const GEMINI_CLI_MODELS: &[Model] = &[
+    Model {
+        id: "gemini-2.5-pro",
+        label: "Gemini 2.5 Pro",
+        note: "Strong reasoning with a very long context. Large codebases.",
+        cost: 2,
+        intelligence: 3,
+    },
+    Model {
+        id: "gemini-2.5-flash",
+        label: "Gemini 2.5 Flash",
+        note: "Fast and cheap. Quick edits and simple tasks.",
+        cost: 1,
+        intelligence: 2,
+    },
+];
+
+impl Harness {
+    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::GeminiCli];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
+            Self::GeminiCli => "gemini_cli",
+        }
+    }
+
+    pub fn parse(raw: &str) -> std::result::Result<Self, LineError> {
+        Self::ALL
+            .into_iter()
+            .find(|h| h.as_str() == raw)
+            .ok_or_else(|| LineError::UnknownHarness(raw.to_owned()))
+    }
+
+    pub const fn info(self) -> HarnessInfo {
+        match self {
+            Self::ClaudeCode => HarnessInfo {
+                id: "claude_code",
+                label: "Claude Code",
+                models: CLAUDE_CODE_MODELS,
+            },
+            Self::Codex => HarnessInfo {
+                id: "codex",
+                label: "Codex",
+                models: CODEX_MODELS,
+            },
+            Self::GeminiCli => HarnessInfo {
+                id: "gemini_cli",
+                label: "Gemini CLI",
+                models: GEMINI_CLI_MODELS,
+            },
+        }
+    }
+
+    pub fn accepts(self, model: &str) -> std::result::Result<(), LineError> {
+        if model.is_empty() || self.info().models.iter().any(|m| m.id == model) {
+            return Ok(());
+        }
+        Err(LineError::UnknownModel {
+            harness: self.as_str(),
+            model: model.to_owned(),
+        })
+    }
+
+    pub fn catalog() -> Vec<HarnessInfo> {
+        Self::ALL.into_iter().map(Self::info).collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Manual,
+    Github,
+    Linear,
+    Notion,
+    Sentry,
+}
+
+impl EntryKind {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Github => "github",
+            Self::Linear => "linear",
+            Self::Notion => "notion",
+            Self::Sentry => "sentry",
+        }
+    }
+
+    pub fn parse(raw: &str) -> std::result::Result<Self, EntryError> {
+        Ok(match raw {
+            "manual" => Self::Manual,
+            "github" => Self::Github,
+            "linear" => Self::Linear,
+            "notion" => Self::Notion,
+            "sentry" => Self::Sentry,
+            other => return Err(EntryError::UnknownKind(other.to_owned())),
+        })
+    }
+}
+
+pub const MAX_ENTRY_NAME: usize = 60;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EntryError {
+    #[error(
+        "entry kind must be manual, github, linear, notion or sentry (kind: unknown value {0:?})"
+    )]
+    UnknownKind(String),
+    #[error("entry name is required")]
+    NameMissing,
+    #[error("entry name must be at most 60 characters")]
+    NameTooLong,
+    #[error("only a manual entry has a form")]
+    FormNotAllowed,
+    #[error("an entry cannot be disconnected and fed by a line")]
+    DetachedAndFed,
+    #[error("{0}")]
+    Form(#[from] crate::form::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Entry {
+    pub id: String,
+    pub kind: EntryKind,
+    pub name: String,
+    pub line_id: String,
+    pub detached: bool,
+    pub form: Option<Form>,
+    pub at: Option<Point>,
+}
+
+impl Entry {
+    pub fn parse(
+        id: &str,
+        kind: &str,
+        name: &str,
+        line_id: &str,
+    ) -> std::result::Result<Self, EntryError> {
+        let kind = EntryKind::parse(kind)?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(EntryError::NameMissing);
+        }
+        if name.chars().count() > MAX_ENTRY_NAME {
+            return Err(EntryError::NameTooLong);
+        }
+        Ok(Self {
+            id: id.to_owned(),
+            kind,
+            name: name.to_owned(),
+            line_id: line_id.trim().to_owned(),
+            detached: false,
+            form: None,
+            at: None,
+        })
+    }
+
+    pub fn detach(mut self, detached: bool) -> std::result::Result<Self, EntryError> {
+        if detached && !self.line_id.is_empty() {
+            return Err(EntryError::DetachedAndFed);
+        }
+        self.detached = detached;
+        Ok(self)
+    }
+
+    pub fn with_form(
+        mut self,
+        fields: Option<Vec<Field>>,
+    ) -> std::result::Result<Self, EntryError> {
+        let Some(fields) = fields else {
+            return Ok(self);
+        };
+        if self.kind != EntryKind::Manual {
+            return Err(EntryError::FormNotAllowed);
+        }
+        self.form = Some(Form::new(fields)?);
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitKind {
+    Message,
+    Merge,
+    PullRequest,
+}
+
+impl ExitKind {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Merge => "merge",
+            Self::PullRequest => "pull_request",
+        }
+    }
+
+    pub fn parse(raw: &str) -> std::result::Result<Self, ExitError> {
+        Ok(match raw {
+            "message" => Self::Message,
+            "merge" => Self::Merge,
+            "pull_request" => Self::PullRequest,
+            other => return Err(ExitError::UnknownKind(other.to_owned())),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExitError {
+    #[error("exit kind must be message, merge or pull_request (kind: unknown value {0:?})")]
+    UnknownKind(String),
+    #[error("exit name is required")]
+    NameMissing,
+    #[error("exit name must be at most 60 characters")]
+    NameTooLong,
+    #[error("only a pull_request exit names a harness or a model")]
+    AgentNotAllowed,
+    #[error("an exit cannot be disconnected and fed by a line")]
+    DetachedAndFed,
+    #[error("{0}")]
+    Agent(#[from] LineError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Exit {
+    pub id: String,
+    pub kind: ExitKind,
+    pub name: String,
+    pub line_id: String,
+    pub detached: bool,
+    pub harness: Option<Harness>,
+    pub model: String,
+    pub at: Option<Point>,
+}
+
+impl Exit {
+    pub fn parse(
+        id: &str,
+        kind: &str,
+        name: &str,
+        line_id: &str,
+    ) -> std::result::Result<Self, ExitError> {
+        let kind = ExitKind::parse(kind)?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ExitError::NameMissing);
+        }
+        if name.chars().count() > MAX_ENTRY_NAME {
+            return Err(ExitError::NameTooLong);
+        }
+        Ok(Self {
+            id: id.to_owned(),
+            kind,
+            name: name.to_owned(),
+            line_id: line_id.trim().to_owned(),
+            detached: false,
+            harness: (kind == ExitKind::PullRequest).then_some(Harness::ClaudeCode),
+            model: String::new(),
+            at: None,
+        })
+    }
+
+    pub fn detach(mut self, detached: bool) -> std::result::Result<Self, ExitError> {
+        if detached && !self.line_id.is_empty() {
+            return Err(ExitError::DetachedAndFed);
+        }
+        self.detached = detached;
+        Ok(self)
+    }
+
+    pub fn with_agent(
+        mut self,
+        harness: &str,
+        model: &str,
+    ) -> std::result::Result<Self, ExitError> {
+        let (harness, model) = (harness.trim(), model.trim());
+        if self.kind != ExitKind::PullRequest {
+            if harness.is_empty() && model.is_empty() {
+                return Ok(self);
+            }
+            return Err(ExitError::AgentNotAllowed);
+        }
+        let harness = if harness.is_empty() {
+            Harness::ClaudeCode
+        } else {
+            Harness::parse(harness)?
+        };
+        harness.accepts(model)?;
+        self.harness = Some(harness);
+        model.clone_into(&mut self.model);
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FeedError {
+    #[error("entry feeds an unknown line: {0}")]
+    EntryLine(String),
+    #[error("exit is fed by an unknown line: {0}")]
+    ExitLine(String),
+}
+
+pub fn check_feeds(lines: &[Line], entries: &[Entry], exits: &[Exit]) -> Result<(), FeedError> {
+    let known = |id: &str| id.is_empty() || lines.iter().any(|l| l.automation_id == id);
+    if let Some(entry) = entries.iter().find(|e| !known(&e.line_id)) {
+        return Err(FeedError::EntryLine(entry.line_id.clone()));
+    }
+    if let Some(exit) = exits.iter().find(|e| !known(&e.line_id)) {
+        return Err(FeedError::ExitLine(exit.line_id.clone()));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -225,6 +872,8 @@ pub struct Factory {
     pub id: String,
     pub project_id: String,
     pub name: String,
+    pub entries: Vec<Entry>,
+    pub exits: Vec<Exit>,
     pub lines: Vec<Line>,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
@@ -233,11 +882,29 @@ pub struct Factory {
 
 impl Factory {
     #[must_use]
+    pub fn line_fed_by(&self, entry: &Entry) -> Option<String> {
+        if entry.detached {
+            return None;
+        }
+        if !entry.line_id.is_empty() && self.has_line(&entry.line_id) {
+            return Some(entry.line_id.clone());
+        }
+        self.lines.first().map(|line| line.automation_id.clone())
+    }
+
+    #[must_use]
     pub fn has_line(&self, automation_id: &str) -> bool {
         self.lines
             .iter()
             .any(|line| line.automation_id == automation_id)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Revision {
+    Revised(Box<Factory>),
+    Missing,
+    InUse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,7 +935,7 @@ pub trait UnitStore: Send + Sync {
         line_id: &str,
     ) -> Result<Move>;
 
-    async fn reject_unit(&self, id: &str, reason: &str) -> Result<Move>;
+    async fn reject_unit(&self, id: &str, user_id: &str, reason: &str) -> Result<Move>;
 
     async fn list_handoffs(&self, unit_id: &str) -> Result<Vec<Handoff>>;
 }
@@ -281,6 +948,16 @@ pub trait FactoryStore: Send + Sync {
     async fn get_factory(&self, id: &str) -> Result<Option<Factory>>;
 
     async fn list_factories<'a>(&self, project_id: Option<&'a str>) -> Result<Vec<Factory>>;
+
+    async fn revise_factory(
+        &self,
+        id: &str,
+        name: &str,
+        entries: &[Entry],
+        exits: &[Exit],
+        lines: &[Line],
+        at: DateTime<Utc>,
+    ) -> Result<Revision>;
 
     async fn delete_factory(&self, id: &str) -> Result<Removal>;
 }
@@ -422,6 +1099,249 @@ mod tests {
         assert_eq!(filter.keeps(&unit), kept);
     }
 
+    #[rstest]
+    #[case("manual", EntryKind::Manual)]
+    #[case("github", EntryKind::Github)]
+    #[case("linear", EntryKind::Linear)]
+    #[case("notion", EntryKind::Notion)]
+    #[case("sentry", EntryKind::Sentry)]
+    fn an_entry_kind_round_trips(#[case] raw: &str, #[case] kind: EntryKind) {
+        assert_eq!(EntryKind::parse(raw), Ok(kind));
+        assert_eq!(kind.as_str(), raw);
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(raw));
+    }
+
+    #[rstest]
+    #[case("")]
+    #[case("Sentry")]
+    #[case("jira")]
+    fn an_unknown_entry_kind_is_refused(#[case] raw: &str) {
+        assert_eq!(
+            EntryKind::parse(raw),
+            Err(EntryError::UnknownKind(raw.to_owned()))
+        );
+    }
+
+    #[rstest]
+    #[case("sentry", "  Sentry errors \n", Ok("Sentry errors"))]
+    #[case("manual", "Product team", Ok("Product team"))]
+    #[case("manual", "", Err(EntryError::NameMissing))]
+    #[case("manual", " \t ", Err(EntryError::NameMissing))]
+    #[case("jira", "Backlog", Err(EntryError::UnknownKind("jira".into())))]
+    fn an_entry_is_built_from_a_known_kind_and_a_name(
+        #[case] kind: &str,
+        #[case] name: &str,
+        #[case] expected: std::result::Result<&str, EntryError>,
+    ) {
+        let built = Entry::parse("e1", kind, name, "");
+        assert_eq!(built.map(|e| e.name), expected.map(str::to_owned));
+    }
+
+    #[rstest]
+    #[case("", "")]
+    #[case("  a1 ", "a1")]
+    fn an_entry_names_the_line_it_feeds_or_none(#[case] raw: &str, #[case] kept: &str) {
+        let built = Entry::parse("e1", "manual", "Team", raw).unwrap();
+        assert_eq!(built.line_id, kept);
+    }
+
+    #[rstest]
+    #[case("script", "Lint", "make lint", "", "", true)]
+    #[case(
+        "agent",
+        "Triage",
+        "Sort the ticket",
+        "claude_code",
+        "claude-opus-5-5",
+        true
+    )]
+    #[case("agent", "Triage", "", "codex", "", true)]
+    #[case("agent", "Triage", "", "gemini_cli", "gemini-2.5-pro", true)]
+    #[case("agent", "Triage", "", "", "", false)]
+    #[case("agent", "Triage", "", "cursor", "", false)]
+    #[case("agent", "Triage", "", "codex", "claude-opus-5-5", false)]
+    #[case("script", "Lint", "x", "codex", "", false)]
+    #[case("script", "Lint", "x", "", "gpt-5", false)]
+    #[case("script", " ", "x", "", "", false)]
+    #[case("workflow", "Review", "", "", "", false)]
+    #[case("shell", "Lint", "", "", "", false)]
+    fn a_custom_line_follows_its_kind(
+        #[case] kind: &str,
+        #[case] name: &str,
+        #[case] body: &str,
+        #[case] harness: &str,
+        #[case] model: &str,
+        #[case] valid: bool,
+    ) {
+        assert_eq!(
+            Line::custom("l1", kind, name, body, harness, model).is_ok(),
+            valid
+        );
+    }
+
+    #[test]
+    fn every_model_says_what_it_is_good_at() {
+        for harness in Harness::ALL {
+            for model in harness.info().models {
+                assert!(!model.note.is_empty(), "{}", model.id);
+                assert!(model.note.chars().count() <= 80, "{}", model.id);
+            }
+        }
+    }
+
+    #[test]
+    fn every_harness_offers_models_and_round_trips_its_name() {
+        for harness in Harness::ALL {
+            assert_eq!(Harness::parse(harness.as_str()), Ok(harness));
+            assert!(!harness.info().models.is_empty());
+            assert_eq!(harness.info().id, harness.as_str());
+        }
+        assert_eq!(Harness::catalog().len(), Harness::ALL.len());
+    }
+
+    #[rstest]
+    #[case(60, 20_000, true)]
+    #[case(61, 0, false)]
+    #[case(1, 20_001, false)]
+    fn a_custom_line_has_limits(#[case] name: usize, #[case] body: usize, #[case] valid: bool) {
+        let built = Line::custom("l1", "script", &"n".repeat(name), &"b".repeat(body), "", "");
+        assert_eq!(built.is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case(Some(10), Some(-20), Some((10, -20)))]
+    #[case(Some(500_000), Some(-500_000), Some((100_000, -100_000)))]
+    #[case(Some(1), None, None)]
+    #[case(None, None, None)]
+    fn a_position_needs_both_coordinates_and_stays_in_bounds(
+        #[case] x: Option<i32>,
+        #[case] y: Option<i32>,
+        #[case] expected: Option<(i32, i32)>,
+    ) {
+        assert_eq!(Point::optional(x, y).map(|p| (p.x, p.y)), expected);
+    }
+
+    #[rstest]
+    #[case(60, true)]
+    #[case(61, false)]
+    fn an_entry_name_is_at_most_sixty_characters(#[case] length: usize, #[case] accepted: bool) {
+        let built = Entry::parse("e1", "manual", &"é".repeat(length), "");
+        assert_eq!(built.is_ok(), accepted);
+        if !accepted {
+            assert_eq!(built, Err(EntryError::NameTooLong));
+        }
+    }
+
+    #[rstest]
+    #[case("message", ExitKind::Message)]
+    #[case("merge", ExitKind::Merge)]
+    #[case("pull_request", ExitKind::PullRequest)]
+    fn an_exit_kind_round_trips(#[case] raw: &str, #[case] kind: ExitKind) {
+        assert_eq!(ExitKind::parse(raw), Ok(kind));
+        assert_eq!(kind.as_str(), raw);
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(raw));
+    }
+
+    #[rstest]
+    #[case("pull_request", "  Open a PR ", Ok("Open a PR"))]
+    #[case("merge", "", Err(ExitError::NameMissing))]
+    #[case("merge", "  ", Err(ExitError::NameMissing))]
+    #[case("deploy", "Ship", Err(ExitError::UnknownKind("deploy".into())))]
+    #[case("message", &"é".repeat(61), Err(ExitError::NameTooLong))]
+    fn an_exit_is_built_from_a_known_kind_and_a_name(
+        #[case] kind: &str,
+        #[case] name: &str,
+        #[case] expected: std::result::Result<&str, ExitError>,
+    ) {
+        let built = Exit::parse("x1", kind, name, "");
+        assert_eq!(built.map(|e| e.name), expected.map(str::to_owned));
+    }
+
+    #[rstest]
+    #[case("pull_request", "", "", Ok((Some(Harness::ClaudeCode), "")))]
+    #[case("pull_request", "codex", "gpt-5", Ok((Some(Harness::Codex), "gpt-5")))]
+    #[case("pull_request", " gemini_cli ", " ", Ok((Some(Harness::GeminiCli), "")))]
+    #[case("pull_request", "", "claude-opus-5-5", Ok((Some(Harness::ClaudeCode), "claude-opus-5-5")))]
+    #[case("merge", "", "", Ok((None, "")))]
+    #[case("message", "codex", "", Err(ExitError::AgentNotAllowed))]
+    #[case("merge", "", "gpt-5", Err(ExitError::AgentNotAllowed))]
+    #[case("pull_request", "vim", "", Err(ExitError::Agent(LineError::UnknownHarness("vim".into()))))]
+    #[case("pull_request", "codex", "claude-opus-5-5", Err(ExitError::Agent(LineError::UnknownModel { harness: "codex", model: "claude-opus-5-5".into() })))]
+    fn only_a_pull_request_exit_is_run_by_a_harness_and_a_model(
+        #[case] kind: &str,
+        #[case] harness: &str,
+        #[case] model: &str,
+        #[case] expected: std::result::Result<(Option<Harness>, &str), ExitError>,
+    ) {
+        let built = Exit::parse("x1", kind, "Out", "")
+            .and_then(|exit| exit.with_agent(harness, model))
+            .map(|e| (e.harness, e.model));
+        assert_eq!(built, expected.map(|(h, m)| (h, m.to_owned())));
+    }
+
+    #[rstest]
+    #[case("", true, true)]
+    #[case("a1", false, true)]
+    #[case("", false, true)]
+    #[case("a1", true, false)]
+    fn an_entry_or_exit_is_disconnected_only_when_no_line_feeds_it(
+        #[case] line_id: &str,
+        #[case] detached: bool,
+        #[case] allowed: bool,
+    ) {
+        let entry = Entry::parse("e1", "manual", "Team", line_id).and_then(|e| e.detach(detached));
+        let exit = Exit::parse("x1", "merge", "Merge", line_id).and_then(|e| e.detach(detached));
+        assert_eq!(entry.map(|e| e.detached).is_ok(), allowed);
+        assert_eq!(exit.map(|e| e.detached).is_ok(), allowed);
+    }
+
+    #[rstest]
+    #[case("", "", Ok(()))]
+    #[case("l1", "l1", Ok(()))]
+    #[case("ghost", "", Err(FeedError::EntryLine("ghost".into())))]
+    #[case("", "ghost", Err(FeedError::ExitLine("ghost".into())))]
+    fn entries_and_exits_feed_known_lines_only(
+        #[case] entry_line: &str,
+        #[case] exit_line: &str,
+        #[case] expected: Result<(), FeedError>,
+    ) {
+        let lines = [Line::custom("l1", "script", "Lint", "make lint", "", "").unwrap()];
+        let entries = [Entry::parse("e1", "manual", "Team", entry_line).unwrap()];
+        let exits = [Exit::parse("x1", "merge", "Done", exit_line).unwrap()];
+        assert_eq!(check_feeds(&lines, &entries, &exits), expected);
+    }
+
+    #[test]
+    fn every_model_is_rated_from_one_to_three_for_cost_and_intelligence() {
+        for info in Harness::catalog() {
+            assert!(!info.models.is_empty(), "{}", info.id);
+            for model in info.models {
+                assert!((1..=3).contains(&model.cost), "{} cost", model.id);
+                assert!(
+                    (1..=3).contains(&model.intelligence),
+                    "{} intelligence",
+                    model.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cheaper_model_of_a_harness_is_never_the_smarter_one() {
+        for info in Harness::catalog() {
+            for a in info.models {
+                for b in info.models {
+                    assert!(
+                        !(a.cost < b.cost && a.intelligence > b.intelligence),
+                        "{} is cheaper and smarter than {}",
+                        a.id,
+                        b.id
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_factory_knows_its_lines() {
         let at = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
@@ -429,7 +1349,15 @@ mod tests {
             id: "f1".into(),
             project_id: "p1".into(),
             name: "Product".into(),
+            entries: vec![],
+            exits: vec![],
             lines: vec![Line {
+                at: None,
+                kind: LineKind::Workflow,
+                body: String::new(),
+                harness: None,
+                model: String::new(),
+                router: None,
                 automation_id: "a1".into(),
                 name: "Review".into(),
                 skills: vec![],
@@ -440,5 +1368,139 @@ mod tests {
         };
         assert!(factory.has_line("a1"));
         assert!(!factory.has_line("a2"));
+    }
+
+    #[rstest]
+    #[case(UnitState::InProgress, UnitState::Waiting, true)]
+    #[case(UnitState::InProgress, UnitState::Stalled, true)]
+    #[case(UnitState::InProgress, UnitState::Rejected, true)]
+    #[case(UnitState::InProgress, UnitState::Done, true)]
+    #[case(UnitState::InProgress, UnitState::InProgress, false)]
+    #[case(UnitState::Waiting, UnitState::InProgress, true)]
+    #[case(UnitState::Waiting, UnitState::Stalled, true)]
+    #[case(UnitState::Waiting, UnitState::Rejected, true)]
+    #[case(UnitState::Waiting, UnitState::Done, false)]
+    #[case(UnitState::Stalled, UnitState::InProgress, true)]
+    #[case(UnitState::Stalled, UnitState::Done, false)]
+    #[case(UnitState::Rejected, UnitState::InProgress, false)]
+    #[case(UnitState::Done, UnitState::InProgress, false)]
+    fn a_state_follows_the_rules_of_change(
+        #[case] from: UnitState,
+        #[case] to: UnitState,
+        #[case] allowed: bool,
+    ) {
+        assert_eq!(from.can_become(to), allowed);
+        assert_eq!(UnitState::sources_of(to).contains(&from), allowed);
+    }
+
+    #[rstest]
+    #[case("Fix the login\nIt fails on Safari", "Fix the login")]
+    #[case("\n  \n  Spaced out  \nrest", "Spaced out")]
+    #[case("", "")]
+    #[case(&"é".repeat(80), &"é".repeat(80))]
+    #[case(&"é".repeat(81), &format!("{}…", "é".repeat(79)))]
+    fn a_title_is_the_first_line_of_the_request(#[case] request: &str, #[case] title: &str) {
+        assert_eq!(title_of(request), title);
+    }
+
+    #[test]
+    fn an_entry_feeds_its_line_or_the_first_one() {
+        let at = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let line = |id: &str| Line::workflow(id, id);
+        let entry = |line_id: &str| Entry {
+            id: "e1".into(),
+            kind: EntryKind::Manual,
+            name: "Team".into(),
+            line_id: line_id.into(),
+            detached: false,
+            form: None,
+            at: None,
+        };
+        let mut factory = Factory {
+            id: "f1".into(),
+            project_id: "p1".into(),
+            name: "F".into(),
+            entries: vec![],
+            exits: vec![],
+            lines: vec![line("a1"), line("a2")],
+            created_by: "u".into(),
+            created_at: at,
+            updated_at: at,
+        };
+        assert_eq!(factory.line_fed_by(&entry("a2")), Some("a2".into()));
+        assert_eq!(factory.line_fed_by(&entry("")), Some("a1".into()));
+        assert_eq!(factory.line_fed_by(&entry("gone")), Some("a1".into()));
+        factory.lines.clear();
+        assert_eq!(factory.line_fed_by(&entry("a2")), None);
+        let detached = Entry {
+            detached: true,
+            ..entry("")
+        };
+        assert_eq!(factory.line_fed_by(&detached), None);
+    }
+
+    fn router(mode: &str) -> Router {
+        let route = crate::router::Route {
+            name: "bug".into(),
+            when: if mode == "agent" {
+                "it is a bug".into()
+            } else {
+                String::new()
+            },
+            condition: (mode == "json").then(|| crate::router::Condition {
+                path: "kind".into(),
+                op: crate::router::Op::Equals,
+                value: "bug".into(),
+            }),
+            to: vec!["a2".into()],
+            keep: Vec::new(),
+        };
+        Router::new(mode, vec![route], vec![]).unwrap()
+    }
+
+    #[rstest]
+    #[case("json", "", "", "", None)]
+    #[case("agent", "Sort the ticket", "codex", "gpt-5", None)]
+    #[case("agent", "", "claude_code", "", None)]
+    #[case("json", "", "codex", "", Some(LineError::HarnessNotAllowed))]
+    #[case("json", "", "", "gpt-5", Some(LineError::HarnessNotAllowed))]
+    #[case("json", "a note", "", "", Some(LineError::InstructionNotAllowed))]
+    #[case("agent", "x", "", "", Some(LineError::HarnessMissing))]
+    #[case("agent", "x", "cursor", "", Some(LineError::UnknownHarness("cursor".into())))]
+    fn a_router_line_follows_its_mode(
+        #[case] mode: &str,
+        #[case] body: &str,
+        #[case] harness: &str,
+        #[case] model: &str,
+        #[case] error: Option<LineError>,
+    ) {
+        let line = Line::routing("r1", " Triage ", body, harness, model, router(mode));
+        match error {
+            Some(error) => assert_eq!(line.unwrap_err(), error),
+            None => {
+                let line = line.unwrap();
+                assert_eq!(line.kind, LineKind::Router);
+                assert_eq!(line.name, "Triage");
+                assert_eq!(line.router.unwrap().mode.as_str(), mode);
+                assert_eq!(line.harness.map(Harness::as_str).unwrap_or(""), harness);
+            }
+        }
+    }
+
+    #[test]
+    fn a_router_line_is_named_and_a_custom_line_cannot_be_a_router() {
+        assert_eq!(
+            Line::routing("r1", " ", "", "", "", router("json")).unwrap_err(),
+            LineError::NameMissing
+        );
+        assert_eq!(
+            Line::routing("r1", &"n".repeat(61), "", "", "", router("json")).unwrap_err(),
+            LineError::NameTooLong
+        );
+        assert_eq!(
+            Line::custom("r1", "router", "Triage", "", "", "").unwrap_err(),
+            LineError::RouterMissing
+        );
+        assert_eq!(LineKind::parse("router").unwrap(), LineKind::Router);
     }
 }

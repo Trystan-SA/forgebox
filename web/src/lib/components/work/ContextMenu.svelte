@@ -5,6 +5,7 @@
 
 	export interface MenuItem {
 		label: string;
+		group?: string;
 		danger?: boolean;
 		onselect: () => void;
 	}
@@ -69,7 +70,10 @@
 	bind:this={menu}
 	style="left: {position.x}px; top: {position.y}px"
 >
-	{#each items as item, index (item.label)}
+	{#each items as item, index (`${item.group ?? ''}/${item.label}`)}
+		{#if item.group && item.group !== items[index - 1]?.group}
+			<li role="presentation" class="context__group">{item.group}</li>
+		{/if}
 		<li role="none">
 			<button
 				bind:this={buttons[index]}
@@ -97,6 +101,20 @@
 		border: 1px solid $neutral-200;
 		border-radius: $radius-xl;
 		box-shadow: $shadow-lg;
+
+		&__group {
+			padding: $space-2 $space-3 $space-1;
+			font-family: $font-mono;
+			font-size: $text-xs;
+			color: $neutral-500;
+			text-transform: uppercase;
+			letter-spacing: 0.05em;
+
+			&:not(:first-child) {
+				margin-top: $space-1;
+				border-top: 1px solid $neutral-100;
+			}
+		}
 
 		&__item {
 			display: flex;

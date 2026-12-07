@@ -29,6 +29,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+base64 = "0.22"
 
 [dev-dependencies]
 fb-crypto.workspace = true

@@ -5,7 +5,9 @@
 		name: string;
 		href: string;
 		icon: string;
+		active?: boolean;
 		children?: NavItem[];
+		add?: { label: string; placeholder: string; onadd: (name: string) => Promise<boolean> };
 		warning?: boolean;
 		warningLabel?: string;
 	}
@@ -28,6 +30,37 @@
 		if (exact) return page.url.pathname === href;
 		return page.url.pathname === href ||
 			(href !== '/' && page.url.pathname.startsWith(href));
+	}
+
+	let adding = $state<string | null>(null);
+	let newName = $state('');
+	let adder = $state(false);
+	let nameInput = $state<HTMLInputElement | null>(null);
+
+	$effect(() => {
+		if (adding && nameInput) nameInput.focus();
+	});
+
+	function beginAdd(item: NavItem) {
+		adding = item.name;
+		newName = '';
+	}
+
+	function stopAdd() {
+		adding = null;
+		newName = '';
+	}
+
+	async function submitAdd(event: SubmitEvent, item: NavItem) {
+		event.preventDefault();
+		const name = newName.trim();
+		if (!name || !item.add || adder) return;
+		adder = true;
+		try {
+			if (await item.add.onadd(name)) stopAdd();
+		} finally {
+			adder = false;
+		}
 	}
 
 	function isExpanded(item: NavItem): boolean {
@@ -71,6 +104,7 @@
 					<span class="sb__divider"></span>
 				{/if}
 				{#each group.items as item}
+					<div class="sb__row">
 					<a
 						href={item.href}
 						class="sb__link"
@@ -98,14 +132,50 @@
 							<span class="sb__tip">{item.warning ? `${item.name} — ${item.warningLabel ?? 'needs attention'}` : item.name}</span>
 						{/if}
 					</a>
-					{#if !collapsed && item.children && isExpanded(item)}
+					{#if item.add && !collapsed}
+						<button
+							type="button"
+							class="sb__add"
+							aria-label={item.add.label}
+							title={item.add.label}
+							onclick={() => beginAdd(item)}
+						>
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+						</button>
+					{/if}
+					</div>
+					{#if !collapsed && ((item.children && isExpanded(item)) || adding === item.name)}
 						<div class="sb__sub">
-							{#each item.children as child}
-								<a href={child.href} class="sb__sub-link" class:sb__sub-link--active={isActive(child.href, true)}>
+							{#each item.children ?? [] as child}
+								<a href={child.href} class="sb__sub-link" class:sb__sub-link--active={child.active ?? isActive(child.href, true)}>
 									<span class="sb__sub-dot"></span>
 									<span>{child.name}</span>
 								</a>
 							{/each}
+							{#if item.add && adding === item.name}
+								<form class="sb__new" onsubmit={(event) => submitAdd(event, item)}>
+									<label class="sb__new-label" for="sb-new-{item.name}">{item.add.label}</label>
+									<input
+										id="sb-new-{item.name}"
+										class="sb__new-input"
+										placeholder={item.add.placeholder}
+										autocomplete="off"
+										disabled={adder}
+										bind:this={nameInput}
+										bind:value={newName}
+										onkeydown={(event) => event.key === 'Escape' && stopAdd()}
+										onblur={() => newName.trim() === '' && !adder && stopAdd()}
+									/>
+									<button
+										type="submit"
+										class="sb__new-send"
+										aria-label="Create"
+										disabled={newName.trim() === '' || adder}
+									>
+										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+									</button>
+								</form>
+							{/if}
 						</div>
 					{/if}
 				{/each}
@@ -256,6 +326,99 @@
 			height: 1px;
 			background: $sb-border;
 			margin: $space-1 $space-2;
+		}
+
+		&__row {
+			position: relative;
+		}
+
+		&__add {
+			position: absolute;
+			top: 50%;
+			right: 1.75rem;
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			width: 1.5rem;
+			height: 1.5rem;
+			padding: 0;
+			color: $sb-text;
+			background: transparent;
+			border: none;
+			border-radius: $radius-md;
+			cursor: pointer;
+			transform: translateY(-50%);
+			transition: color $transition-fast, background $transition-fast;
+
+			&:hover {
+				color: #fff;
+				background: rgba(255, 255, 255, 0.1);
+			}
+
+			&:focus-visible {
+				outline: 2px solid $primary-500;
+				outline-offset: 1px;
+			}
+		}
+
+		&__new {
+			display: flex;
+			align-items: stretch;
+			padding: 2px 0 2px $space-2;
+		}
+
+		&__new-send {
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			flex: 0 0 auto;
+			width: 1.75rem;
+			padding: 0;
+			color: #fff;
+			background: $primary-600;
+			border: 1px solid $primary-600;
+			border-radius: 0 $radius-md $radius-md 0;
+			cursor: pointer;
+
+			&:hover:not(:disabled) { background: $primary-500; }
+
+			&:focus-visible {
+				outline: 2px solid $primary-300;
+				outline-offset: 1px;
+			}
+
+			&:disabled {
+				opacity: 0.4;
+				cursor: not-allowed;
+			}
+		}
+
+		&__new-label {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
+
+		&__new-input {
+			flex: 1 1 auto;
+			min-width: 0;
+			padding: 4px $space-2;
+			font-size: $text-xs;
+			color: #fff;
+			background: rgba(255, 255, 255, 0.08);
+			border: 1px solid rgba(255, 255, 255, 0.2);
+			border-right: none;
+			border-radius: $radius-md 0 0 $radius-md;
+
+			&::placeholder { color: rgba(255, 255, 255, 0.4); }
+
+			&:focus {
+				outline: none;
+				border-color: $primary-400;
+			}
 		}
 
 		&__link {

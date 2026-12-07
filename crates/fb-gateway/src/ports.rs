@@ -9,7 +9,9 @@ use fb_github::{Account, Conversion, Device, Repository, Secret, Sign};
 use fb_sdk::{
     AgentStore, AppStore, AutomationStore, ProviderStore, SessionStore, TaskStore, UserStore,
 };
-use fb_storage::{FactoryStore, ProjectStore, SignIn, SignInStore, SkillStore, UnitStore};
+use fb_storage::{
+    FactoryStore, ProjectStore, SignIn, SignInStore, SkillStore, UnitJournal, UnitStore,
+};
 use tokio::sync::mpsc;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -30,7 +32,7 @@ impl<T> Store for T where
 {
 }
 
-pub trait Work: UnitStore + FactoryStore + ProjectStore + SkillStore {}
+pub trait Work: UnitStore + UnitJournal + FactoryStore + ProjectStore + SkillStore {}
 
 #[async_trait]
 pub trait WorkbenchApi: Send + Sync {
@@ -239,7 +241,7 @@ impl GitHub for fb_github::Client {
     }
 }
 
-impl<T> Work for T where T: UnitStore + FactoryStore + ProjectStore + SkillStore {}
+impl<T> Work for T where T: UnitStore + UnitJournal + FactoryStore + ProjectStore + SkillStore {}
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]

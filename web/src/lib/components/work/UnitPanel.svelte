@@ -91,7 +91,7 @@
 	{/if}
 
 	{#if factories.length === 0}
-		<p class="panel__note">No factory yet. <a href="/factory/new">New factory</a></p>
+		<p class="panel__note">No factory yet. <a href="/factory">Factory</a></p>
 	{:else}
 		<form class="panel__send" onsubmit={send}>
 			{#if factories.length > 1}

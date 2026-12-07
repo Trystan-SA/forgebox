@@ -1,8 +1,12 @@
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use fb_storage::{Edit, Handoff, Move, Place, Unit, UnitFilter};
+use fb_storage::{
+    Attachment, Edit, Entry, Handoff, Move, Place, TextError, Unit, UnitFilter, UnitState,
+    check_record_text, title_of,
+};
 use serde::{Deserialize, Serialize};
 
 use super::projects;
@@ -253,8 +257,166 @@ pub(super) async fn reject(
     let outcome = state
         .deps
         .work
-        .reject_unit(&id, &req.reason)
+        .reject_unit(&id, &caller.user_id, &req.reason)
         .await
         .map_err(|err| ApiError::internal("failed to reject unit of work", &err))?;
     settle(outcome, &caller, NOT_IN_PROGRESS)
+}
+
+pub(super) async fn journal(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> ApiResult {
+    visible_unit(&state, &caller, &id).await?;
+    match state.deps.work.list_journal(&id).await {
+        Ok(records) => Ok(json_response(StatusCode::OK, &records)),
+        Err(err) => Err(ApiError::internal("failed to list journal", &err)),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Receive {
+    #[serde(default, deserialize_with = "nullable")]
+    text: String,
+    #[serde(default)]
+    fields: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+struct Received {
+    request: String,
+    title: String,
+    journal: String,
+    attachments: Vec<Attachment>,
+}
+
+fn received(entry: &Entry, req: Receive) -> Result<Received, ApiError> {
+    match (&entry.form, req.fields) {
+        (Some(form), Some(fields)) => {
+            let sent = form
+                .submit(&fields)
+                .map_err(|err| ApiError::bad_request(err.to_string()))?;
+            let journal = serde_json::to_string_pretty(&sent.payload)
+                .map_err(|err| ApiError::internal("failed to encode request", &err))?;
+            Ok(Received {
+                request: sent.text,
+                title: sent.title,
+                journal,
+                attachments: sent.attachments,
+            })
+        }
+        (Some(_), None) => Err(ApiError::bad_request("fields are required")),
+        (None, Some(_)) => Err(ApiError::bad_request("this entry has no form")),
+        (None, None) => {
+            check_record_text(&req.text).map_err(|err| match err {
+                TextError::Missing => ApiError::bad_request("text is required"),
+                TextError::TooLong => ApiError::bad_request(err.to_string()),
+            })?;
+            Ok(Received {
+                title: title_of(&req.text),
+                journal: req.text.clone(),
+                request: req.text,
+                attachments: Vec::new(),
+            })
+        }
+    }
+}
+
+pub(super) async fn receive(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((factory_id, entry_id)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult {
+    let req: Receive = decode_body(&body)?;
+    let factory = state
+        .deps
+        .work
+        .get_factory(&factory_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to get factory", &err))?
+        .ok_or_else(|| ApiError::not_found("factory not found"))?;
+    let entry = factory
+        .entries
+        .iter()
+        .find(|entry| entry.id == entry_id)
+        .ok_or_else(|| ApiError::not_found("entry not found"))?;
+    if entry.detached {
+        return Err(ApiError::conflict("entry is not connected to a line"));
+    }
+    let got = received(entry, req)?;
+    let line_id = factory
+        .line_fed_by(entry)
+        .ok_or_else(|| ApiError::conflict("factory has no line"))?;
+    let now = Utc::now();
+    let unit = Unit {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id: factory.project_id.clone(),
+        title: got.title,
+        request: got.request,
+        branch: String::new(),
+        place: Place::Factory,
+        holder: String::new(),
+        factory_id: factory.id.clone(),
+        line_id,
+        node_id: String::new(),
+        state: Some(UnitState::InProgress),
+        reason: String::new(),
+        created_by: caller.user_id,
+        created_at: now,
+        updated_at: now,
+    };
+    let actor = format!("{} ({})", entry.name, entry.kind.as_str());
+    state
+        .deps
+        .work
+        .receive_request(&unit, &actor, &got.journal, &got.attachments)
+        .await
+        .map_err(|err| ApiError::internal("failed to receive request", &err))?;
+    Ok(json_response(StatusCode::CREATED, &unit))
+}
+
+pub(super) async fn attachments(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> ApiResult {
+    visible_unit(&state, &caller, &id).await?;
+    match state.deps.work.list_attachments(&id).await {
+        Ok(list) => Ok(json_response(StatusCode::OK, &list)),
+        Err(err) => Err(ApiError::internal("failed to list attachments", &err)),
+    }
+}
+
+pub(super) async fn attachment(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((id, attachment_id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    visible_unit(&state, &caller, &id).await?;
+    let found = state
+        .deps
+        .work
+        .get_attachment(&id, &attachment_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to get attachment", &err))?
+        .ok_or_else(|| ApiError::not_found("attachment not found"))?;
+    let media_type = HeaderValue::from_str(&found.media_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, media_type),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=3600"),
+            ),
+        ],
+        found.bytes,
+    )
+        .into_response())
 }

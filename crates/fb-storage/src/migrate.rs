@@ -249,6 +249,13 @@ pub const MIGRATIONS: &[&str] = &[
 			position INTEGER NOT NULL,
 			PRIMARY KEY (factory_id, automation_id)
 		)",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'workflow'",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS body TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS agent_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS harness TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS router TEXT NOT NULL DEFAULT ''",
     "CREATE TABLE IF NOT EXISTS units_of_work (
 			id TEXT PRIMARY KEY,
 			project_id TEXT NOT NULL REFERENCES projects(id),
@@ -283,6 +290,22 @@ pub const MIGRATIONS: &[&str] = &[
 			reason TEXT NOT NULL DEFAULT ''
 		)",
     "CREATE INDEX IF NOT EXISTS idx_unit_handoffs_unit ON unit_handoffs(unit_id, seq)",
+    "CREATE TABLE IF NOT EXISTS unit_journal (
+			seq BIGSERIAL PRIMARY KEY,
+			id TEXT NOT NULL UNIQUE,
+			unit_id TEXT NOT NULL REFERENCES units_of_work(id) ON DELETE CASCADE,
+			at TIMESTAMPTZ NOT NULL,
+			kind TEXT NOT NULL,
+			actor TEXT NOT NULL DEFAULT '',
+			factory_id TEXT NOT NULL DEFAULT '',
+			line_id TEXT NOT NULL DEFAULT '',
+			node_id TEXT NOT NULL DEFAULT '',
+			from_line_id TEXT NOT NULL DEFAULT '',
+			from_state TEXT NOT NULL DEFAULT '',
+			to_state TEXT NOT NULL DEFAULT '',
+			text TEXT NOT NULL DEFAULT ''
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_unit_journal_unit ON unit_journal(unit_id, seq)",
     "DO $$ BEGIN
 			IF NOT EXISTS (
 				SELECT 1 FROM information_schema.columns
@@ -328,6 +351,46 @@ pub const MIGRATIONS: &[&str] = &[
 			FOREIGN KEY (factory_id, automation_id) REFERENCES factory_lines(factory_id, automation_id) ON DELETE CASCADE
 		)",
     "CREATE INDEX IF NOT EXISTS idx_factory_line_skills_skill ON factory_line_skills(skill_id)",
+    "CREATE TABLE IF NOT EXISTS factory_entries (
+			id TEXT PRIMARY KEY,
+			factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL,
+			name TEXT NOT NULL,
+			position INTEGER NOT NULL
+		)",
+    "ALTER TABLE factory_entries ADD COLUMN IF NOT EXISTS line_id TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS idx_factory_entries_factory ON factory_entries(factory_id)",
+    "CREATE TABLE IF NOT EXISTS factory_exits (
+			id TEXT PRIMARY KEY,
+			factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL,
+			name TEXT NOT NULL,
+			position INTEGER NOT NULL
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_factory_exits_factory ON factory_exits(factory_id)",
+    "ALTER TABLE factory_entries ADD COLUMN IF NOT EXISTS x INTEGER",
+    "ALTER TABLE factory_entries ADD COLUMN IF NOT EXISTS y INTEGER",
+    "ALTER TABLE factory_entries ADD COLUMN IF NOT EXISTS form TEXT NOT NULL DEFAULT ''",
+    "CREATE TABLE IF NOT EXISTS unit_attachments (
+			id TEXT PRIMARY KEY,
+			seq BIGSERIAL,
+			unit_id TEXT NOT NULL REFERENCES units_of_work(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			media_type TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			data BYTEA NOT NULL,
+			at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE INDEX IF NOT EXISTS idx_unit_attachments_unit ON unit_attachments(unit_id)",
+    "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS line_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS x INTEGER",
+    "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS y INTEGER",
+    "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS detached BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE factory_entries ADD COLUMN IF NOT EXISTS detached BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS harness TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS x INTEGER",
+    "ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS y INTEGER",
     "CREATE TABLE IF NOT EXISTS unit_disabled_skills (
 			unit_id TEXT NOT NULL REFERENCES units_of_work(id) ON DELETE CASCADE,
 			skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
@@ -497,6 +560,8 @@ mod tests {
             "sign_ins",
             "skills",
             "factory_line_skills",
+            "factory_entries",
+            "factory_exits",
             "unit_disabled_skills",
         ];
         for table in tables {
@@ -521,6 +586,10 @@ mod tests {
                     || statement.starts_with("CREATE INDEX IF NOT EXISTS")
                     || statement.starts_with("CREATE UNIQUE INDEX IF NOT EXISTS")
                     || statement.starts_with("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS")
+                    || statement
+                        .starts_with("ALTER TABLE factory_entries ADD COLUMN IF NOT EXISTS")
+                    || statement.starts_with("ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS")
+                    || statement.starts_with("ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS")
                     || statement.contains("ALTER TABLE factories ADD COLUMN project_id")
                     || statement.contains("ALTER TABLE units_of_work ADD COLUMN project_id"),
                 "not additive: {statement}"

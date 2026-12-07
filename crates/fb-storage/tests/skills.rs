@@ -78,7 +78,15 @@ async fn factory_with_line(s: &PgStore, project_id: &str) -> (Factory, String) {
         id: id("factory"),
         project_id: project_id.to_owned(),
         name: "Product factory".into(),
+        entries: vec![],
+        exits: Vec::new(),
         lines: vec![Line {
+            at: None,
+            kind: fb_storage::LineKind::Workflow,
+            body: String::new(),
+            harness: None,
+            model: String::new(),
+            router: None,
             automation_id: automation_id.clone(),
             name: "Review".into(),
             skills: vec![],
@@ -423,6 +431,32 @@ async fn a_line_refuses_a_personal_or_unknown_skill_and_keeps_what_it_had() {
         s.set_line_skills("no-factory", &line, &[]).await.unwrap(),
         Attach::Missing
     );
+}
+
+#[tokio::test]
+async fn a_revision_keeps_the_skills_of_a_line_that_stays() {
+    let s = store().await;
+    let p = project(&s).await;
+    let (factory, line) = factory_with_line(&s, &p.id).await;
+    let skill = created(&s, &p.id, "review", Scope::Project, "ana").await;
+    s.set_line_skills(&factory.id, &line, std::slice::from_ref(&skill.id))
+        .await
+        .unwrap();
+
+    s.revise_factory(
+        &factory.id,
+        "Renamed",
+        &[],
+        &[],
+        &[Line::workflow(&line, "")],
+        now(),
+    )
+    .await
+    .unwrap();
+
+    let read = s.get_factory(&factory.id).await.unwrap().unwrap();
+    assert_eq!(read.lines[0].skills.len(), 1);
+    assert_eq!(read.lines[0].skills[0].id, skill.id);
 }
 
 #[tokio::test]

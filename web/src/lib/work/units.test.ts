@@ -53,9 +53,11 @@ const factory: Factory = {
 	id: 'f1',
 	project_id: 'p1',
 	name: 'Product',
+	entries: null,
+	exits: null,
 	lines: [
-		{ automation_id: 'a1', name: 'Development', skills: [] },
-		{ automation_id: 'a2', name: 'Review', skills: [] }
+		{ automation_id: 'a1', name: 'Development', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [] },
+		{ automation_id: 'a2', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [] }
 	],
 	created_by: 'someone',
 	created_at: '2026-12-05T00:00:00Z',
@@ -128,36 +130,33 @@ describe('stations', () => {
 		unit({ id: '5', place: 'workbench', factory_id: '', line_id: '', state: '' })
 	];
 
-	it('lists the lines in order, then the exit', () => {
-		expect(stations(factory, units).map((s) => [s.name, s.exit])).toEqual([
-			['Development', false],
-			['Review', false],
-			['Done', true]
-		]);
+	it('lists the lines in order and no other station', () => {
+		expect(stations(factory, units).map((s) => s.name)).toEqual(['Development', 'Review']);
 	});
 
-	it('puts each unit under its line and finished units under the exit', () => {
+	it('keeps each unit under its line, finished ones included', () => {
 		expect(stations(factory, units).map((s) => s.units.map((u) => u.id))).toEqual([
 			['1'],
-			['2'],
-			['3']
+			['2', '3']
 		]);
 	});
 
-	it('carries the skills of each line, none on the exit', () => {
+	it('carries the skills of each line', () => {
 		const skill = { id: 's1', name: 'pr-review', description: 'Review.' };
 		const withSkills: Factory = {
 			...factory,
+			entries: null,
+			exits: null,
 			lines: [
-				{ automation_id: 'a1', name: 'Development', skills: [skill] },
-				{ automation_id: 'a2', name: 'Review', skills: null }
+				{ automation_id: 'a1', name: 'Development', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [skill] },
+				{ automation_id: 'a2', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: null }
 			]
 		};
-		expect(stations(withSkills, units).map((s) => s.skills)).toEqual([[skill], [], []]);
+		expect(stations(withSkills, units).map((s) => s.skills)).toEqual([[skill], []]);
 	});
 
 	it('accepts a factory without lines', () => {
-		expect(stations({ ...factory, lines: null }, units).map((s) => s.name)).toEqual(['Done']);
+		expect(stations({ ...factory, lines: null }, units).map((s) => s.name)).toEqual([]);
 	});
 });
 

@@ -216,7 +216,10 @@ async fn lines(
         let mut line = if spec.kind == LineKind::Workflow.as_str() {
             workflow(state, &spec.id).await?
         } else {
-            let id = if spec.id.is_empty() || spec.id.starts_with("new:") {
+            if spec.id.is_empty() {
+                return Err(ApiError::bad_request("a line needs an id"));
+            }
+            let id = if spec.id.starts_with("new:") {
                 let fresh = uuid::Uuid::new_v4().to_string();
                 renamed.insert(spec.id.clone(), fresh.clone());
                 fresh

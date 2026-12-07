@@ -818,7 +818,7 @@ async fn script_and_agent_lines_get_an_id_and_entries_follow_it() {
         json!({"project_id": PROJECT, "name": "F", "lines": [
             {"kind": "script", "id": "new:1", "name": "Lint", "body": "make lint"},
             LINE,
-            {"kind": "agent", "name": "Triage", "body": "Sort it", "harness": "claude_code", "model": "claude-fable-5-2"},
+            {"id": "new:2", "kind": "agent", "name": "Triage", "body": "Sort it", "harness": "claude_code", "model": "claude-fable-5-2"},
         ], "entries": [{"kind": "manual", "name": "Team", "line_id": "new:1"}]}),
     )
     .await;
@@ -835,12 +835,12 @@ async fn script_and_agent_lines_get_an_id_and_entries_follow_it() {
 }
 
 #[rstest]
-#[case(json!({"kind": "agent", "name": "Triage"}), "an agent line needs a harness")]
-#[case(json!({"kind": "agent", "name": "Triage", "harness": "cursor"}), "harness must be claude_code, codex or gemini_cli (harness: unknown value \"cursor\")")]
-#[case(json!({"kind": "agent", "name": "Triage", "harness": "codex", "model": "claude-opus-5-5"}), "model \"claude-opus-5-5\" is not offered by codex")]
-#[case(json!({"kind": "script", "name": "Lint", "harness": "codex"}), "only an agent line names a harness or a model")]
-#[case(json!({"kind": "script", "name": " "}), "line name is required")]
-#[case(json!({"kind": "shell", "name": "x"}), "line kind must be workflow, script, agent or router (kind: unknown value \"shell\")")]
+#[case(json!({"id": "new:1", "kind": "agent", "name": "Triage"}), "an agent line needs a harness")]
+#[case(json!({"id": "new:1", "kind": "agent", "name": "Triage", "harness": "cursor"}), "harness must be claude_code, codex or gemini_cli (harness: unknown value \"cursor\")")]
+#[case(json!({"id": "new:1", "kind": "agent", "name": "Triage", "harness": "codex", "model": "claude-opus-5-5"}), "model \"claude-opus-5-5\" is not offered by codex")]
+#[case(json!({"id": "new:1", "kind": "script", "name": "Lint", "harness": "codex"}), "only an agent line names a harness or a model")]
+#[case(json!({"id": "new:1", "kind": "script", "name": " "}), "line name is required")]
+#[case(json!({"id": "new:1", "kind": "shell", "name": "x"}), "line kind must be workflow, script, agent or router (kind: unknown value \"shell\")")]
 #[tokio::test]
 async fn an_invalid_custom_line_is_refused(#[case] line: serde_json::Value, #[case] message: &str) {
     let app = seeded(Vec::new());
@@ -1027,6 +1027,7 @@ async fn a_factory_is_revised_as_a_whole() {
 #[case(json!({"name": " ", "lines": [LINE]}), StatusCode::BAD_REQUEST, "name is required")]
 #[case(json!({"name": "F", "lines": [LINE, "ghost"]}), StatusCode::BAD_REQUEST, "unknown automation: ghost")]
 #[case(json!({"name": "F", "lines": [LINE, LINE]}), StatusCode::BAD_REQUEST, "automation listed twice: a1")]
+#[case(json!({"name": "F", "lines": [{"kind": "script", "id": "", "name": "Lint", "body": "make lint"}]}), StatusCode::BAD_REQUEST, "a line needs an id")]
 #[case(json!({"name": "F", "entries": [{"id": "x", "kind": "manual", "name": "A"}, {"id": "x", "kind": "manual", "name": "B"}], "lines": [LINE]}), StatusCode::BAD_REQUEST, "entry listed twice: x")]
 #[tokio::test]
 async fn a_revision_is_checked_before_anything_changes(
@@ -1374,12 +1375,12 @@ async fn an_agent_router_needs_a_harness_and_a_json_router_none() {
 }
 
 #[rstest]
-#[case(json!({"kind": "router", "name": "T"}), "a router line needs its router")]
-#[case(json!({"kind": "script", "name": "T", "router": {"mode": "json"}}), "only a router line has routes")]
-#[case(json!({"kind": "router", "name": "T", "router": {"mode": "both"}}), "router mode must be agent or json (mode: unknown value \"both\")")]
-#[case(json!({"kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "to": ["x"]}]}}), "route \"r\" needs a condition")]
-#[case(json!({"kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "condition": {"path": "a..b", "op": "exists"}, "to": ["x"]}]}}), "path \"a..b\" is not a valid path")]
-#[case(json!({"kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "condition": {"path": "a", "op": "exists"}, "to": ["ghost"]}]}}), "route sends to an unknown node: ghost")]
+#[case(json!({"id": "new:t", "kind": "router", "name": "T"}), "a router line needs its router")]
+#[case(json!({"id": "new:t", "kind": "script", "name": "T", "router": {"mode": "json"}}), "only a router line has routes")]
+#[case(json!({"id": "new:t", "kind": "router", "name": "T", "router": {"mode": "both"}}), "router mode must be agent or json (mode: unknown value \"both\")")]
+#[case(json!({"id": "new:t", "kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "to": ["x"]}]}}), "route \"r\" needs a condition")]
+#[case(json!({"id": "new:t", "kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "condition": {"path": "a..b", "op": "exists"}, "to": ["x"]}]}}), "path \"a..b\" is not a valid path")]
+#[case(json!({"id": "new:t", "kind": "router", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "condition": {"path": "a", "op": "exists"}, "to": ["ghost"]}]}}), "route sends to an unknown node: ghost")]
 #[case(json!({"kind": "router", "id": "new:t", "name": "T", "router": {"mode": "json", "routes": [{"name": "r", "condition": {"path": "a", "op": "exists"}, "to": ["new:t"]}]}}), "a router cannot send to itself:")]
 #[tokio::test]
 async fn an_invalid_router_line_is_refused(#[case] line: Value, #[case] message: &str) {

@@ -608,7 +608,7 @@ impl FactoryStore for PgStore {
                      (factory_id, automation_id, position, kind, name, body, harness, model, router, x, y)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                  ON CONFLICT (factory_id, automation_id) DO UPDATE SET
-                     position = EXCLUDED.position, name = EXCLUDED.name,
+                     position = EXCLUDED.position, kind = EXCLUDED.kind, name = EXCLUDED.name,
                      body = EXCLUDED.body, harness = EXCLUDED.harness, model = EXCLUDED.model,
                      router = EXCLUDED.router, x = EXCLUDED.x, y = EXCLUDED.y",
             )

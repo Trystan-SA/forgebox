@@ -115,7 +115,7 @@ A failure the user can act on (a load to retry, a saved value to reset) uses the
 ## Layout Conventions
 
 - **Sidebar:** `$sidebar-width` (16rem) fixed left
-- **Topbar:** `$topbar-height` (3.5rem) fixed top, full width. It holds the project switcher on the left and the Workbench / Factory switch in the middle (`specs/16.0.0-workbench-and-factory.md`, 16.9.1, 16.12.6)
+- **Topbar:** `$topbar-height` (3.5rem) fixed top. On screens with the sidebar, the sidebar runs the full height above the status bar, holds the project switcher in its first row, and the topbar sits to its right with the Workbench / Factory switch only; without a sidebar (workbench) the topbar is full width and holds the project switcher on the left too (`specs/16.0.0-workbench-and-factory.md`, 16.9.1, 16.12.6)
 - **Status bar:** `$statusbar-height` (2.25rem) fixed bottom; toasts sit above it
 - **Workbench:** no sidebar; three columns that stack below `$bp-lg`
 - **Content:** Scrollable main area, padded with `$space-6` to `$space-8`

@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import type { Factory, Handoff, Unit, UnitState } from '#lib/api/types';
+import type { Station } from './units';
 import {
 	canReject,
 	canTake,
+	isWorking,
 	lastTake,
 	needsPerson,
 	origin,
@@ -219,5 +221,29 @@ describe('unitAfterRemoval', () => {
 
 	it('keeps no selection when none was made and others remain', () => {
 		expect(unitAfterRemoval(ids('a', 'b'), 'a', null)).toBeNull();
+	});
+});
+
+describe('isWorking', () => {
+	const station = (kind: Station['kind'], units: Unit[]): Station => ({
+		id: 'a1',
+		name: 'Triage',
+		kind,
+		skills: [],
+		router: null,
+		harness: null,
+		model: '',
+		units
+	});
+
+	it.each([
+		['an agent with a unit in progress', 'agent', [unit({})], true],
+		['an agent with a unit waiting for a person', 'agent', [unit({ state: 'waiting' })], false],
+		['an agent with a finished unit and one in progress', 'agent', [unit({ state: 'done' }), unit({})], true],
+		['an agent with nothing to do', 'agent', [], false],
+		['a script with a unit in progress', 'script', [unit({})], false],
+		['a workflow with a unit in progress', 'workflow', [unit({})], false]
+	] as const)('is %s: %s', (_name, kind, units, expected) => {
+		expect(isWorking(station(kind, [...units]))).toBe(expected);
 	});
 });

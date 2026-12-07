@@ -144,12 +144,12 @@ export interface Origin {
 	spot: { x: number; y: number };
 }
 
-export function categoryFor(kind: Pick['kind'], side: Side): Category | null {
-	if (kind === 'entry' && side === 'out') return 'Agent';
-	if (kind === 'line' && side === 'out') return 'Output';
-	if (kind === 'line' && side === 'in') return 'Input';
-	if (kind === 'exit' && side === 'in') return 'Agent';
-	return null;
+export function categoriesFor(kind: Pick['kind'], side: Side): Category[] {
+	if (kind === 'entry' && side === 'out') return ['Agent'];
+	if (kind === 'line' && side === 'out') return ['Agent', 'Output'];
+	if (kind === 'line' && side === 'in') return ['Input'];
+	if (kind === 'exit' && side === 'in') return ['Agent'];
+	return [];
 }
 
 export function canLink(from: { kind: Pick['kind']; side: Side }, to: { kind: Pick['kind']; side: Side }): boolean {
@@ -192,4 +192,15 @@ export function toggled(selection: Pick[], pick: Pick): Pick[] {
 	return selection.some((p) => samePick(p, pick))
 		? selection.filter((p) => !samePick(p, pick))
 		: [...selection, pick];
+}
+
+export function placeAt(point: Pan, pan: Pan, node: { w: number; h: number }): Pan {
+	return {
+		x: Math.round(point.x - pan.x - node.w / 2),
+		y: Math.round(point.y - pan.y - node.h / 2)
+	};
+}
+
+export function snapToGrid(spot: Pan): Pan {
+	return { x: Math.round(spot.x / GRID) * GRID + 0, y: Math.round(spot.y / GRID) * GRID + 0 };
 }

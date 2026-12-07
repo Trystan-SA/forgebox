@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { stateLabel, type Station } from '#lib/work/units';
+	import { isWorking, stateLabel, type Station } from '#lib/work/units';
 	import type { FactoryEntry, FactoryExit, HarnessInfo, HarnessKind } from '#lib/api/types';
 	import { agentOf } from '#lib/work/agent';
 	import { kindLabel } from '#lib/work/draft';
 	import { HARNESS_ICONS, ICONS, type IconKey } from '#lib/work/icons';
-	import { canLink, categoryFor, samePick, type Origin, type Pick, type Side } from '#lib/work/canvas';
+	import { GRID, canLink, categoriesFor, samePick, snapToGrid, type Origin, type Pick, type Side } from '#lib/work/canvas';
 	import { edgesOf, flowOf, reasonLabel, type Edge } from '#lib/work/flow';
 	import { relinkable, removesLink, type LinkEnd } from '#lib/work/draft';
 	import {
@@ -56,7 +56,7 @@
 		onselect
 	}: Props = $props();
 
-	const STEP = 8;
+	const STEP = GRID;
 	const THRESHOLD = 4;
 
 	let drag = $state<{ key: string; spot: Spot } | null>(null);
@@ -153,7 +153,7 @@
 			}
 			return;
 		}
-		if (categoryFor(current.from.kind, current.side)) {
+		if (categoriesFor(current.from.kind, current.side).length > 0) {
 			onextend(
 				{ from: current.from, side: current.side, spot: contentSpot(event) },
 				{ x: event.clientX, y: event.clientY }
@@ -247,7 +247,7 @@
 		moved = true;
 		drag = {
 			key: keyOf(kind, id),
-			spot: clampSpot({ x: origin.spot.x + dx, y: origin.spot.y + dy })
+			spot: clampSpot(snapToGrid({ x: origin.spot.x + dx, y: origin.spot.y + dy }))
 		};
 	}
 
@@ -284,7 +284,7 @@
 		if (!delta || !event.altKey) return;
 		event.preventDefault();
 		const from = spotOf(kind, id);
-		onmove({ kind, id }, clampSpot({ x: from.x + delta.x, y: from.y + delta.y }));
+		onmove({ kind, id }, clampSpot(snapToGrid({ x: from.x + delta.x, y: from.y + delta.y })));
 	}
 </script>
 
@@ -351,7 +351,7 @@
 
 	{#each entries as entry (entry.id)}
 		{@const spot = spotOf('entry', entry.id)}
-		<div class="item" data-kind="entry" data-id={entry.id} style="left: {spot.x}px; top: {spot.y}px; width: {SIZE.entry.w}px; --port-y: {SIZE.entry.h / 2}px">
+		<div class="item" data-kind="entry" data-id={entry.id} style="left: {spot.x}px; top: {spot.y}px; width: {SIZE.entry.w}px; height: {SIZE.entry.h}px; --port-y: {SIZE.entry.h / 2}px">
 			<button
 				type="button"
 				class="node node--io"
@@ -395,7 +395,7 @@
 			data-kind="line"
 			data-id={station.id}
 			data-line={station.id}
-			style="left: {spot.x}px; top: {spot.y}px; width: {SIZE.line.w}px; --port-y: {SIZE.line.h / 2}px"
+			style="left: {spot.x}px; top: {spot.y}px; width: {SIZE.line.w}px; height: {SIZE.line.h}px; --port-y: {SIZE.line.h / 2}px"
 		>
 			<button
 				type="button"
@@ -413,7 +413,9 @@
 				onkeydown={(event) => keydown(event, 'line', station.id)}
 			>
 				<span class="node__head">
-					{@render icon(station.kind)}
+					{#if station.kind !== 'agent'}
+						{@render icon(station.kind)}
+					{/if}
 					<span class="node__name">{station.name || 'Missing workflow'}</span>
 				</span>
 				{#if !flow.lines[station.id].active}
@@ -426,7 +428,28 @@
 						{/each}
 					</span>
 				{/if}
-			{@render mark(station.harness, station.model)}
+				{#if station.kind === 'agent'}
+					{@const working = isWorking(station)}
+					{@const harness = station.harness}
+					{@const named = agentOf(harnesses, harness, station.model)?.text ?? harnesses.find((h) => h.id === harness)?.label ?? 'AI agent'}
+					{@const label = `${named}${working ? ', working' : ''}`}
+					<span class="node__robot" class:node__robot--working={working} role="img" aria-label={label} title={label}>
+						{#if harness}
+							<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+								<path d={HARNESS_ICONS[harness]} />
+							</svg>
+						{:else}
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<path d={ICONS.Agent} />
+							</svg>
+						{/if}
+						{#if working}
+							<span class="node__bars" aria-hidden="true"><i></i><i></i><i></i></span>
+						{/if}
+					</span>
+				{:else}
+					{@render mark(station.harness, station.model)}
+				{/if}
 			</button>
 
 			<span
@@ -483,7 +506,7 @@
 
 	{#each exits as exit (exit.id)}
 		{@const spot = spotOf('exit', exit.id)}
-		<div class="item" data-kind="exit" data-id={exit.id} style="left: {spot.x}px; top: {spot.y}px; width: {SIZE.exit.w}px; --port-y: {SIZE.exit.h / 2}px">
+		<div class="item" data-kind="exit" data-id={exit.id} style="left: {spot.x}px; top: {spot.y}px; width: {SIZE.exit.w}px; height: {SIZE.exit.h}px; --port-y: {SIZE.exit.h / 2}px">
 			<button
 				type="button"
 				class="node node--io"
@@ -566,6 +589,71 @@
 
 	.item {
 		position: absolute;
+	}
+
+	.node__robot {
+		position: absolute;
+		left: 50%;
+		bottom: -0.625rem;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem;
+		width: 1.5rem;
+		height: 1.5rem;
+		color: $neutral-700;
+		background: $neutral-0;
+		border: 1px solid $neutral-200;
+		border-radius: 9999px;
+		transform: translateX(-50%);
+		transition: width $transition-fast, border-color $transition-fast;
+
+		svg {
+			flex: 0 0 auto;
+			width: 0.875rem;
+			height: 0.875rem;
+		}
+
+		&--working {
+			width: 3.25rem;
+			color: $primary-700;
+			border-color: $primary-300;
+		}
+	}
+
+	.node__bars {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		height: 0.75rem;
+
+		i {
+			width: 3px;
+			height: 100%;
+			background: currentColor;
+			border-radius: 9999px;
+			transform-origin: center;
+			animation: think 1s ease-in-out infinite;
+
+			&:nth-child(2) { animation-delay: 0.15s; }
+			&:nth-child(3) { animation-delay: 0.3s; }
+		}
+	}
+
+	@keyframes think {
+		0%, 100% { transform: scaleY(0.35); }
+		50% { transform: scaleY(1); }
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.node__bars i {
+			animation: none;
+			transform: scaleY(0.7);
+		}
+	}
+
+	.node--idle .node__robot {
+		color: $neutral-500;
 	}
 
 	.node__badge {
@@ -675,11 +763,11 @@
 		position: relative;
 		display: flex;
 		flex-direction: column;
-		justify-content: center;
+		justify-content: flex-start;
 		gap: $space-2;
 		width: 100%;
-		min-height: 3.5rem;
-		padding: $space-3;
+		height: 100%;
+		padding: $space-2 $space-3;
 		font-size: $text-sm;
 		font-weight: $font-semibold;
 		color: $neutral-900;
@@ -719,9 +807,8 @@
 
 		&--io {
 			flex-direction: row;
-			align-items: center;
-			min-height: 2.25rem;
-			padding: $space-1 $space-3;
+			align-items: flex-start;
+			padding: $space-2 $space-3;
 			font-weight: $font-normal;
 		}
 
@@ -730,12 +817,15 @@
 			align-items: center;
 			gap: $space-2;
 			min-width: 0;
+
+			.node__icon { margin-top: 0; }
 		}
 
 		&__icon {
 			flex: 0 0 auto;
 			width: 1rem;
 			height: 1rem;
+			margin-top: 2px;
 			color: $neutral-500;
 		}
 
@@ -754,7 +844,8 @@
 
 		&__skills {
 			display: flex;
-			flex-wrap: wrap;
+			flex-wrap: nowrap;
+			overflow: hidden;
 			gap: $space-1;
 		}
 

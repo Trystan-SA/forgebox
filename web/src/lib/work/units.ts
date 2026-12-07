@@ -54,6 +54,10 @@ export function stations(factory: Factory, units: Unit[]): Station[] {
 	return lines;
 }
 
+export function isWorking(station: Station): boolean {
+	return station.kind === 'agent' && station.units.some((u) => u.state === 'in_progress');
+}
+
 export function lastTake(history: Handoff[] | null | undefined): Handoff | null {
 	const takes = (history ?? []).filter((h) => h.direction === 'take');
 	return takes.length > 0 ? takes[takes.length - 1] : null;

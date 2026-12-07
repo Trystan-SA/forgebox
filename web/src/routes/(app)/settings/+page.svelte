@@ -156,7 +156,7 @@
 				ForgeBox clones and works on your repositories as the account you connect. Workbench
 				sessions need one.
 			</p>
-			<GitHubAccount />
+			<GitHubAccount manage />
 		</div>
 	{:else if activeTab === 'team'}
 		<Team />

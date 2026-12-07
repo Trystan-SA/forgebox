@@ -3,13 +3,15 @@
 	import type { Automation } from '#lib/api/types';
 	import {
 		GRID,
-		categoryFor,
+		categoriesFor,
 		choices,
 		clampPan,
 		keyDelta,
 		marqueeBox,
 		marqueeHits,
 		panBy,
+		placeAt,
+		snapToGrid,
 		wheelDelta,
 		type Addition,
 		type Box,
@@ -17,14 +19,14 @@
 		type Pan,
 		type Pick
 	} from '#lib/work/canvas';
-	import type { Bounds, Rect, Spot } from '#lib/work/layout';
+	import { SIZE, clampSpot, type Bounds, type Rect, type Spot } from '#lib/work/layout';
 	import Minimap from './Minimap.svelte';
 	import type { Point } from '#lib/work/contextMenu';
 	import NodeMenu from './NodeMenu.svelte';
 
 	interface Props {
 		addable: Automation[];
-		onadd: (addition: Addition, lineId: string, origin: Origin | null) => void;
+		onadd: (addition: Addition, lineId: string, origin: Origin | null, spot?: Spot) => void;
 		bounds: Bounds;
 		home: Spot;
 		nodes: { key: string; rect: Rect; on: boolean }[];
@@ -34,6 +36,10 @@
 		onprepare: () => void;
 		empty: boolean;
 		children: Snippet;
+		naming?: Snippet;
+		onstart?: () => void;
+		startDisabled?: boolean;
+		starts?: boolean;
 	}
 
 	let {
@@ -47,7 +53,11 @@
 		onclear,
 		onmarquee,
 		onnode,
-		children
+		children,
+		naming,
+		onstart,
+		startDisabled = false,
+		starts = true
 	}: Props = $props();
 
 	let view = $state<HTMLElement | null>(null);
@@ -58,15 +68,16 @@
 	let menuAt = $state<Point | null>(null);
 	let menuLine = $state('');
 	let menuOrigin = $state<Origin | null>(null);
+	let menuAnchor = $state<Point | null>(null);
 	let last: Point | null = null;
 	let travel = 0;
 	let anchor: Pan | null = null;
 	let box = $state<Box | null>(null);
 
 	const moved = $derived(pan.x !== home.x || pan.y !== home.y);
-	const category = $derived(menuOrigin ? categoryFor(menuOrigin.from.kind, menuOrigin.side) : null);
+	const categories = $derived(menuOrigin ? categoriesFor(menuOrigin.from.kind, menuOrigin.side) : null);
 	const options = $derived(
-		category ? choices(addable).filter((c) => c.group === category) : choices(addable)
+		categories ? choices(addable).filter((c) => categories.includes(c.group)) : choices(addable)
 	);
 	const viewport = $derived({ x: -pan.x, y: -pan.y, w: viewWidth, h: viewHeight });
 
@@ -170,11 +181,23 @@
 		move(delta.x, delta.y);
 	}
 
-	export function openAt(at: Point, lineId = '', origin: Origin | null = null) {
+	export function openAt(at: Point, lineId = '', origin: Origin | null = null, anchored = false) {
 		onprepare();
 		menuLine = lineId;
 		menuOrigin = origin;
+		menuAnchor = anchored ? at : null;
 		menuAt = at;
+	}
+
+	function spotFor(addition: Addition): Spot | undefined {
+		if (menuOrigin) return undefined;
+		const rect = view?.getBoundingClientRect();
+		if (!rect) return undefined;
+		const point = menuAnchor
+			? { x: menuAnchor.x - rect.left, y: menuAnchor.y - rect.top }
+			: { x: viewWidth / 2, y: viewHeight / 2 };
+		const kind = addition.kind === 'entry' ? 'entry' : addition.kind === 'exit' ? 'exit' : 'line';
+		return clampSpot(snapToGrid(placeAt(point, pan, SIZE[kind])));
 	}
 
 	function openMenu(event: MouseEvent) {
@@ -196,7 +219,7 @@
 			return;
 		}
 		const line = (event.target as HTMLElement).closest<HTMLElement>('[data-line]');
-		openAt({ x: event.clientX, y: event.clientY }, line?.dataset.line ?? '');
+		openAt({ x: event.clientX, y: event.clientY }, line?.dataset.line ?? '', null, true);
 	}
 </script>
 
@@ -216,9 +239,12 @@
 		{@render children()}
 	</div>
 
-	{#if empty}
+	{#if empty && starts}
 		<div class="canvas__empty" data-node>
 			<h2>Empty factory</h2>
+			{#if naming}
+				<div class="canvas__naming">{@render naming()}</div>
+			{/if}
 			<ul class="canvas__starts">
 				<li>
 					<button type="button" class="canvas__start" disabled>
@@ -249,7 +275,7 @@
 					</button>
 				</li>
 				<li>
-					<button type="button" class="canvas__start canvas__start--primary" onclick={openMenu}>
+					<button type="button" class="canvas__start canvas__start--primary" disabled={startDisabled} onclick={onstart ?? openMenu}>
 						<svg class="canvas__art" viewBox="0 0 48 48" fill="none" aria-hidden="true">
 							<rect x="6" y="17" width="22" height="14" rx="4" class="art-fill" />
 							<path d="M28 24h6" class="art-line" />
@@ -285,7 +311,7 @@
 </div>
 
 {#if menuAt}
-	<NodeMenu at={menuAt} choices={options} onpick={(addition) => onadd(addition, menuLine, menuOrigin)} onclose={() => (menuAt = null)} />
+	<NodeMenu at={menuAt} choices={options} onpick={(addition) => onadd(addition, menuLine, menuOrigin, spotFor(addition))} onclose={() => (menuAt = null)} />
 {/if}
 
 <style lang="scss">
@@ -299,8 +325,8 @@
 		user-select: none;
 		background-color: $neutral-50;
 		background-image:
-			linear-gradient(to right, $neutral-200 1px, transparent 1px),
-			linear-gradient(to bottom, $neutral-200 1px, transparent 1px);
+			linear-gradient(to right, color-mix(in srgb, #{$neutral-200} 50%, #{$neutral-100}) 1px, transparent 1px),
+			linear-gradient(to bottom, color-mix(in srgb, #{$neutral-200} 50%, #{$neutral-100}) 1px, transparent 1px);
 		background-size: var(--grid) var(--grid);
 		background-position: var(--x) var(--y);
 
@@ -352,6 +378,23 @@
 				font-size: $text-lg;
 				font-weight: $font-semibold;
 				color: $neutral-900;
+			}
+		}
+
+		&__naming {
+			display: flex;
+			flex-direction: column;
+			gap: $space-2;
+			width: 100%;
+
+			:global(label) {
+				font-size: $text-sm;
+				font-weight: $font-medium;
+				color: $neutral-700;
+			}
+
+			:global(input) {
+				@include input-base;
 			}
 		}
 

@@ -28,6 +28,8 @@ import {
 	withLink,
 	withoutNodes,
 	removable,
+	remapped,
+	withLineSkills,
 	withMoved,
 	withCustomLine,
 	withLineEdited,
@@ -35,8 +37,9 @@ import {
 	placeEntries,
 	withLine,
 	withLineChained,
-	withLineDropped,
-	withLineMoved,
+	lineLinkRefusal,
+	withLineLinked,
+	withLineUnlinked,
 	withoutEntry,
 	withoutLine,
 	withRouterMode
@@ -47,11 +50,11 @@ const factory: Factory = {
 	project_id: 'p1',
 	name: 'Product',
 	entries: [{ id: 'e1', kind: 'sentry', name: 'Sentry errors', line_id: 'a2', detached: false, form: null, at: null }],
-	exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_id: '', detached: false, harness: null, model: '', at: null }],
+	exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: [], detached: false, harness: null, model: '', at: null }],
 	lines: [
-		{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [] },
-		{ automation_id: 'a2', name: 'Code', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [] },
-		{ automation_id: 'a3', name: 'QA', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [] }
+		{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] },
+		{ automation_id: 'a2', name: 'Code', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] },
+		{ automation_id: 'a3', name: 'QA', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] }
 	],
 	created_by: 'ana',
 	created_at: '',
@@ -141,8 +144,8 @@ describe('exits', () => {
 		expect(isDirty(draft, factory)).toBe(true);
 		expect(canSave(withExitNamed(draft, 'x1', ' '))).toBe(false);
 		expect(requestOf(draft).exits).toEqual([
-			{ id: 'x1', kind: 'merge', name: 'Merge', line_id: '' },
-			{ kind: 'message', name: 'Tell the team', line_id: '' }
+			{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: [] },
+			{ kind: 'message', name: 'Tell the team', line_ids: [], detached: true }
 		]);
 	});
 });
@@ -207,7 +210,7 @@ describe('lines', () => {
 		draft = withLine(draft, automation('a4', 'Deploy'));
 		draft = withLine(draft, automation('a1', 'Review'));
 		expect(draft.lines.map((l) => l.automation_id)).toEqual(['a1', 'a2', 'a3', 'a4']);
-		expect(draft.lines[3]).toEqual({ automation_id: 'a4', name: 'Deploy', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [] });
+		expect(draft.lines[3]).toEqual({ automation_id: 'a4', name: 'Deploy', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] });
 	});
 
 	it('removes a line', () => {
@@ -215,25 +218,16 @@ describe('lines', () => {
 	});
 
 	it.each([
-		['a2', -1, ['a2', 'a1', 'a3']],
-		['a2', 1, ['a1', 'a3', 'a2']],
-		['a1', -1, ['a1', 'a2', 'a3']],
-		['a3', 1, ['a1', 'a2', 'a3']],
-		['ghost', 1, ['a1', 'a2', 'a3']]
-	] as const)('moves %s by %i', (id, step, order) => {
-		const moved = withLineMoved(draftOf(factory), id, step);
-		expect(moved.lines.map((l) => l.automation_id)).toEqual(order);
-	});
-
-	it.each([
-		['a1', 'a3', ['a1', 'a3', 'a2']],
-		['a2', 'a1', ['a2', 'a1', 'a3']],
-		['a3', 'a1', ['a2', 'a3', 'a1']],
-		['a1', 'a2', ['a1', 'a2', 'a3']],
-		['a1', 'ghost', ['a1', 'a2', 'a3']],
-		['ghost', 'a1', ['a1', 'a2', 'a3']]
-	] as const)('chains %s to %s by putting the second right after the first', (anchor, id, order) => {
-		expect(withLineChained(draftOf(factory), anchor, id).lines.map((l) => l.automation_id)).toEqual(order);
+		['a1', 'a3', [['a2', 'a3'], [], []]],
+		['a3', 'a1', [['a2'], [], ['a1']]],
+		['a1', 'a2', [['a2'], [], []]],
+		['a1', 'ghost', [['a2'], [], []]],
+		['ghost', 'a1', [['a2'], [], []]]
+	] as const)('chains %s to %s by adding a link and keeping the order', (anchor, id, next) => {
+		const base = withLineLinked(draftOf(factory), 'a1', 'a2');
+		const chained = withLineChained(base, anchor, id);
+		expect(chained.lines.map((l) => l.automation_id)).toEqual(['a1', 'a2', 'a3']);
+		expect(chained.lines.map((l) => l.next)).toEqual(next);
 	});
 
 	it('chains a line to a router through its otherwise, keeping the order', () => {
@@ -242,52 +236,6 @@ describe('lines', () => {
 		const chained = withLineChained(withRouter, router, 'a1');
 		expect(chained.lines.map((l) => l.automation_id)).toEqual(withRouter.lines.map((l) => l.automation_id));
 		expect(chained.lines.find((l) => l.automation_id === router)?.router?.otherwise).toEqual(['a1']);
-	});
-
-	it('swaps the places of the two lines it swaps in the order', () => {
-		const spots = {
-			'line:a1': { x: 48, y: 120 },
-			'line:a2': { x: 288, y: 120 },
-			'line:a3': { x: 528, y: 120 }
-		};
-		const moved = withLineMoved(draftOf(factory), 'a2', -1, spots);
-		expect(moved.lines.map((l) => [l.automation_id, l.at])).toEqual([
-			['a2', { x: 48, y: 120 }],
-			['a1', { x: 288, y: 120 }],
-			['a3', null]
-		]);
-	});
-
-	it('swaps places with the following line too', () => {
-		const spots = { 'line:a1': { x: 48, y: 120 }, 'line:a2': { x: 288, y: 120 } };
-		const moved = withLineMoved(draftOf(factory), 'a1', 1, spots);
-		expect(moved.lines.map((l) => [l.automation_id, l.at])).toEqual([
-			['a2', { x: 48, y: 120 }],
-			['a1', { x: 288, y: 120 }],
-			['a3', null]
-		]);
-	});
-
-	it('moves nothing when there is no line to swap with', () => {
-		const spots = { 'line:a1': { x: 48, y: 120 } };
-		expect(withLineMoved(draftOf(factory), 'a1', -1, spots)).toEqual(draftOf(factory));
-	});
-
-	it.each([
-		['to the right of the next line', 'a1', 300, ['a2', 'a1', 'a3']],
-		['to the right of every line', 'a1', 900, ['a2', 'a3', 'a1']],
-		['to the left of the previous line', 'a3', 10, ['a3', 'a1', 'a2']],
-		['between its neighbours', 'a2', 300, ['a1', 'a2', 'a3']],
-		['past nothing', 'a1', 60, ['a1', 'a2', 'a3']]
-	])('puts a line dropped %s in that place in the order', (_name, id, x, order) => {
-		const spots = {
-			'line:a1': { x: 48, y: 120 },
-			'line:a2': { x: 288, y: 120 },
-			'line:a3': { x: 528, y: 120 }
-		};
-		const dropped = withLineDropped(draftOf(factory), id, { x, y: 120 }, spots);
-		expect(dropped.lines.map((l) => l.automation_id)).toEqual(order);
-		expect(dropped.lines.find((l) => l.automation_id === id)?.at).toEqual({ x, y: 120 });
 	});
 
 	it('offers the automations that are not lines yet', () => {
@@ -324,7 +272,7 @@ describe('saving', () => {
 		expect(isDirty({ ...draft, name: 'Other' }, factory)).toBe(true);
 		expect(isDirty(withEntry(draft, 'manual'), factory)).toBe(true);
 		expect(isDirty(withEntryNamed(draft, 'e1', 'x'), factory)).toBe(true);
-		expect(isDirty(withLineMoved(draft, 'a2', -1), factory)).toBe(true);
+		expect(isDirty(withLineLinked(draft, 'a1', 'a3'), factory)).toBe(true);
 		expect(isDirty(withoutLine(draft, 'a3'), factory)).toBe(true);
 	});
 
@@ -337,7 +285,7 @@ describe('saving', () => {
 				{ id: 'e1', kind: 'sentry', name: 'Sentry errors', line_id: 'a2' },
 				{ kind: 'manual', name: 'Product team', line_id: 'a1' }
 			],
-			exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_id: '' }],
+			exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: [] }],
 			lines: ['a1', 'a2', 'a3']
 		});
 	});
@@ -370,7 +318,7 @@ describe('script and agent lines', () => {
 		['agent', 'Triage', 'Sort it', 'codex', null],
 		['workflow', '', '', null, null]
 	] as const)('judges a %s line named "%s" as %s', (kind, name, body, harness, problem) => {
-		const line = { automation_id: 'l1', name, kind, body, harness, model: '', router: null, at: null, skills: [] };
+		const line = { automation_id: 'l1', name, kind, body, harness, model: '', router: null, at: null, skills: [], next: [] };
 		expect(lineProblem(line)).toBe(problem);
 	});
 
@@ -439,17 +387,17 @@ describe('moving nodes', () => {
 describe('exit sources', () => {
 	it('creates an exit fed by a line', () => {
 		const draft = withExit(draftOf(factory), 'merge', 'a2');
-		expect(draft.exits.at(-1)?.line_id).toBe('a2');
+		expect(draft.exits.at(-1)?.line_ids).toEqual(['a2']);
 	});
 
 	it('refeeds one exit only', () => {
 		const draft = withExitTarget(draftOf(factory), 'x1', 'a2');
-		expect(draft.exits.map((e) => e.line_id)).toEqual(['a2']);
+		expect(draft.exits.map((e) => e.line_ids)).toEqual([['a2']]);
 	});
 
 	it('frees the exits of a removed line', () => {
 		const fed = withExitTarget(draftOf(factory), 'x1', 'a2');
-		expect(withoutLine(fed, 'a2').exits[0].line_id).toBe('');
+		expect(withoutLine(fed, 'a2').exits[0]).toMatchObject({ line_ids: [], detached: true });
 	});
 });
 
@@ -461,12 +409,13 @@ describe('withLink', () => {
 		[{ kind: 'exit', id: 'x1' }, { kind: 'line', id: 'a2' }, 'exits']
 	] as const)('links %j and %j', (a, b, where) => {
 		const draft = withLink(draftOf(factory), a, b)!;
-		expect(draft[where][0].line_id).toBe('a2');
+		const node = draft[where][0];
+		expect('line_ids' in node ? node.line_ids : node.line_id).toEqual('line_ids' in node ? ['a2'] : 'a2');
 	});
 
 	it.each([
 		[{ kind: 'entry', id: 'e1' }, { kind: 'exit', id: 'x1' }],
-		[{ kind: 'line', id: 'a1' }, { kind: 'line', id: 'a2' }],
+		[{ kind: 'line', id: 'a1' }, { kind: 'line', id: 'a1' }],
 		[{ kind: 'entry', id: 'e1' }, { kind: 'entry', id: 'e1' }]
 	] as const)('refuses to link %j and %j', (a, b) => {
 		expect(withLink(draftOf(factory), a, b)).toBeNull();
@@ -511,7 +460,7 @@ describe('removing several nodes', () => {
 		const fed = withExitTarget(draftOf(factory), 'x1', 'a2');
 		const draft = withoutNodes(fed, [{ kind: 'line', id: 'a2' }]);
 		expect(draft.entries.map((e) => e.line_id)).toEqual(['']);
-		expect(draft.exits.map((e) => e.line_id)).toEqual(['']);
+		expect(draft.exits.map((e) => e.line_ids)).toEqual([[]]);
 		expect(draft.entries).toHaveLength(1);
 		expect(draft.exits).toHaveLength(1);
 	});
@@ -700,7 +649,7 @@ describe('relinking a link', () => {
 		['route', routeEdge, ['from', 'to'], true],
 		['entry', entryEdge, ['to'], true],
 		['exit', exitEdge, ['from'], true],
-		['chain', chainEdge, [], false]
+		['chain', chainEdge, [], true]
 	])('a %s link can be grabbed by %j', (_, edge, ends, removes) => {
 		expect(relinkable(edge)).toEqual(ends);
 		expect(removesLink(edge)).toBe(removes);
@@ -729,12 +678,12 @@ describe('relinking a link', () => {
 		const moved = withRelink(base, entryEdge, 'to', { kind: 'line', id: 'a3' });
 		expect(moved?.entries[0].line_id).toBe('a3');
 		const exitMoved = withRelink(
-			{ ...base, exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_id: 'a1', detached: false, harness: null, model: '', at: null }] },
+			{ ...base, exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: ['a2'], detached: false, harness: null, model: '', at: null }] },
 			exitEdge,
 			'from',
 			{ kind: 'line', id: 'a3' }
 		);
-		expect(exitMoved?.exits[0].line_id).toBe('a3');
+		expect(exitMoved?.exits[0].line_ids).toEqual(['a3']);
 		expect(withRelink(base, entryEdge, 'from', { kind: 'line', id: 'a3' })).toBeNull();
 		expect(withRelink(base, entryEdge, 'to', { kind: 'exit', id: 'x1' })).toBeNull();
 		expect(withRelink(base, chainEdge, 'to', { kind: 'line', id: 'a3' })).toBeNull();
@@ -787,8 +736,8 @@ describe('disconnecting an entry or an exit', () => {
 	});
 
 	it('does the same for an exit', () => {
-		const withExit = { ...base, exits: [{ ...base.exits[0], id: 'x1', line_id: 'a2' }] };
-		expect(withUnlink(withExit, exitEdge)?.exits[0]).toMatchObject({ detached: true, line_id: '' });
+		const withExit = { ...base, exits: [{ ...base.exits[0], id: 'x1', line_ids: ['a2'] }] };
+		expect(withUnlink(withExit, exitEdge)?.exits[0]).toMatchObject({ detached: true, line_ids: [] });
 	});
 
 	it('is sent as detached, and feeding the entry again clears it', () => {
@@ -800,7 +749,163 @@ describe('disconnecting an entry or an exit', () => {
 		expect(withLink(cut, { kind: 'entry', id: 'e1' }, { kind: 'line', id: 'a1' })?.entries[0].detached).toBe(false);
 	});
 
-	it('cannot unlink a link of the chain', () => {
-		expect(withUnlink(base, chain)).toBeNull();
+	it('unlinks a link between two lines and keeps the others', () => {
+		const lined = withLineLinked(withLineLinked(base, 'a1', 'a2'), 'a1', 'a3');
+		const edge = { ...chain, from: { kind: 'line' as const, id: 'a1' }, to: { kind: 'line' as const, id: 'a2' } };
+		expect(withUnlink(lined, edge)?.lines[0].next).toEqual(['a3']);
+	});
+});
+
+describe('remapped', () => {
+	const node = (id: string) => ({ id }) as never;
+	const draft = (entries: string[], exits: string[], lines: string[]) =>
+		({
+			name: 'f',
+			entries: entries.map(node),
+			exits: exits.map(node),
+			lines: lines.map((id) => ({ automation_id: id }) as never)
+		});
+
+	it.each<[string, { kind: 'entry' | 'exit' | 'line'; id: string }[], { kind: string; id: string }[]]>([
+		['a fresh entry takes its stored id', [{ kind: 'entry', id: 'new:1' }], [{ kind: 'entry', id: 'e9' }]],
+		['a stored entry keeps its id', [{ kind: 'entry', id: 'e1' }], [{ kind: 'entry', id: 'e1' }]],
+		['a fresh exit takes its stored id', [{ kind: 'exit', id: 'new:1' }], [{ kind: 'exit', id: 'x9' }]],
+		['a line keeps its id', [{ kind: 'line', id: 'a1' }], [{ kind: 'line', id: 'a1' }]],
+		['an unknown id is dropped', [{ kind: 'entry', id: 'gone' }], []]
+	])('%s', (_, picks, expected) => {
+		const from = draft(['e1', 'new:1'], ['new:1'], ['a1']);
+		const to = draft(['e1', 'e9'], ['x9'], ['a1']);
+		expect(remapped(picks, from, to)).toEqual(expected);
+	});
+
+	it('keeps the picks when the counts differ', () => {
+		const picks = [{ kind: 'entry' as const, id: 'new:1' }];
+		expect(remapped(picks, draft(['new:1'], [], []), draft([], [], []))).toEqual([]);
+	});
+});
+
+describe('withLineSkills', () => {
+	const line = (id: string, skills: { id: string; name: string; description: string }[]) =>
+		({ automation_id: id, skills }) as never;
+	const skill = { id: 's1', name: 'review', description: 'Review' };
+
+	it('sets the skills of one line only', () => {
+		const draft = { name: 'f', entries: [], exits: [], lines: [line('a', []), line('b', [])] };
+		const next = withLineSkills(draft, 'a', [skill]);
+		expect(next.lines.map((l) => l.skills)).toEqual([[skill], []]);
+	});
+
+	it('leaves the draft alone for an unknown line', () => {
+		const draft = { name: 'f', entries: [], exits: [], lines: [line('a', [])] };
+		expect(withLineSkills(draft, 'z', [skill])).toEqual(draft);
+	});
+
+	it('does not make the draft dirty', () => {
+		const stored = {
+			id: 'f1', project_id: 'p', name: 'f', entries: [], exits: [],
+			lines: [{ automation_id: 'a', kind: 'agent', name: 'A', body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] }]
+		} as never;
+		const next = withLineSkills(draftOf(stored), 'a', [skill]);
+		expect(isDirty(next, stored)).toBe(false);
+	});
+});
+
+
+describe('explicit links between lines', () => {
+	it('copies next when the draft is made', () => {
+		const stored = { ...factory, lines: (factory.lines ?? []).map((l) => (l.automation_id === 'a1' ? { ...l, next: ['a2'] } : l)) };
+		const draft = draftOf(stored);
+		draft.lines[0].next.push('a3');
+		expect(stored.lines[0].next).toEqual(['a2']);
+	});
+
+	it('links a line to several lines, then removes one link', () => {
+		const two = withLineLinked(withLineLinked(draftOf(factory), 'a1', 'a2'), 'a1', 'a3');
+		expect(two.lines[0].next).toEqual(['a2', 'a3']);
+		expect(withLineUnlinked(two, 'a1', 'a2').lines[0].next).toEqual(['a3']);
+	});
+
+	it('lets several lines join into one', () => {
+		const joined = withLineLinked(withLineLinked(draftOf(factory), 'a1', 'a3'), 'a2', 'a3');
+		expect(joined.lines.map((l) => l.next)).toEqual([['a3'], ['a3'], []]);
+	});
+
+	it('refuses a link that breaks a rule and says why', () => {
+		const base = withLineLinked(draftOf(factory), 'a1', 'a2');
+		expect(lineLinkRefusal(base, 'a2', 'a1')).toBe('cycle');
+		expect(lineLinkRefusal(base, 'a1', 'a1')).toBe('self');
+		expect(withLineLinked(base, 'a2', 'a1')).toBe(base);
+	});
+
+	it('links two lines through withLink, from the first to the second', () => {
+		const linked = withLink(draftOf(factory), { kind: 'line', id: 'a1' }, { kind: 'line', id: 'a3' });
+		expect(linked?.lines[0].next).toEqual(['a3']);
+		expect(withLink(linked as never, { kind: 'line', id: 'a3' }, { kind: 'line', id: 'a1' })).toBeNull();
+	});
+
+	it('never links a line that is added', () => {
+		const added = withCustomLine(draftOf(factory), 'agent');
+		expect(added.lines.map((l) => l.next)).toEqual([[], [], [], []]);
+		expect(withLine(draftOf(factory), automation('a9', 'Ship')).lines[3].next).toEqual([]);
+	});
+
+	it('forgets a removed line in the next of the others', () => {
+		const base = withLineLinked(withLineLinked(draftOf(factory), 'a1', 'a2'), 'a3', 'a2');
+		expect(withoutLine(base, 'a2').lines.map((l) => l.next)).toEqual([[], []]);
+	});
+
+	it('creates an entry and an exit disconnected unless a line is given', () => {
+		const added = withExit(withEntry(draftOf(factory), 'manual'), 'merge');
+		expect(added.entries[1]).toMatchObject({ line_id: '', detached: true });
+		expect(added.exits[1]).toMatchObject({ line_ids: [], detached: true });
+		const fed = withExit(withEntry(draftOf(factory), 'manual', 'a1'), 'merge', 'a3');
+		expect(fed.entries[1]).toMatchObject({ line_id: 'a1', detached: false });
+		expect(fed.exits[1]).toMatchObject({ line_ids: ['a3'], detached: false });
+	});
+
+	it('is dirty when only a link changes, and sends next in the request', () => {
+		const draft = withLineLinked(draftOf(factory), 'a1', 'a2');
+		expect(isDirty(draft, factory)).toBe(true);
+		const lines = requestOf(draft).lines as unknown[];
+		expect(lines[0]).toMatchObject({ id: 'a1', next: ['a2'] });
+		expect(lines[1]).toBe('a2');
+	});
+});
+
+describe('an exit fed by several lines', () => {
+	const base = { ...draftOf(factory), exits: [{ ...factory.exits![0], line_ids: ['a1'], detached: false }] };
+	const edge = (from: string) => ({
+		key: 'k',
+		from: { kind: 'line' as const, id: from },
+		to: { kind: 'exit' as const, id: 'x1' },
+		type: 'io' as const,
+		label: '',
+		route: null
+	});
+
+	it('adds a second line and keeps the first', () => {
+		const two = withExitTarget(base, 'x1', 'a2');
+		expect(two.exits[0].line_ids).toEqual(['a1', 'a2']);
+		expect(withExitTarget(two, 'x1', 'a2').exits[0].line_ids).toEqual(['a1', 'a2']);
+	});
+
+	it('removes one source only, and disconnects the exit when none is left', () => {
+		const two = withExitTarget(base, 'x1', 'a2');
+		expect(withUnlink(two, edge('a1'))?.exits[0]).toMatchObject({ line_ids: ['a2'], detached: false });
+		expect(withUnlink(withUnlink(two, edge('a1')) as never, edge('a2'))?.exits[0]).toMatchObject({ line_ids: [], detached: true });
+	});
+
+	it('moves one source to another line and keeps the other source', () => {
+		const two = withExitTarget(base, 'x1', 'a2');
+		expect(withRelink(two, edge('a1'), 'from', { kind: 'line', id: 'a3' })?.exits[0].line_ids).toEqual(['a2', 'a3']);
+	});
+
+	it('forgets a removed line among the sources', () => {
+		const two = withExitTarget(base, 'x1', 'a2');
+		expect(withoutLine(two, 'a1').exits[0]).toMatchObject({ line_ids: ['a2'], detached: false });
+	});
+
+	it('sends line_ids in the request', () => {
+		expect(requestOf(withExitTarget(base, 'x1', 'a2')).exits[0]).toMatchObject({ line_ids: ['a1', 'a2'] });
 	});
 });

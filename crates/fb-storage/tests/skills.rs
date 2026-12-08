@@ -90,6 +90,7 @@ async fn factory_with_line(s: &PgStore, project_id: &str) -> (Factory, String) {
             automation_id: automation_id.clone(),
             name: "Review".into(),
             skills: vec![],
+            next: Vec::new(),
         }],
         created_by: "ana".into(),
         created_at: now(),

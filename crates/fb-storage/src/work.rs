@@ -358,6 +358,7 @@ pub struct Line {
     pub model: String,
     pub router: Option<Router>,
     pub at: Option<Point>,
+    pub next: Vec<String>,
     pub skills: Vec<crate::skill::Ref>,
 }
 
@@ -373,6 +374,7 @@ impl Line {
             router: None,
             at: None,
             skills: Vec::new(),
+            next: Vec::new(),
         }
     }
 
@@ -424,6 +426,7 @@ impl Line {
             router: None,
             at: None,
             skills: Vec::new(),
+            next: Vec::new(),
         })
     }
 
@@ -475,6 +478,7 @@ impl Line {
             router: Some(router),
             at: None,
             skills: Vec::new(),
+            next: Vec::new(),
         })
     }
 }
@@ -773,6 +777,8 @@ pub enum ExitError {
     AgentNotAllowed,
     #[error("an exit cannot be disconnected and fed by a line")]
     DetachedAndFed,
+    #[error("exit feeds a line twice: {0}")]
+    FedTwice(String),
     #[error("{0}")]
     Agent(#[from] LineError),
 }
@@ -782,7 +788,7 @@ pub struct Exit {
     pub id: String,
     pub kind: ExitKind,
     pub name: String,
-    pub line_id: String,
+    pub line_ids: Vec<String>,
     pub detached: bool,
     pub harness: Option<Harness>,
     pub model: String,
@@ -794,7 +800,7 @@ impl Exit {
         id: &str,
         kind: &str,
         name: &str,
-        line_id: &str,
+        line_ids: &[String],
     ) -> std::result::Result<Self, ExitError> {
         let kind = ExitKind::parse(kind)?;
         let name = name.trim();
@@ -804,11 +810,22 @@ impl Exit {
         if name.chars().count() > MAX_ENTRY_NAME {
             return Err(ExitError::NameTooLong);
         }
+        let mut fed: Vec<String> = Vec::with_capacity(line_ids.len());
+        for line_id in line_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+        {
+            if fed.iter().any(|seen| seen == line_id) {
+                return Err(ExitError::FedTwice(line_id.to_owned()));
+            }
+            fed.push(line_id.to_owned());
+        }
         Ok(Self {
             id: id.to_owned(),
             kind,
             name: name.to_owned(),
-            line_id: line_id.trim().to_owned(),
+            line_ids: fed,
             detached: false,
             harness: (kind == ExitKind::PullRequest).then_some(Harness::ClaudeCode),
             model: String::new(),
@@ -817,7 +834,7 @@ impl Exit {
     }
 
     pub fn detach(mut self, detached: bool) -> std::result::Result<Self, ExitError> {
-        if detached && !self.line_id.is_empty() {
+        if detached && !self.line_ids.is_empty() {
             return Err(ExitError::DetachedAndFed);
         }
         self.detached = detached;
@@ -852,17 +869,20 @@ impl Exit {
 pub enum FeedError {
     #[error("entry feeds an unknown line: {0}")]
     EntryLine(String),
-    #[error("exit is fed by an unknown line: {0}")]
+    #[error("exit feeds an unknown line: {0}")]
     ExitLine(String),
 }
 
 pub fn check_feeds(lines: &[Line], entries: &[Entry], exits: &[Exit]) -> Result<(), FeedError> {
-    let known = |id: &str| id.is_empty() || lines.iter().any(|l| l.automation_id == id);
-    if let Some(entry) = entries.iter().find(|e| !known(&e.line_id)) {
+    let known = |id: &str| lines.iter().any(|l| l.automation_id == id);
+    if let Some(entry) = entries
+        .iter()
+        .find(|e| !e.line_id.is_empty() && !known(&e.line_id))
+    {
         return Err(FeedError::EntryLine(entry.line_id.clone()));
     }
-    if let Some(exit) = exits.iter().find(|e| !known(&e.line_id)) {
-        return Err(FeedError::ExitLine(exit.line_id.clone()));
+    if let Some(line_id) = exits.iter().flat_map(|e| &e.line_ids).find(|id| !known(id)) {
+        return Err(FeedError::ExitLine(line_id.clone()));
     }
     Ok(())
 }
@@ -1253,7 +1273,7 @@ mod tests {
         #[case] name: &str,
         #[case] expected: std::result::Result<&str, ExitError>,
     ) {
-        let built = Exit::parse("x1", kind, name, "");
+        let built = Exit::parse("x1", kind, name, &[]);
         assert_eq!(built.map(|e| e.name), expected.map(str::to_owned));
     }
 
@@ -1273,7 +1293,7 @@ mod tests {
         #[case] model: &str,
         #[case] expected: std::result::Result<(Option<Harness>, &str), ExitError>,
     ) {
-        let built = Exit::parse("x1", kind, "Out", "")
+        let built = Exit::parse("x1", kind, "Out", &[])
             .and_then(|exit| exit.with_agent(harness, model))
             .map(|e| (e.harness, e.model));
         assert_eq!(built, expected.map(|(h, m)| (h, m.to_owned())));
@@ -1289,26 +1309,68 @@ mod tests {
         #[case] detached: bool,
         #[case] allowed: bool,
     ) {
+        let lines: Vec<String> = Some(line_id)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
         let entry = Entry::parse("e1", "manual", "Team", line_id).and_then(|e| e.detach(detached));
-        let exit = Exit::parse("x1", "merge", "Merge", line_id).and_then(|e| e.detach(detached));
+        let exit = Exit::parse("x1", "merge", "Merge", &lines).and_then(|e| e.detach(detached));
         assert_eq!(entry.map(|e| e.detached).is_ok(), allowed);
         assert_eq!(exit.map(|e| e.detached).is_ok(), allowed);
     }
 
     #[rstest]
-    #[case("", "", Ok(()))]
-    #[case("l1", "l1", Ok(()))]
-    #[case("ghost", "", Err(FeedError::EntryLine("ghost".into())))]
-    #[case("", "ghost", Err(FeedError::ExitLine("ghost".into())))]
+    #[case(&[], Ok(vec![]))]
+    #[case(&["a1"], Ok(vec!["a1"]))]
+    #[case(&["a1", "a2"], Ok(vec!["a1", "a2"]))]
+    #[case(&[" a1 ", "", "a2"], Ok(vec!["a1", "a2"]))]
+    #[case(&["a1", "a2", "a1"], Err(ExitError::FedTwice("a1".into())))]
+    #[case(&["a1", " a1"], Err(ExitError::FedTwice("a1".into())))]
+    fn an_exit_is_fed_by_each_line_once(
+        #[case] given: &[&str],
+        #[case] expected: Result<Vec<&str>, ExitError>,
+    ) {
+        let given: Vec<String> = given.iter().map(|id| (*id).to_owned()).collect();
+        let built = Exit::parse("x1", "merge", "Done", &given).map(|e| e.line_ids);
+        let expected = expected.map(|ids| ids.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(built, expected);
+    }
+
+    #[test]
+    fn an_exit_fed_by_several_lines_cannot_be_disconnected() {
+        let exit = Exit::parse("x1", "merge", "Done", &["a1".to_owned(), "a2".to_owned()]).unwrap();
+        assert_eq!(exit.detach(true), Err(ExitError::DetachedAndFed));
+    }
+
+    #[rstest]
+    #[case("", &[], Ok(()))]
+    #[case("l1", &["l1"], Ok(()))]
+    #[case("l1", &["l1", "l2"], Ok(()))]
+    #[case("ghost", &[], Err(FeedError::EntryLine("ghost".into())))]
+    #[case("", &["ghost"], Err(FeedError::ExitLine("ghost".into())))]
+    #[case("", &["l1", "ghost"], Err(FeedError::ExitLine("ghost".into())))]
     fn entries_and_exits_feed_known_lines_only(
         #[case] entry_line: &str,
-        #[case] exit_line: &str,
+        #[case] exit_lines: &[&str],
         #[case] expected: Result<(), FeedError>,
     ) {
-        let lines = [Line::custom("l1", "script", "Lint", "make lint", "", "").unwrap()];
+        let lines = [
+            Line::custom("l1", "script", "Lint", "make lint", "", "").unwrap(),
+            Line::custom("l2", "script", "Fix", "make fix", "", "").unwrap(),
+        ];
+        let exit_lines: Vec<String> = exit_lines.iter().map(|id| (*id).to_owned()).collect();
         let entries = [Entry::parse("e1", "manual", "Team", entry_line).unwrap()];
-        let exits = [Exit::parse("x1", "merge", "Done", exit_line).unwrap()];
+        let exits = [Exit::parse("x1", "merge", "Done", &exit_lines).unwrap()];
         assert_eq!(check_feeds(&lines, &entries, &exits), expected);
+    }
+
+    #[test]
+    fn the_message_of_an_unknown_exit_line_names_the_line() {
+        assert_eq!(
+            FeedError::ExitLine("ghost".into()).to_string(),
+            "exit feeds an unknown line: ghost"
+        );
     }
 
     #[test]
@@ -1361,6 +1423,7 @@ mod tests {
                 automation_id: "a1".into(),
                 name: "Review".into(),
                 skills: vec![],
+                next: Vec::new(),
             }],
             created_by: "ana".into(),
             created_at: at,

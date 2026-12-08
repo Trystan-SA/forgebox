@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type {
 		EntryForm,
 		FactoryEntry,
@@ -26,6 +27,16 @@
 	import FormEditor from '#lib/components/work/FormEditor.svelte';
 	import RouterEditor from '#lib/components/work/RouterEditor.svelte';
 	import AgentPicker from '#lib/components/work/AgentPicker.svelte';
+	import MarkdownField from '#lib/components/MarkdownField.svelte';
+	import {
+		PANEL_DEFAULT,
+		clampPanel,
+		draggedPanel,
+		panelLimit,
+		steppedPanel,
+		storedPanel,
+		PANEL_MIN
+	} from '#lib/work/panel';
 	import LineSkills from '#lib/components/skills/LineSkills.svelte';
 
 	export type Target =
@@ -33,8 +44,6 @@
 		| {
 				kind: 'line';
 				line: FactoryLine;
-				first: boolean;
-				last: boolean;
 				locked: boolean;
 				stored: boolean;
 				busy: boolean;
@@ -53,12 +62,10 @@
 			lineId: string,
 			patch: { name?: string; body?: string; harness?: HarnessKind | null; model?: string; router?: Router }
 		) => void;
-		editing: boolean;
 		onmode: (lineId: string, mode: RouterMode) => void;
 		onform: (entryId: string, form: EntryForm | null) => void;
 		onexitagent: (exitId: string, patch: { harness?: HarnessKind | null; model?: string }) => void;
 		onrename: (pick: Pick, name: string) => void;
-		onmove: (lineId: string, step: -1 | 1) => void;
 		onremove: (pick: Pick) => void;
 		onaddskill: (lineId: string, skill: Skill, share: boolean) => void;
 		onremoveskill: (lineId: string, skill: LineSkill) => void;
@@ -72,13 +79,11 @@
 		onreceive,
 		others,
 		onmode,
-		editing,
 		onform,
 		onexitagent,
 		status,
 		onedit,
 		onrename,
-		onmove,
 		onremove,
 		onaddskill,
 		onremoveskill,
@@ -118,6 +123,54 @@
 	const node = $derived(target.kind === 'entry' ? target.entry : target.kind === 'exit' ? target.exit : null);
 	const problem = $derived(node ? entryProblem(node.name) : null);
 
+	const WIDTH_KEY = 'forgebox_panel_width';
+
+	let viewport = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
+	let wanted = $state(
+		storedPanel(typeof localStorage === 'undefined' ? null : localStorage.getItem(WIDTH_KEY), untrack(() => viewport))
+	);
+	let grip: { x: number; width: number } | null = null;
+	let dragging = $state(false);
+
+	const width = $derived(clampPanel(wanted, viewport));
+
+	function remember() {
+		localStorage.setItem(WIDTH_KEY, String(width));
+	}
+
+	function gripdown(event: PointerEvent) {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		event.currentTarget instanceof HTMLElement && event.currentTarget.setPointerCapture(event.pointerId);
+		grip = { x: event.clientX, width };
+		dragging = true;
+	}
+
+	function gripmove(event: PointerEvent) {
+		if (!grip) return;
+		wanted = draggedPanel(grip.width, grip.x, event.clientX, viewport);
+	}
+
+	function gripup() {
+		if (!grip) return;
+		grip = null;
+		dragging = false;
+		remember();
+	}
+
+	function gripkey(event: KeyboardEvent) {
+		const next = steppedPanel(width, event.key, viewport);
+		if (next === width && !['Home', 'End'].includes(event.key)) return;
+		event.preventDefault();
+		wanted = next;
+		remember();
+	}
+
+	function gripreset() {
+		wanted = PANEL_DEFAULT;
+		remember();
+	}
+
 	let renaming = $state(false);
 	const renamable = $derived(target.kind !== 'line' || target.line.kind !== 'workflow');
 	const current = $derived(target.kind === 'line' ? target.line.name : (node?.name ?? ''));
@@ -131,6 +184,11 @@
 		identity;
 		renaming = false;
 	});
+
+	function finishRename() {
+		if (!renaming) return;
+		renaming = false;
+	}
 
 	function focusSelect(input: HTMLInputElement) {
 		input.focus();
@@ -149,7 +207,32 @@
 	}
 </script>
 
-<aside class="panel" aria-label="Node options">
+<svelte:window bind:innerWidth={viewport} />
+
+<aside
+	class="panel"
+	class:panel--dragging={dragging}
+	aria-label="Node options"
+	style:width="{width}px"
+	style:flex-basis="{width}px"
+>
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+	<div
+		class="panel__grip"
+		role="separator"
+		aria-orientation="vertical"
+		aria-label="Resize panel"
+		aria-valuemin={PANEL_MIN}
+		aria-valuemax={panelLimit(viewport)}
+		aria-valuenow={width}
+		tabindex="0"
+		onpointerdown={gripdown}
+		onpointermove={gripmove}
+		onpointerup={gripup}
+		onpointercancel={gripup}
+		onkeydown={gripkey}
+		ondblclick={gripreset}
+	></div>
 	<header class="panel__head">
 		<svg class="panel__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 			<path d={ICONS[key]} />
@@ -165,12 +248,12 @@
 					aria-invalid={nameIssue}
 					use:focusSelect
 					oninput={(event) => rename(event.currentTarget.value)}
-					onblur={() => (renaming = false)}
+					onblur={finishRename}
 					onkeydown={(event) => {
 						if (event.key === 'Enter' || event.key === 'Escape') {
 							event.preventDefault();
 							event.stopPropagation();
-							renaming = false;
+							finishRename();
 						}
 					}}
 				/>
@@ -178,7 +261,7 @@
 				<h2 class="panel__title">{subtitle}</h2>
 			{/if}
 		</div>
-		{#if renamable && editing && !renaming}
+		{#if renamable && !renaming}
 			<button type="button" class="panel__close" aria-label="Rename" onclick={() => (renaming = true)}>
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 					<path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l3 3" />
@@ -249,19 +332,28 @@
 				</div>
 			{/if}
 
-			{#if instructed}
+			{#if instructed && target.line.kind === 'script'}
 			<div class="panel__field">
-				<label for="line-body">{target.line.kind === 'script' ? 'Script' : 'Instruction'}</label>
+				<label for="line-body">Script</label>
 				<textarea
 					id="line-body"
-					class="panel__code"
-					class:panel__code--mono={target.line.kind === 'script'}
-					rows={target.line.kind === 'script' ? 12 : 6}
-					spellcheck={target.line.kind !== 'script'}
+					class="panel__code panel__code--mono"
+					rows={12}
+					spellcheck={false}
 					value={target.line.body}
 					aria-invalid={lineIssue === 'body-long'}
 					oninput={(event) => onedit(target.line.automation_id, { body: event.currentTarget.value })}
 				></textarea>
+			</div>
+			{:else if instructed}
+			<div class="panel__field">
+				<MarkdownField
+					id="line-body"
+					label="Instruction"
+					value={target.line.body}
+					invalid={lineIssue === 'body-long'}
+					onchange={(body) => onedit(target.line.automation_id, { body })}
+				/>
 			</div>
 			{/if}
 
@@ -271,28 +363,6 @@
 		{/if}
 
 		{#if target.kind === 'line'}
-			<div class="panel__field">
-				<span class="panel__label">Order</span>
-				<div class="panel__row">
-					<button
-						type="button"
-						class="btn-secondary"
-						disabled={target.first}
-						onclick={() => onmove(target.line.automation_id, -1)}
-					>
-						Earlier
-					</button>
-					<button
-						type="button"
-						class="btn-secondary"
-						disabled={target.last}
-						onclick={() => onmove(target.line.automation_id, 1)}
-					>
-						Later
-					</button>
-				</div>
-			</div>
-
 			<div class="panel__field">
 				<span class="panel__label">Skills</span>
 				{#if target.stored}
@@ -337,11 +407,45 @@
 	.panel {
 		display: flex;
 		flex-direction: column;
+		position: relative;
 		flex: 0 0 19rem;
 		width: 19rem;
 		min-height: 0;
 		background: $neutral-0;
 		border-left: 1px solid $neutral-200;
+
+		&--dragging {
+			user-select: none;
+		}
+
+		&__grip {
+			position: absolute;
+			top: 0;
+			bottom: 0;
+			left: -3px;
+			z-index: 2;
+			width: 7px;
+			cursor: col-resize;
+			touch-action: none;
+
+			&::after {
+				content: '';
+				position: absolute;
+				top: 0;
+				bottom: 0;
+				left: 3px;
+				width: 2px;
+				background: transparent;
+				transition: background $transition-fast;
+			}
+
+			&:hover::after { background: $primary-300; }
+
+			&:focus-visible { outline: none; }
+
+			&:focus-visible::after,
+			.panel--dragging &::after { background: $primary-600; }
+		}
 
 		&__head {
 			display: flex;

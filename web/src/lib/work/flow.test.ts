@@ -4,7 +4,7 @@ import type { Router } from '#lib/api/types';
 import { edgesOf, flowOf, plain, reasonLabel, type LineNode } from './flow';
 
 const entry = (id: string, line_id = ''): FactoryEntry => ({ id, kind: 'manual', name: id, line_id, detached: false, form: null, at: null });
-const exit = (id: string, line_id = ''): FactoryExit => ({ id, kind: 'merge', name: id, line_id, detached: false, harness: null, model: '', at: null });
+const exit = (id: string, line_id = ''): FactoryExit => ({ id, kind: 'merge', name: id, line_ids: line_id === '' ? [] : [line_id], detached: false, harness: null, model: '', at: null });
 
 describe('flowOf with exits fed by a chosen line', () => {
 	it('lets a middle line deliver on its own', () => {
@@ -19,15 +19,15 @@ describe('flowOf with exits fed by a chosen line', () => {
 		expect(flow.exits.x1).toEqual({ active: false, reason: 'no-input' });
 	});
 
-	it('falls back to the last line when the named line is gone', () => {
+	it('leaves an exit idle when the line that fed it is gone', () => {
 		const flow = flowOf([entry('e1')], [exit('x1', 'gone')], plain('a1', 'a2'));
-		expect(flow.exits.x1.active).toBe(true);
+		expect(flow.exits.x1).toEqual({ active: false, reason: 'no-agent' });
 	});
 });
 
 describe('flowOf', () => {
 	it('activates everything on a complete chain', () => {
-		const flow = flowOf([entry('e1')], [exit('x1')], plain('a1', 'a2'));
+		const flow = flowOf([entry('e1')], [exit('x1', 'a2')], plain('a1', 'a2'));
 		expect(flow.entries.e1.active).toBe(true);
 		expect(flow.lines.a1.active).toBe(true);
 		expect(flow.lines.a2.active).toBe(true);
@@ -35,7 +35,7 @@ describe('flowOf', () => {
 	});
 
 	it.each([
-		['no entry', [], [exit('x1')], 'no-input'],
+		['no entry', [], [exit('x1', 'a2')], 'no-input'],
 		['no exit', [entry('e1')], [], 'no-output']
 	] as const)('leaves every line idle with %s', (_name, entries, exits, reason) => {
 		const flow = flowOf([...entries], [...exits], plain('a1', 'a2'));
@@ -46,7 +46,7 @@ describe('flowOf', () => {
 	});
 
 	it('lets an entry feed a later line while the earlier one stays idle', () => {
-		const flow = flowOf([entry('e1', 'a2')], [exit('x1')], plain('a1', 'a2'));
+		const flow = flowOf([entry('e1', 'a2')], [exit('x1', 'a2')], plain('a1', 'a2'));
 		expect(flow.lines.a1).toEqual({ active: false, reason: 'no-input' });
 		expect(flow.lines.a2.active).toBe(true);
 		expect(flow.entries.e1.active).toBe(true);
@@ -64,7 +64,7 @@ describe('flowOf', () => {
 	});
 
 	it('marks an exit idle when nothing reaches the last line', () => {
-		const flow = flowOf([], [exit('x1')], plain('a1'));
+		const flow = flowOf([], [exit('x1', 'a1')], plain('a1'));
 		expect(flow.exits.x1).toEqual({ active: false, reason: 'no-input' });
 	});
 
@@ -93,7 +93,7 @@ const router = (to: string[], otherwise: string[] = []): Router => ({
 });
 
 function routed(...nodes: [string, Router | null][]): LineNode[] {
-	return nodes.map(([id, r]) => ({ id, router: r }));
+	return nodes.map(([id, r], index) => ({ id, router: r, next: index < nodes.length - 1 ? [nodes[index + 1][0]] : [] }));
 }
 
 describe('a router in the chain', () => {
@@ -132,7 +132,7 @@ describe('a router in the chain', () => {
 
 	it('names the route of a route link, empty for otherwise, and none for the others', () => {
 		const lines = routed(['r', router(['a1'], ['a2'])], ['a1', null], ['a2', null]);
-		expect(edgesOf([entry('e1')], [exit('x1')], lines).map((e) => [e.type, e.route])).toEqual([
+		expect(edgesOf([entry('e1')], [exit('x1', 'a2')], lines).map((e) => [e.type, e.route])).toEqual([
 			['route', 'bug'],
 			['route', ''],
 			['chain', null],
@@ -145,7 +145,7 @@ describe('a router in the chain', () => {
 		const lines = plain('a1', 'a2');
 		const loose = { ...entry('e1'), detached: true };
 		const looseExit = { ...exit('x1'), detached: true };
-		expect(edgesOf([loose], [looseExit], lines).map((e) => e.key)).toEqual(['chain:a2']);
+		expect(edgesOf([loose], [looseExit], lines).map((e) => e.key)).toEqual(['chain:a1:a2']);
 		const flow = flowOf([loose, entry('e2')], [looseExit], lines);
 		expect(flow.entries.e1).toEqual({ active: false, reason: 'no-output' });
 		expect(flow.exits.x1).toEqual({ active: false, reason: 'no-input' });
@@ -155,5 +155,40 @@ describe('a router in the chain', () => {
 		const lines = routed(['a1', router(['a2'])], ['a2', router(['a1'])]);
 		const flow = flowOf([entry('e1')], [exit('x1', 'a2')], lines);
 		expect(flow.lines.a1.active).toBe(true);
+	});
+});
+
+describe('joins wait for every source', () => {
+	const joined = (...next: string[][]): LineNode[] =>
+		['a', 'b', 'c'].map((id, index) => ({ id, router: null, next: next[index] ?? [] }));
+
+	it('activates an exit fed by two lines when both are reached', () => {
+		const lines = joined(['c'], ['c']);
+		const flow = flowOf([entry('e1', 'a'), entry('e2', 'b')], [{ ...exit('x1'), line_ids: ['a', 'b'] }], lines);
+		expect(flow.exits.x1).toEqual({ active: true, reason: null });
+	});
+
+	it('leaves the exit idle when one of its two lines is not reached', () => {
+		const flow = flowOf([entry('e1', 'a')], [{ ...exit('x1'), line_ids: ['a', 'b'] }], joined());
+		expect(flow.exits.x1).toEqual({ active: false, reason: 'no-input' });
+	});
+
+	it('draws one edge per source of an exit', () => {
+		const edges = edgesOf([], [{ ...exit('x1'), line_ids: ['a', 'b'] }], joined());
+		expect(edges.map((e) => e.key)).toEqual(['out:x1:a', 'out:x1:b']);
+	});
+
+	it('runs a line that several lines point to only when all of them run', () => {
+		const both = flowOf([entry('e1', 'a'), entry('e2', 'b')], [{ ...exit('x1'), line_ids: ['c'] }], joined(['c'], ['c']));
+		expect(both.lines.c.active).toBe(true);
+		const one = flowOf([entry('e1', 'a')], [{ ...exit('x1'), line_ids: ['c'] }], joined(['c'], ['c']));
+		expect(one.lines.c).toEqual({ active: false, reason: 'no-input' });
+		expect(one.exits.x1.active).toBe(false);
+	});
+
+	it('runs two lines started in parallel by one line', () => {
+		const flow = flowOf([entry('e1', 'a')], [{ ...exit('x1'), line_ids: ['b', 'c'] }], joined(['b', 'c']));
+		expect(flow.lines.b.active && flow.lines.c.active).toBe(true);
+		expect(flow.exits.x1.active).toBe(true);
 	});
 });

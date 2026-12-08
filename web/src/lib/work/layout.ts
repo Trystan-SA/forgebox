@@ -49,7 +49,7 @@ export function layoutOf(
 	}
 	const exitsOf = new Map<string, FactoryExit[]>();
 	for (const exit of exits) {
-		const id = ids.includes(exit.line_id) ? exit.line_id : (ids[ids.length - 1] ?? '');
+		const id = exit.line_ids.find((l) => ids.includes(l)) ?? ids[ids.length - 1] ?? '';
 		exitsOf.set(id, [...(exitsOf.get(id) ?? []), exit]);
 	}
 	const deepest = Math.max(0, ...[...entriesOf.values()].map((list) => list.length));

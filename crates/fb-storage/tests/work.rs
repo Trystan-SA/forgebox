@@ -77,6 +77,7 @@ async fn factory_of(s: &PgStore, project_id: &str, line_names: &[&str]) -> Facto
             automation_id: automation(s, name).await,
             name: (*name).to_owned(),
             skills: vec![],
+            next: Vec::new(),
         });
     }
     let factory = Factory {
@@ -788,7 +789,7 @@ fn exit(kind: ExitKind, name: &str) -> Exit {
         id: id("exit"),
         kind,
         name: name.to_owned(),
-        line_id: String::new(),
+        line_ids: Vec::new(),
         detached: false,
         harness: (kind == ExitKind::PullRequest).then_some(Harness::ClaudeCode),
         model: String::new(),
@@ -1075,7 +1076,7 @@ async fn an_exit_keeps_the_line_that_feeds_it() {
     let built = factory(&s, &["Ticket review", "Code"]).await;
     let first = built.lines[0].automation_id.clone();
     let fed = Exit {
-        line_id: first.clone(),
+        line_ids: vec![first.clone()],
         ..exit(ExitKind::Merge, "Merge")
     };
     let after = revised(
@@ -1090,7 +1091,7 @@ async fn an_exit_keeps_the_line_that_feeds_it() {
         .await
         .unwrap(),
     );
-    assert_eq!(after.exits[0].line_id, first);
+    assert_eq!(after.exits[0].line_ids, vec![first]);
     assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
 }
 
@@ -1672,4 +1673,339 @@ async fn a_disconnected_entry_and_exit_stay_disconnected() {
     assert_eq!(after.exits, vec![loose_exit]);
     assert!(after.entries[0].detached && !after.entries[1].detached);
     assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after));
+}
+
+fn linked(ids: &[String], next: &[(usize, &[usize])]) -> Vec<Line> {
+    let mut lines = workflows(ids);
+    for (from, targets) in next {
+        lines[*from].next = targets.iter().map(|to| ids[*to].clone()).collect();
+    }
+    lines
+}
+
+fn line_ids(factory: &Factory) -> Vec<String> {
+    factory
+        .lines
+        .iter()
+        .map(|l| l.automation_id.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_links_of_a_line_are_stored_and_read_back() {
+    let s = store().await;
+    let built = factory(&s, &["One", "Two", "Three"]).await;
+    let ids = line_ids(&built);
+    assert!(built.lines.iter().all(|l| l.next.is_empty()));
+
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[],
+            &[],
+            &linked(&ids, &[(0, &[1, 2]), (1, &[2])]),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    assert_eq!(after.lines[0].next, vec![ids[1].clone(), ids[2].clone()]);
+    assert_eq!(after.lines[1].next, vec![ids[2].clone()]);
+    assert!(after.lines[2].next.is_empty());
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after.clone()));
+    let listed = s.list_factories(Some(&built.project_id)).await.unwrap();
+    assert_eq!(listed, vec![after]);
+}
+
+#[tokio::test]
+async fn a_line_can_be_unlinked_and_a_link_can_be_replaced() {
+    let s = store().await;
+    let built = factory(&s, &["One", "Two", "Three"]).await;
+    let ids = line_ids(&built);
+    s.revise_factory(
+        &built.id,
+        "Product factory",
+        &[],
+        &[],
+        &linked(&ids, &[(0, &[1]), (1, &[2])]),
+        now(),
+    )
+    .await
+    .unwrap();
+
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[],
+            &[],
+            &linked(&ids, &[(0, &[2])]),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    assert_eq!(after.lines[0].next, vec![ids[2].clone()]);
+    assert!(after.lines[1].next.is_empty());
+}
+
+#[rstest]
+#[case::unknown_line(vec![(0, vec![2])], "line links to an unknown line")]
+#[case::itself(vec![(0, vec![0])], "line links to itself")]
+#[case::twice(vec![(0, vec![1, 1])], "line links twice")]
+#[case::cycle(vec![(0, vec![1]), (1, vec![0])], "links make a cycle")]
+#[tokio::test]
+async fn links_that_break_a_rule_change_nothing(
+    #[case] next: Vec<(usize, Vec<usize>)>,
+    #[case] reason: &str,
+) {
+    let s = store().await;
+    let built = factory(&s, &["One", "Two"]).await;
+    let mut ids = line_ids(&built);
+    ids.push("ghost".into());
+    let borrowed: Vec<(usize, &[usize])> = next
+        .iter()
+        .map(|(from, to)| (*from, to.as_slice()))
+        .collect();
+    let lines = linked(&ids[..2], &[])
+        .into_iter()
+        .enumerate()
+        .map(|(at, mut line)| {
+            if let Some((_, to)) = borrowed.iter().find(|(from, _)| *from == at) {
+                line.next = to.iter().map(|t| ids[*t].clone()).collect();
+            }
+            line
+        })
+        .collect::<Vec<_>>();
+
+    let err = s
+        .revise_factory(&built.id, "Renamed", &[], &[], &lines, now())
+        .await
+        .unwrap_err();
+
+    assert!(err.to_string().contains(reason), "{err}");
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(built));
+}
+
+#[tokio::test]
+async fn a_line_cannot_be_dropped_while_another_still_links_to_it() {
+    let s = store().await;
+    let built = factory(&s, &["One", "Two"]).await;
+    let ids = line_ids(&built);
+    s.revise_factory(
+        &built.id,
+        "Product factory",
+        &[],
+        &[],
+        &linked(&ids, &[(0, &[1])]),
+        now(),
+    )
+    .await
+    .unwrap();
+
+    let mut kept = workflows(&ids[..1]);
+    kept[0].next = vec![ids[1].clone()];
+    let err = s
+        .revise_factory(&built.id, "Product factory", &[], &[], &kept, now())
+        .await;
+    assert!(err.is_err());
+
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[],
+            &[],
+            &workflows(&ids[..1]),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(after.lines.len(), 1);
+    assert!(after.lines[0].next.is_empty());
+}
+
+#[tokio::test]
+async fn the_links_migration_keeps_the_chain_the_entries_and_the_exits_of_an_old_factory() {
+    let admin = store().await;
+    let schema = format!("links_{}", Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(admin.pool())
+        .await
+        .unwrap();
+    let dsn = std::env::var("FORGEBOX_TEST_DATABASE_URL").unwrap();
+    let separator = if dsn.contains('?') { '&' } else { '?' };
+    let own = format!("{dsn}{separator}options=-c%20search_path%3D{schema}%2Cpublic");
+    let s = PgStore::connect(&own).await.unwrap();
+    migration_of_an_old_factory(&s).await;
+    s.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(admin.pool())
+        .await
+        .unwrap();
+}
+
+async fn migration_of_an_old_factory(s: &PgStore) {
+    let project_id = project(s).await.id;
+    let built = factory_of(s, &project_id, &["One", "Router", "Two", "Three"]).await;
+    let ids = line_ids(&built);
+    let fed = entry(EntryKind::Manual, "Team");
+    let detached = Entry {
+        detached: true,
+        ..entry(EntryKind::Manual, "Aside")
+    };
+    let closing = exit(ExitKind::Merge, "Merge");
+    let old_fed = exit(ExitKind::Message, "Notify");
+    let aside = Exit {
+        detached: true,
+        ..exit(ExitKind::Message, "Aside")
+    };
+    s.revise_factory(
+        &built.id,
+        "Product factory",
+        &[fed.clone(), detached.clone()],
+        &[closing.clone(), old_fed.clone(), aside.clone()],
+        &workflows(&ids),
+        now(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE factory_exits SET line_id = $2 WHERE id = $1")
+        .bind(&old_fed.id)
+        .bind(&ids[0])
+        .execute(s.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE factory_lines SET kind = 'router' WHERE factory_id = $1 AND automation_id = $2",
+    )
+    .bind(&built.id)
+    .bind(&ids[1])
+    .execute(s.pool())
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE factory_lines DROP COLUMN next")
+        .execute(s.pool())
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE factory_exits DROP COLUMN line_ids")
+        .execute(s.pool())
+        .await
+        .unwrap();
+
+    s.migrate().await.unwrap();
+
+    let after = s.get_factory(&built.id).await.unwrap().unwrap();
+    let next: Vec<Vec<String>> = after.lines.iter().map(|l| l.next.clone()).collect();
+    assert_eq!(
+        next,
+        vec![vec![ids[1].clone()], vec![], vec![ids[3].clone()], vec![]]
+    );
+    assert_eq!(after.entries[0].line_id, ids[0]);
+    assert_eq!(after.entries[1].line_id, "");
+    assert!(after.entries[1].detached);
+    assert_eq!(after.exits[0].line_ids, vec![ids[3].clone()]);
+    assert_eq!(after.exits[1].line_ids, vec![ids[0].clone()]);
+    assert!(after.exits[2].line_ids.is_empty());
+    assert!(after.exits[2].detached);
+
+    let unlinked = {
+        let mut lines = after.lines.clone();
+        lines[0].next.clear();
+        lines[1].kind = fb_storage::LineKind::Workflow;
+        lines
+    };
+    s.revise_factory(
+        &built.id,
+        "Product factory",
+        &after.entries,
+        &after.exits,
+        &unlinked,
+        now(),
+    )
+    .await
+    .unwrap();
+    s.migrate().await.unwrap();
+    let again = s.get_factory(&built.id).await.unwrap().unwrap();
+    assert!(again.lines[0].next.is_empty());
+}
+
+#[tokio::test]
+async fn an_exit_is_fed_by_several_lines_and_keeps_them_in_order() {
+    let s = store().await;
+    let built = factory(&s, &["One", "Two", "Three"]).await;
+    let ids = line_ids(&built);
+    let joined = Exit {
+        line_ids: vec![ids[2].clone(), ids[0].clone()],
+        ..exit(ExitKind::Merge, "Merge")
+    };
+
+    let after = revised(
+        s.revise_factory(
+            &built.id,
+            "Product factory",
+            &[],
+            std::slice::from_ref(&joined),
+            &workflows(&ids),
+            now(),
+        )
+        .await
+        .unwrap(),
+    );
+
+    assert_eq!(
+        after.exits[0].line_ids,
+        vec![ids[2].clone(), ids[0].clone()]
+    );
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(after.clone()));
+    assert_eq!(
+        s.list_factories(Some(&built.project_id)).await.unwrap(),
+        vec![after]
+    );
+}
+
+#[rstest]
+#[case::unknown_line(vec!["ghost"], "exit feeds an unknown line: ghost")]
+#[case::unknown_among_known(vec!["first", "ghost"], "exit feeds an unknown line: ghost")]
+#[tokio::test]
+async fn an_exit_fed_by_a_line_that_is_not_there_changes_nothing(
+    #[case] fed: Vec<&str>,
+    #[case] reason: &str,
+) {
+    let s = store().await;
+    let built = factory(&s, &["One"]).await;
+    let first = built.lines[0].automation_id.clone();
+    let line_ids: Vec<String> = fed
+        .iter()
+        .map(|id| {
+            if *id == "first" {
+                first.clone()
+            } else {
+                (*id).to_owned()
+            }
+        })
+        .collect();
+    let broken = Exit {
+        line_ids,
+        ..exit(ExitKind::Merge, "Merge")
+    };
+
+    let err = s
+        .revise_factory(
+            &built.id,
+            "Renamed",
+            &[],
+            std::slice::from_ref(&broken),
+            &built.lines,
+            now(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(err.to_string().contains(reason), "{err}");
+    assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(built));
 }

@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::form::Form;
+use crate::links::check_links;
 use crate::router::Router;
 use crate::rows::{get, text, trusted};
 use crate::skill::Ref as SkillRef;
@@ -14,6 +15,7 @@ use crate::unit_journal::{Kind as RecordKind, Record};
 use crate::work::{
     Direction, Edit, Entry, EntryKind, Exit, ExitKind, Factory, FactoryStore, Handoff, Harness,
     Line, LineKind, Move, Place, Point, Removal, Revision, Unit, UnitFilter, UnitState, UnitStore,
+    check_feeds,
 };
 use chrono::{DateTime, Utc};
 
@@ -121,7 +123,7 @@ async fn insert_exits(
 ) -> Result<()> {
     for (position, exit) in (0_i32..).zip(exits) {
         sqlx::query(
-            "INSERT INTO factory_exits (id, factory_id, kind, name, position, line_id, harness, model, detached, x, y)
+            "INSERT INTO factory_exits (id, factory_id, kind, name, position, line_ids, harness, model, detached, x, y)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(&exit.id)
@@ -129,7 +131,7 @@ async fn insert_exits(
         .bind(exit.kind.as_str())
         .bind(&exit.name)
         .bind(position)
-        .bind(&exit.line_id)
+        .bind(line_ids_text(exit)?)
         .bind(exit.harness.map_or("", Harness::as_str))
         .bind(&exit.model)
         .bind(exit.detached)
@@ -244,7 +246,7 @@ impl PgStore {
     async fn exits_of(&self, factory_id: Option<&str>) -> Result<HashMap<String, Vec<Exit>>> {
         const C: &str = "list factory exits";
         let rows = sqlx::query(
-            "SELECT id, factory_id, kind, name, line_id, harness, model, detached, x, y FROM factory_exits
+            "SELECT id, factory_id, kind, name, line_ids, harness, model, detached, x, y FROM factory_exits
              WHERE $1 = '' OR factory_id = $1
              ORDER BY factory_id, position",
         )
@@ -263,7 +265,7 @@ impl PgStore {
                     id: get(row, "id", C)?,
                     kind,
                     name: get(row, "name", C)?,
-                    line_id: get(row, "line_id", C)?,
+                    line_ids: line_ids_of(row, C)?,
                     harness: harness_of(row, C)?
                         .or((kind == ExitKind::PullRequest).then_some(Harness::ClaudeCode)),
                     model: get(row, "model", C)?,
@@ -277,7 +279,7 @@ impl PgStore {
     async fn lines_of(&self, factory_id: Option<&str>) -> Result<HashMap<String, Vec<Line>>> {
         const C: &str = "list factory lines";
         let rows = sqlx::query(
-            "SELECT l.factory_id, l.automation_id, l.kind, l.body, l.harness, l.model, l.router, l.x, l.y,
+            "SELECT l.factory_id, l.automation_id, l.kind, l.body, l.harness, l.model, l.router, l.next, l.x, l.y,
                     COALESCE(NULLIF(l.name, ''), a.name, '') AS name
              FROM factory_lines l LEFT JOIN automations a ON a.id = l.automation_id
              WHERE $1 = '' OR l.factory_id = $1
@@ -325,6 +327,7 @@ impl PgStore {
                 model: get(row, "model", C)?,
                 router: router_of(row, C)?,
                 at: point(row, C)?,
+                next: next_of(row, C)?,
                 skills: line_skills,
             });
         }
@@ -525,6 +528,9 @@ impl UnitStore for PgStore {
 impl FactoryStore for PgStore {
     async fn create_factory(&self, factory: &Factory) -> Result<()> {
         const C: &str = "create factory";
+        check_links(&factory.lines).map_err(|err| Error::data(C, err.to_string()))?;
+        check_feeds(&factory.lines, &factory.entries, &factory.exits)
+            .map_err(|err| Error::data(C, err.to_string()))?;
         let mut tx = self.pool.begin().await.map_err(Error::query(C))?;
         let sql =
             format!("INSERT INTO factories ({FACTORY_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6)");
@@ -541,8 +547,8 @@ impl FactoryStore for PgStore {
         for (position, line) in (0_i32..).zip(&factory.lines) {
             sqlx::query(
                 "INSERT INTO factory_lines
-                     (factory_id, automation_id, position, kind, name, body, harness, model, router, x, y)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                     (factory_id, automation_id, position, kind, name, body, harness, model, router, x, y, next)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(&factory.id)
             .bind(&line.automation_id)
@@ -555,6 +561,7 @@ impl FactoryStore for PgStore {
             .bind(router_text(line)?)
             .bind(line.at.map(|p| p.x))
             .bind(line.at.map(|p| p.y))
+            .bind(next_text(line)?)
             .execute(&mut *tx)
             .await
             .map_err(Error::query(C))?;
@@ -575,6 +582,8 @@ impl FactoryStore for PgStore {
     ) -> Result<Revision> {
         let line_ids: Vec<&str> = lines.iter().map(|l| l.automation_id.as_str()).collect();
         const C: &str = "revise factory";
+        check_links(lines).map_err(|err| Error::data(C, err.to_string()))?;
+        check_feeds(lines, entries, exits).map_err(|err| Error::data(C, err.to_string()))?;
         let mut tx = self.pool.begin().await.map_err(Error::query(C))?;
         let renamed = sqlx::query("UPDATE factories SET name = $2, updated_at = $3 WHERE id = $1")
             .bind(id)
@@ -605,12 +614,13 @@ impl FactoryStore for PgStore {
         for (position, line) in (0_i32..).zip(lines) {
             sqlx::query(
                 "INSERT INTO factory_lines
-                     (factory_id, automation_id, position, kind, name, body, harness, model, router, x, y)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                     (factory_id, automation_id, position, kind, name, body, harness, model, router, x, y, next)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                  ON CONFLICT (factory_id, automation_id) DO UPDATE SET
                      position = EXCLUDED.position, kind = EXCLUDED.kind, name = EXCLUDED.name,
                      body = EXCLUDED.body, harness = EXCLUDED.harness, model = EXCLUDED.model,
-                     router = EXCLUDED.router, x = EXCLUDED.x, y = EXCLUDED.y",
+                     router = EXCLUDED.router, x = EXCLUDED.x, y = EXCLUDED.y,
+                     next = EXCLUDED.next",
             )
             .bind(id)
             .bind(&line.automation_id)
@@ -623,6 +633,7 @@ impl FactoryStore for PgStore {
             .bind(router_text(line)?)
             .bind(line.at.map(|p| p.x))
             .bind(line.at.map(|p| p.y))
+            .bind(next_text(line)?)
             .execute(&mut *tx)
             .await
             .map_err(Error::query(C))?;
@@ -755,6 +766,30 @@ fn form_of(row: &PgRow, context: &'static str) -> Result<Option<Form>> {
     serde_json::from_str(&raw)
         .map(Some)
         .map_err(Error::json(context))
+}
+
+fn line_ids_text(exit: &Exit) -> Result<String> {
+    serde_json::to_string(&exit.line_ids).map_err(Error::json("encode exit lines"))
+}
+
+fn line_ids_of(row: &PgRow, context: &'static str) -> Result<Vec<String>> {
+    let raw: String = get(row, "line_ids", context)?;
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(&raw).map_err(Error::json(context))
+}
+
+fn next_text(line: &Line) -> Result<String> {
+    serde_json::to_string(&line.next).map_err(Error::json("encode line links"))
+}
+
+fn next_of(row: &PgRow, context: &'static str) -> Result<Vec<String>> {
+    let raw: String = get(row, "next", context)?;
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(&raw).map_err(Error::json(context))
 }
 
 fn router_text(line: &Line) -> Result<String> {

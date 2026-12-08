@@ -58,8 +58,8 @@ const factory: Factory = {
 	entries: null,
 	exits: null,
 	lines: [
-		{ automation_id: 'a1', name: 'Development', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [] },
-		{ automation_id: 'a2', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [] }
+		{ automation_id: 'a1', name: 'Development', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] },
+		{ automation_id: 'a2', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] }
 	],
 	created_by: 'someone',
 	created_at: '2026-12-05T00:00:00Z',
@@ -150,8 +150,8 @@ describe('stations', () => {
 			entries: null,
 			exits: null,
 			lines: [
-				{ automation_id: 'a1', name: 'Development', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [skill] },
-				{ automation_id: 'a2', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: null }
+				{ automation_id: 'a1', name: 'Development', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, next: [], skills: [skill] },
+				{ automation_id: 'a2', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, next: [], skills: null }
 			]
 		};
 		expect(stations(withSkills, units).map((s) => s.skills)).toEqual([[skill], []]);
@@ -230,6 +230,7 @@ describe('isWorking', () => {
 		name: 'Triage',
 		kind,
 		skills: [],
+		next: [],
 		router: null,
 		harness: null,
 		model: '',

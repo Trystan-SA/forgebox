@@ -500,6 +500,7 @@ export interface FactoryLine {
 	harness: HarnessKind | null;
 	model: string;
 	router: Router | null;
+	next: string[];
 	skills: LineSkill[] | null;
 }
 
@@ -513,6 +514,7 @@ export interface LineRequest {
 	harness: HarnessKind | '';
 	model: string;
 	router?: Router;
+	next?: string[];
 }
 
 export interface Skill {
@@ -603,7 +605,7 @@ export interface FactoryExit {
 	id: string;
 	kind: ExitKind;
 	name: string;
-	line_id: string;
+	line_ids: string[];
 	detached: boolean;
 	harness: HarnessKind | null;
 	model: string;
@@ -645,7 +647,7 @@ export interface ExitRequest {
 	detached?: boolean;
 	harness?: HarnessKind;
 	model?: string;
-	line_id: string;
+	line_ids: string[];
 	x?: number;
 	y?: number;
 	id?: string;

@@ -7,6 +7,7 @@ mod github;
 mod github_pg;
 mod journal;
 mod journal_pg;
+mod links;
 mod migrate;
 mod project;
 mod project_pg;
@@ -38,6 +39,7 @@ pub use journal::{
 };
 #[cfg(feature = "mocks")]
 pub use journal::{MockApprovalStore, MockJournalStore, MockTaskQueue};
+pub use links::{LinkError, check_links};
 pub use migrate::MIGRATIONS;
 #[cfg(feature = "mocks")]
 pub use project::MockProjectStore;

@@ -1,4 +1,5 @@
 import type {
+	LineSkill,
 	Automation,
 	EntryForm,
 	EntryKind,
@@ -19,6 +20,7 @@ import type {
 
 import { cleanedForm, formProblem } from '#lib/work/form';
 import { keyOf } from '#lib/work/layout';
+import { linkRefusal, linkedLines, unlinkedLines, withoutLinksTo, type Refusal } from '#lib/work/links';
 import type { Edge } from '#lib/work/flow';
 import { cleanRouter, newRouter, withLinkCut as cutLink, withTargetAdded, routerProblem, withMode, withTargetsRemoved } from '#lib/work/router';
 
@@ -64,7 +66,7 @@ export function draftOf(factory: Factory): Draft {
 		name: factory.name,
 		entries: (factory.entries ?? []).map((e) => ({ ...e })),
 		exits: (factory.exits ?? []).map((e) => ({ ...e })),
-		lines: (factory.lines ?? []).map((l) => ({ ...l }))
+		lines: (factory.lines ?? []).map((l) => ({ ...l, next: [...(l.next ?? [])] }))
 	};
 }
 
@@ -81,7 +83,7 @@ export function withEntry(draft: Draft, kind: EntryKind, lineId = '', name = '')
 		kind,
 		name: name || kindLabel(kind),
 		line_id: lineId,
-		detached: false,
+		detached: lineId === '',
 		form: null,
 		at: null
 	};
@@ -116,18 +118,37 @@ export function withEntryDetached(draft: Draft, id: string): Draft {
 export function withExitDetached(draft: Draft, id: string): Draft {
 	return {
 		...draft,
-		exits: draft.exits.map((e) => (e.id === id ? { ...e, line_id: '', detached: true } : e))
+		exits: draft.exits.map((e) => (e.id === id ? { ...e, line_ids: [], detached: true } : e))
 	};
 }
 
 export function withExitTarget(draft: Draft, id: string, lineId: string): Draft {
 	return {
 		...draft,
-		exits: draft.exits.map((e) => (e.id === id ? { ...e, line_id: lineId, detached: false } : e))
+		exits: draft.exits.map((e) =>
+			e.id === id
+				? { ...e, line_ids: e.line_ids.includes(lineId) ? e.line_ids : [...e.line_ids, lineId], detached: false }
+				: e
+		)
+	};
+}
+
+export function withExitUnfed(draft: Draft, id: string, lineId: string): Draft {
+	return {
+		...draft,
+		exits: draft.exits.map((e) => {
+			if (e.id !== id) return e;
+			const line_ids = e.line_ids.filter((l) => l !== lineId);
+			return { ...e, line_ids, detached: line_ids.length === 0 };
+		})
 	};
 }
 
 export function withLink(draft: Draft, a: Moved, b: Moved): Draft | null {
+	if (a.kind === 'line' && b.kind === 'line') {
+		const lines = linkedLines(draft.lines, a.id, b.id);
+		return lines ? { ...draft, lines } : null;
+	}
 	const kinds = [a.kind, b.kind];
 	const line = a.kind === 'line' ? a : b.kind === 'line' ? b : null;
 	if (!line || kinds.filter((k) => k === 'line').length !== 1) return null;
@@ -159,10 +180,11 @@ export function relinkable(edge: Edge): LinkEnd[] {
 }
 
 export function removesLink(edge: Edge): boolean {
-	return edge.type === 'route' || edge.type === 'io';
+	return edge.type === 'route' || edge.type === 'io' || edge.type === 'chain';
 }
 
 export function withUnlink(draft: Draft, edge: Edge): Draft | null {
+	if (edge.type === 'chain') return withLineUnlinked(draft, edge.from.id, edge.to.id);
 	const end = relinkable(edge)[0];
 	return end ? withRelink(draft, edge, end, null) : null;
 }
@@ -172,14 +194,16 @@ export function withRelink(draft: Draft, edge: Edge, end: LinkEnd, drop: Moved |
 	if (edge.type === 'route') return routeRelinked(draft, edge, end, drop);
 	const moved = edge.from.kind === 'entry' ? edge.from : edge.to;
 	if (drop === null) {
-		return moved.kind === 'entry' ? withEntryDetached(draft, moved.id) : withExitDetached(draft, moved.id);
+		return moved.kind === 'entry'
+			? withEntryDetached(draft, moved.id)
+			: withExitUnfed(draft, moved.id, edge.from.id);
 	}
 	if (drop.kind !== 'line') return null;
 	const exists = draft.lines.some((l) => l.automation_id === drop.id);
 	if (!exists) return null;
 	return moved.kind === 'entry'
 		? withEntryTarget(draft, moved.id, drop.id)
-		: withExitTarget(draft, moved.id, drop.id);
+		: withExitTarget(withExitUnfed(draft, moved.id, edge.from.id), moved.id, drop.id);
 }
 
 function routeRelinked(draft: Draft, edge: Edge, end: LinkEnd, drop: Moved | null): Draft | null {
@@ -212,6 +236,12 @@ export function withRouterMode(draft: Draft, id: string, mode: RouterMode): Draf
 	};
 }
 
+function exitWithout(exit: FactoryExit, lines: Set<string>): FactoryExit {
+	if (!exit.line_ids.some((l) => lines.has(l))) return exit;
+	const line_ids = exit.line_ids.filter((l) => !lines.has(l));
+	return { ...exit, line_ids, detached: line_ids.length === 0 };
+}
+
 export function withoutNodes(draft: Draft, nodes: Moved[]): Draft {
 	const ids = (kind: Moved['kind']) => new Set(nodes.filter((n) => n.kind === kind).map((n) => n.id));
 	const lines = ids('line');
@@ -224,7 +254,7 @@ export function withoutNodes(draft: Draft, nodes: Moved[]): Draft {
 			.map((e) => (lines.has(e.line_id) ? { ...e, line_id: '' } : e)),
 		exits: draft.exits
 			.filter((e) => !exits.has(e.id))
-			.map((e) => (lines.has(e.line_id) ? { ...e, line_id: '' } : e)),
+				.map((e) => exitWithout(e, lines)),
 		lines: draft.lines.filter((l) => !lines.has(l.automation_id)).map((l) => forgetting(l, [...lines]))
 	};
 }
@@ -257,8 +287,8 @@ export function withExit(draft: Draft, kind: ExitKind, lineId = '', name = ''): 
 		id: nextFreshId(draft.exits),
 		kind,
 		name: name || kindLabel(kind),
-		line_id: lineId,
-		detached: false,
+		line_ids: lineId === '' ? [] : [lineId],
+		detached: lineId === '',
 		harness: kind === 'pull_request' ? DEFAULT_HARNESS : null,
 		model: '',
 		at: null
@@ -311,6 +341,7 @@ export function withLine(draft: Draft, automation: Automation): Draft {
 		model: '',
 		router: null,
 		at: null,
+		next: [],
 		skills: []
 	};
 	return { ...draft, lines: [...draft.lines, line] };
@@ -330,6 +361,7 @@ export function withCustomLine(draft: Draft, kind: 'script' | 'agent' | 'router'
 		model: '',
 		router: kind === 'router' ? newRouter() : null,
 		at: null,
+		next: [],
 		skills: []
 	};
 	return { ...draft, lines: [...draft.lines, line] };
@@ -384,42 +416,24 @@ export function withoutLine(draft: Draft, automationId: string): Draft {
 	return {
 		...draft,
 		entries: draft.entries.map((e) => (e.line_id === automationId ? { ...e, line_id: '' } : e)),
-		exits: draft.exits.map((e) => (e.line_id === automationId ? { ...e, line_id: '' } : e)),
-		lines: draft.lines.filter((l) => l.automation_id !== automationId).map((l) => forgetting(l, [automationId]))
+		exits: draft.exits.map((e) => exitWithout(e, new Set([automationId]))),
+		lines: withoutLinksTo(draft.lines, automationId)
+			.filter((l) => l.automation_id !== automationId)
+			.map((l) => forgetting(l, [automationId]))
 	};
 }
 
-export function withLineDropped(draft: Draft, automationId: string, at: Spot, spots: Record<string, Spot>): Draft {
-	const moved = withMoved(draft, { kind: 'line', id: automationId }, at);
-	const dropped = moved.lines.find((l) => l.automation_id === automationId);
-	if (!dropped) return moved;
-	const others = moved.lines.filter((l) => l.automation_id !== automationId);
-	const before = others.filter((l) => {
-		const spot = spots[keyOf('line', l.automation_id)];
-		return spot !== undefined && spot.x < at.x;
-	}).length;
-	const lines = [...others.slice(0, before), dropped, ...others.slice(before)];
-	return { ...moved, lines };
+export function lineLinkRefusal(draft: Draft, from: string, to: string): Refusal | null {
+	return linkRefusal(draft.lines, from, to);
 }
 
-export function withLineMoved(
-	draft: Draft,
-	automationId: string,
-	step: -1 | 1,
-	spots: Record<string, Spot> = {}
-): Draft {
-	const from = draft.lines.findIndex((l) => l.automation_id === automationId);
-	const to = from + step;
-	if (from < 0 || to < 0 || to >= draft.lines.length) return draft;
-	const lines = [...draft.lines];
-	const here = spots[keyOf('line', lines[from].automation_id)];
-	const there = spots[keyOf('line', lines[to].automation_id)];
-	[lines[from], lines[to]] = [lines[to], lines[from]];
-	if (here && there) {
-		lines[from] = { ...lines[from], at: { ...here } };
-		lines[to] = { ...lines[to], at: { ...there } };
-	}
-	return { ...draft, lines };
+export function withLineLinked(draft: Draft, from: string, to: string): Draft {
+	const lines = linkedLines(draft.lines, from, to);
+	return lines ? { ...draft, lines } : draft;
+}
+
+export function withLineUnlinked(draft: Draft, from: string, to: string): Draft {
+	return { ...draft, lines: unlinkedLines(draft.lines, from, to) };
 }
 
 export function withLineChained(draft: Draft, anchorId: string, id: string): Draft {
@@ -434,9 +448,7 @@ export function withLineChained(draft: Draft, anchorId: string, id: string): Dra
 			)
 		};
 	}
-	const rest = draft.lines.filter((l) => l.automation_id !== id);
-	const at = rest.findIndex((l) => l.automation_id === anchorId) + 1;
-	return { ...draft, lines: [...rest.slice(0, at), line, ...rest.slice(at)] };
+	return withLineLinked(draft, anchorId, id);
 }
 
 export function addable(draft: Draft, automations: Automation[]): Automation[] {
@@ -474,7 +486,7 @@ export function canSave(draft: Draft): boolean {
 }
 
 function lineShape(l: FactoryLine) {
-	return [l.automation_id, l.kind, l.name, l.body, l.harness, l.model, l.router, l.at?.x ?? null, l.at?.y ?? null];
+	return [l.automation_id, l.kind, l.name, l.body, l.harness, l.model, l.router, l.at?.x ?? null, l.at?.y ?? null, l.next];
 }
 
 function spotRequest(at: Spot | null): { x?: number; y?: number } {
@@ -486,7 +498,7 @@ function usesAgent(l: FactoryLine): boolean {
 }
 
 function lineRequest(l: FactoryLine): string | LineRequest {
-	if (l.kind === 'workflow' && !l.at) return l.automation_id;
+	if (l.kind === 'workflow' && !l.at && l.next.length === 0) return l.automation_id;
 	return {
 		...spotRequest(l.at),
 		id: l.automation_id,
@@ -495,6 +507,7 @@ function lineRequest(l: FactoryLine): string | LineRequest {
 		body: l.body,
 		harness: usesAgent(l) ? (l.harness ?? '') : '',
 		model: usesAgent(l) ? l.model : '',
+		...(l.next.length > 0 ? { next: l.next } : {}),
 		...(l.kind === 'router' && l.router ? { router: cleanRouter(l.router) } : {})
 	};
 }
@@ -528,12 +541,37 @@ export function requestOf(draft: Draft): ReviseFactoryRequest {
 				...(isFresh(e) ? {} : { id: e.id }),
 				kind: e.kind,
 				name: e.name.trim(),
-				line_id: e.line_id,
+				line_ids: e.line_ids,
 				...(e.detached ? { detached: true } : {}),
 				...(e.kind === 'pull_request' && e.harness ? { harness: e.harness, model: e.model } : {}),
 				...spotRequest(e.at)
 			})
 		),
 		lines: draft.lines.map(lineRequest)
+	};
+}
+
+type Picked = { kind: 'entry' | 'exit' | 'line'; id: string };
+
+function idsOf(draft: Draft, kind: Picked['kind']): string[] {
+	if (kind === 'entry') return draft.entries.map((e) => e.id);
+	if (kind === 'exit') return draft.exits.map((e) => e.id);
+	return draft.lines.map((l) => l.automation_id);
+}
+
+export function remapped<T extends Picked>(picks: T[], from: Draft, to: Draft): T[] {
+	return picks.flatMap((pick) => {
+		const before = idsOf(from, pick.kind);
+		const after = idsOf(to, pick.kind);
+		const at = before.indexOf(pick.id);
+		if (at < 0 || before.length !== after.length) return [];
+		return [{ ...pick, id: after[at] }];
+	});
+}
+
+export function withLineSkills(draft: Draft, lineId: string, skills: LineSkill[]): Draft {
+	return {
+		...draft,
+		lines: draft.lines.map((l) => (l.automation_id === lineId ? { ...l, skills } : l))
 	};
 }

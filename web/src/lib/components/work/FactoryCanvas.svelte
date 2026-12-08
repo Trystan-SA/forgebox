@@ -74,7 +74,6 @@
 	let anchor: Pan | null = null;
 	let box = $state<Box | null>(null);
 
-	const moved = $derived(pan.x !== home.x || pan.y !== home.y);
 	const categories = $derived(menuOrigin ? categoriesFor(menuOrigin.from.kind, menuOrigin.side) : null);
 	const options = $derived(
 		categories ? choices(addable).filter((c) => categories.includes(c.group)) : choices(addable)
@@ -303,11 +302,6 @@
 		<Minimap {nodes} {viewport} view={{ width: viewWidth, height: viewHeight }} onpan={jump} />
 	{/if}
 
-	{#if moved}
-		<button type="button" class="canvas__recenter" onclick={() => (pan = { ...home })}>
-			Recenter
-		</button>
-	{/if}
 </div>
 
 {#if menuAt}
@@ -469,17 +463,5 @@
 			color: $neutral-500;
 		}
 
-		&__recenter {
-			@include btn;
-			position: absolute;
-			right: $space-3;
-			top: $space-3;
-			color: $neutral-700;
-			background: $neutral-0;
-			border: 1px solid $neutral-300;
-			box-shadow: $shadow-sm;
-
-			&:hover:not(:disabled) { background: $neutral-100; }
-		}
 	}
 </style>

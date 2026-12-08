@@ -255,7 +255,9 @@ export function withoutNodes(draft: Draft, nodes: Moved[]): Draft {
 		exits: draft.exits
 			.filter((e) => !exits.has(e.id))
 				.map((e) => exitWithout(e, lines)),
-		lines: draft.lines.filter((l) => !lines.has(l.automation_id)).map((l) => forgetting(l, [...lines]))
+		lines: [...lines].reduce((all, id) => withoutLinksTo(all, id), draft.lines)
+			.filter((l) => !lines.has(l.automation_id))
+			.map((l) => forgetting(l, [...lines]))
 	};
 }
 
@@ -573,5 +575,39 @@ export function withLineSkills(draft: Draft, lineId: string, skills: LineSkill[]
 	return {
 		...draft,
 		lines: draft.lines.map((l) => (l.automation_id === lineId ? { ...l, skills } : l))
+	};
+}
+
+function idMap(from: { id: string }[], to: { id: string }[]): Map<string, string> {
+	const map = new Map<string, string>();
+	if (from.length !== to.length) return map;
+	from.forEach((node, index) => map.set(node.id, to[index].id));
+	return map;
+}
+
+export function rebased(current: Draft, sent: Draft, saved: Draft): Draft {
+	const entries = idMap(sent.entries, saved.entries);
+	const exits = idMap(sent.exits, saved.exits);
+	const lines = idMap(
+		sent.lines.map((l) => ({ id: l.automation_id })),
+		saved.lines.map((l) => ({ id: l.automation_id }))
+	);
+	const line = (id: string) => lines.get(id) ?? id;
+	return {
+		...current,
+		entries: current.entries.map((e) => ({ ...e, id: entries.get(e.id) ?? e.id, line_id: line(e.line_id) })),
+		exits: current.exits.map((e) => ({ ...e, id: exits.get(e.id) ?? e.id, line_ids: e.line_ids.map(line) })),
+		lines: current.lines.map((l) => ({
+			...l,
+			automation_id: line(l.automation_id),
+			next: l.next.map(line),
+			router: l.router
+				? {
+						...l.router,
+						routes: l.router.routes.map((r) => ({ ...r, to: r.to.map(line) })),
+						otherwise: l.router.otherwise.map(line)
+					}
+				: null
+		}))
 	};
 }

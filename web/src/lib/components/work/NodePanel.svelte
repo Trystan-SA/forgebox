@@ -556,11 +556,6 @@
 			}
 		}
 
-		&__row {
-			display: flex;
-			gap: $space-2;
-		}
-
 		&__problem {
 			font-size: $text-xs;
 			color: $error-700;

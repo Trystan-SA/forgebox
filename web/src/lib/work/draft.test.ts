@@ -29,6 +29,7 @@ import {
 	withoutNodes,
 	removable,
 	remapped,
+	rebased,
 	withLineSkills,
 	withMoved,
 	withCustomLine,
@@ -463,6 +464,12 @@ describe('removing several nodes', () => {
 		expect(draft.exits.map((e) => e.line_ids)).toEqual([[]]);
 		expect(draft.entries).toHaveLength(1);
 		expect(draft.exits).toHaveLength(1);
+	});
+
+	it('forgets the removed lines in the next of the others', () => {
+		const linked = withLineLinked(withLineLinked(draftOf(factory), 'a1', 'a2'), 'a3', 'a2');
+		const draft = withoutNodes(linked, [{ kind: 'line', id: 'a2' }]);
+		expect(draft.lines.map((l) => [l.automation_id, l.next])).toEqual([['a1', []], ['a3', []]]);
 	});
 
 	it('keeps back the lines that hold units', () => {
@@ -907,5 +914,52 @@ describe('an exit fed by several lines', () => {
 
 	it('sends line_ids in the request', () => {
 		expect(requestOf(withExitTarget(base, 'x1', 'a2')).exits[0]).toMatchObject({ line_ids: ['a1', 'a2'] });
+	});
+});
+
+describe('rebased', () => {
+	const entryAt = (id: string, line: string) => ({ id, kind: 'manual', name: id, line_id: line, detached: false, form: null, at: null }) as never;
+	const exitAt = (id: string, lines: string[]) =>
+		({ id, kind: 'merge', name: id, line_ids: lines, detached: lines.length === 0, harness: null, model: '', at: null }) as never;
+	const lineAt = (id: string, next: string[], router: unknown = null) =>
+		({ automation_id: id, name: id, kind: 'agent', body: '', harness: null, model: '', router, at: null, next, skills: [] }) as never;
+	const make = (entries: unknown[], exits: unknown[], lines: unknown[]) =>
+		({ name: 'f', entries, exits, lines }) as never as Parameters<typeof rebased>[0];
+
+	const sent = make([entryAt('new:1', 'new:2')], [exitAt('new:1', ['new:3'])], [lineAt('new:2', ['new:3']), lineAt('new:3', [])]);
+	const saved = make([entryAt('e9', 'l2')], [exitAt('x9', ['l3'])], [lineAt('l2', ['l3']), lineAt('l3', [])]);
+
+	it('gives the stored ids to a draft edited while the save ran, keeping the edit', () => {
+		const edited = withLineLinked(
+			{ ...sent, name: 'renamed', lines: sent.lines.map((l) => ({ ...l })) },
+			'new:3',
+			'new:3'
+		);
+		const current = { ...edited, name: 'renamed' };
+		const next = rebased(current, sent, saved);
+		expect(next.name).toBe('renamed');
+		expect(next.entries.map((e) => [e.id, e.line_id])).toEqual([['e9', 'l2']]);
+		expect(next.exits.map((e) => [e.id, e.line_ids])).toEqual([['x9', ['l3']]]);
+		expect(next.lines.map((l) => [l.automation_id, l.next])).toEqual([['l2', ['l3']], ['l3', []]]);
+	});
+
+	it('rewrites the targets of a router', () => {
+		const router = { mode: 'rules', routes: [{ name: 'r', when: '', condition: null, to: ['new:3'], keep: [] }], otherwise: ['new:2'] };
+		const withRouter = make([], [], [lineAt('new:2', []), lineAt('new:3', [], router)]);
+		const stored = make([], [], [lineAt('l2', []), lineAt('l3', [])]);
+		const next = rebased(withRouter, withRouter, stored);
+		expect(next.lines[1].router?.routes[0].to).toEqual(['l3']);
+		expect(next.lines[1].router?.otherwise).toEqual(['l2']);
+	});
+
+	it('keeps a node added after the save started, with its own fresh id', () => {
+		const current = { ...sent, entries: [...sent.entries, entryAt('new:2', '')] };
+		const next = rebased(current, sent, saved);
+		expect(next.entries.map((e) => e.id)).toEqual(['e9', 'new:2']);
+	});
+
+	it('leaves the draft alone when the counts differ', () => {
+		const other = make([], [], []);
+		expect(rebased(sent, sent, other)).toEqual(sent);
 	});
 });

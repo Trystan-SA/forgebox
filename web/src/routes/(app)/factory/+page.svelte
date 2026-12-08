@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Automation, EntryForm, FormUpload, HarnessInfo, HarnessKind, Router, RouterMode, EntryKind, ExitKind, Factory, LineSkill, Skill, Unit } from '#lib/api/types';
 	import {
@@ -25,6 +25,7 @@
 		canSave,
 		draftOf,
 		remapped,
+		rebased,
 		withLineSkills,
 		holdsUnits,
 		isBlank,
@@ -386,19 +387,21 @@
 		selection = [];
 	}
 
+	beforeNavigate(({ cancel }) => {
+		if (unsaved && !window.confirm('Discard unsaved changes?')) cancel();
+	});
+
 	async function persist() {
 		if (!factory || !draft || !savable) return;
-		const sent = draft;
+		const sent = $state.snapshot(draft);
 		const sentJson = JSON.stringify(sent);
 		saving = true;
 		try {
 			const saved = await reviseFactory(factory.id, requestOf(sent));
 			factoryStore.factories = factories.map((f) => (f.id === saved.id ? saved : f));
-			if (JSON.stringify(draft) === sentJson) {
-				const next = draftOf(saved);
-				selection = remapped(selection, sent, next);
-				draft = next;
-			}
+			const stored = draftOf(saved);
+			selection = remapped(selection, sent, stored);
+			draft = JSON.stringify(draft) === sentJson ? stored : rebased(draft, sent, stored);
 		} catch (err) {
 			pushToast(failureMessage('Factory not saved', err), 'error', 5000);
 		} finally {
@@ -639,7 +642,7 @@
 	}
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} onbeforeunload={(event) => unsaved && event.preventDefault()} />
 
 <div class="factory">
 	{#if loading}

@@ -99,6 +99,7 @@ fn factory(id: &str) -> Factory {
             automation_id: LINE.to_owned(),
             name: "Review".to_owned(),
             skills: Vec::new(),
+            next: Vec::new(),
         }],
         created_by: ME.to_owned(),
         created_at: now,
@@ -648,8 +649,8 @@ async fn factories_are_created_listed_read_and_deleted() {
     assert_eq!(
         created["lines"],
         json!([
-            {"automation_id": "a2", "name": "Review", "kind": "workflow", "body": "", "harness": null, "model": "", "router": null, "at": null, "skills": []},
-            {"automation_id": "a1", "name": "Ticket validation", "kind": "workflow", "body": "", "harness": null, "model": "", "router": null, "at": null, "skills": []},
+            {"automation_id": "a2", "name": "Review", "kind": "workflow", "body": "", "harness": null, "model": "", "router": null, "at": null, "next": [], "skills": []},
+            {"automation_id": "a1", "name": "Ticket validation", "kind": "workflow", "body": "", "harness": null, "model": "", "router": null, "at": null, "next": [], "skills": []},
         ])
     );
     assert!(created["created_at"].is_string());
@@ -879,28 +880,120 @@ async fn nodes_come_back_where_they_were_placed_within_bounds() {
 }
 
 #[tokio::test]
-async fn an_exit_names_the_line_that_feeds_it_and_the_line_must_be_listed() {
+async fn an_exit_names_the_lines_that_feed_it_and_they_must_be_listed() {
     let app = seeded(Vec::new());
     app.store.lock().automations = vec![automation(LINE, "Review"), automation("a2", "Code")];
     let created = post(
         &app,
         "/api/v1/factories",
         json!({"project_id": PROJECT, "name": "F", "lines": [LINE, "a2"],
-            "exits": [{"kind": "merge", "name": "Merge", "line_id": LINE}]}),
+            "exits": [{"kind": "merge", "name": "Merge", "line_ids": ["a2", LINE]}]}),
     )
     .await;
-    assert_eq!(created.status, StatusCode::CREATED);
-    assert_eq!(created.json()["exits"][0]["line_id"], LINE);
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    let body = created.json();
+    assert_eq!(body["exits"][0]["line_ids"], json!(["a2", LINE]));
+    assert!(body["exits"][0].get("line_id").is_none());
+    let id = body["id"].as_str().unwrap();
+    let read = get(&app, &format!("/api/v1/factories/{id}")).await;
+    assert_eq!(read.json(), body);
 
     let refused = post(
         &app,
         "/api/v1/factories",
         json!({"project_id": PROJECT, "name": "F", "lines": [LINE],
-            "exits": [{"kind": "merge", "name": "Merge", "line_id": "a2"}]}),
+            "exits": [{"kind": "merge", "name": "Merge", "line_ids": [LINE, "a2"]}]}),
     )
     .await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-    assert_eq!(refused.error(), "exit is fed by an unknown line: a2");
+    assert_eq!(refused.error(), "exit feeds an unknown line: a2");
+}
+
+#[rstest]
+#[case(json!({"line_id": LINE}), json!([LINE]))]
+#[case(json!({"line_id": ""}), json!([]))]
+#[case(json!({"line_id": null}), json!([]))]
+#[case(json!({}), json!([]))]
+#[case(json!({"line_ids": null, "line_id": LINE}), json!([LINE]))]
+#[case(json!({"line_ids": [], "line_id": LINE}), json!([]))]
+#[case(json!({"line_ids": ["a2"], "line_id": LINE}), json!(["a2"]))]
+#[tokio::test]
+async fn an_exit_still_reads_the_single_line_it_used_to_name(
+    #[case] feed: Value,
+    #[case] expected: Value,
+) {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review"), automation("a2", "Code")];
+    let mut exit = json!({"kind": "merge", "name": "Merge"});
+    for (key, value) in feed.as_object().unwrap() {
+        exit[key] = value.clone();
+    }
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [LINE, "a2"], "exits": [exit]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    assert_eq!(created.json()["exits"][0]["line_ids"], expected);
+}
+
+#[rstest]
+#[case(json!({"line_ids": [LINE, LINE]}), "exit feeds a line twice: a1")]
+#[case(json!({"line_ids": [LINE], "detached": true}), "an exit cannot be disconnected and fed by a line")]
+#[case(json!({"line_id": LINE, "detached": true}), "an exit cannot be disconnected and fed by a line")]
+#[case(json!({"line_ids": ["ghost"]}), "exit feeds an unknown line: ghost")]
+#[tokio::test]
+async fn an_exit_fed_in_a_way_the_rules_refuse_is_a_bad_request(
+    #[case] feed: Value,
+    #[case] error: &str,
+) {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review")];
+    let mut exit = json!({"kind": "merge", "name": "Merge"});
+    for (key, value) in feed.as_object().unwrap() {
+        exit[key] = value.clone();
+    }
+    let reply = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [LINE], "exits": [exit.clone()]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), error);
+    let before = app.work.lock().factories.clone();
+    let revised = put(
+        &app,
+        &format!("/api/v1/factories/{FACTORY}"),
+        json!({"name": "F", "lines": [LINE], "exits": [exit]}),
+    )
+    .await;
+    assert_eq!(revised.status, StatusCode::BAD_REQUEST);
+    assert_eq!(revised.error(), error);
+    assert_eq!(app.work.lock().factories, before);
+}
+
+#[tokio::test]
+async fn an_exit_fed_by_new_lines_follows_the_ids_the_server_gives() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation(LINE, "Review")];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "lines": [
+            LINE,
+            {"id": "new:1", "kind": "script", "name": "Lint", "body": "make lint"},
+            {"id": "new:2", "kind": "script", "name": "Fix", "body": "make fix"}
+        ], "exits": [{"kind": "merge", "name": "Merge", "line_ids": ["new:2", LINE, "new:1"]}]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    let body = created.json();
+    let lint = body["lines"][1]["automation_id"].as_str().unwrap();
+    let fix = body["lines"][2]["automation_id"].as_str().unwrap();
+    assert_ne!(lint, "new:1");
+    assert_eq!(body["exits"][0]["line_ids"], json!([fix, LINE, lint]));
 }
 
 #[tokio::test]
@@ -925,7 +1018,7 @@ async fn exits_are_stored_in_order_and_checked_like_entries() {
     assert!(!id.is_empty());
     assert_eq!(
         exits[1],
-        json!({"id": id, "kind": "message", "name": "Tell the team", "line_id": "", "detached": false, "harness": null, "model": "", "at": null})
+        json!({"id": id, "kind": "message", "name": "Tell the team", "line_ids": [], "detached": false, "harness": null, "model": "", "at": null})
     );
 
     let revised = put(
@@ -1724,4 +1817,95 @@ async fn a_node_cannot_be_disconnected_and_fed(
     .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error(), error);
+}
+
+fn linked_request(lines: Value) -> Value {
+    json!({"project_id": PROJECT, "name": "Linked", "lines": lines})
+}
+
+#[tokio::test]
+async fn the_links_of_a_line_are_stored_and_read_back() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![
+        automation("a1", "One"),
+        automation("a2", "Two"),
+        automation("a3", "Three"),
+    ];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        linked_request(
+            json!([{"id": "a1", "next": ["a2", "a3"]}, {"id": "a2", "next": ["a3"]}, "a3"]),
+        ),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    let body = created.json();
+    assert_eq!(body["lines"][0]["next"], json!(["a2", "a3"]));
+    assert_eq!(body["lines"][1]["next"], json!(["a3"]));
+    assert_eq!(body["lines"][2]["next"], json!([]));
+    let id = body["id"].as_str().unwrap();
+    let read = get(&app, &format!("/api/v1/factories/{id}")).await;
+    assert_eq!(read.json(), body);
+    let revised = put(
+        &app,
+        &format!("/api/v1/factories/{id}"),
+        json!({"name": "Linked", "lines": ["a1", {"id": "a2", "next": ["a1"]}, "a3"]}),
+    )
+    .await;
+    assert_eq!(revised.status, StatusCode::OK, "{}", revised.error());
+    assert_eq!(revised.json()["lines"][0]["next"], json!([]));
+    assert_eq!(revised.json()["lines"][1]["next"], json!(["a1"]));
+}
+
+#[rstest]
+#[case(json!([{"id": "a1", "next": ["ghost"]}, "a2"]), "line links to an unknown line: ghost")]
+#[case(json!([{"id": "a1", "next": ["a1"]}, "a2"]), "line links to itself: a1")]
+#[case(json!([{"id": "a1", "next": ["a2", "a2"]}, "a2"]), "line links twice: a2")]
+#[case(json!([{"id": "a1", "next": ["a2"]}, {"id": "a2", "next": ["a1"]}]), "links make a cycle: a1")]
+#[case(json!([{"id": "new:r", "kind": "router", "name": "R", "next": ["a1"], "router": {"mode": "json", "routes": [], "otherwise": ["a1"]}}, "a1"]), "a router leads by its routes: ")]
+#[tokio::test]
+async fn links_that_break_a_rule_are_refused_before_anything_is_stored(
+    #[case] lines: Value,
+    #[case] error: &str,
+) {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation("a1", "One"), automation("a2", "Two")];
+    let before = app.work.lock().factories.clone();
+    let created = post(&app, "/api/v1/factories", linked_request(lines.clone())).await;
+    assert_eq!(created.status, StatusCode::BAD_REQUEST);
+    assert!(created.error().starts_with(error), "{}", created.error());
+    let revised = put(
+        &app,
+        &format!("/api/v1/factories/{FACTORY}"),
+        json!({"name": "Linked", "lines": lines}),
+    )
+    .await;
+    assert_eq!(revised.status, StatusCode::BAD_REQUEST);
+    assert!(revised.error().starts_with(error), "{}", revised.error());
+    assert_eq!(app.work.lock().factories, before);
+}
+
+#[tokio::test]
+async fn a_link_to_a_new_line_follows_the_id_the_server_gives() {
+    let app = seeded(Vec::new());
+    app.store.lock().automations = vec![automation("a1", "One")];
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        linked_request(json!([
+            {"id": "a1", "next": ["new:1", "new:2"]},
+            {"id": "new:1", "kind": "script", "name": "Lint", "body": "make lint", "next": ["new:2"]},
+            {"id": "new:2", "kind": "script", "name": "Fix", "body": "make fix"}
+        ])),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    let lines = created.json()["lines"].clone();
+    let lint = lines[1]["automation_id"].as_str().unwrap();
+    let fix = lines[2]["automation_id"].as_str().unwrap();
+    assert_ne!(lint, "new:1");
+    assert_eq!(lines[0]["next"], json!([lint, fix]));
+    assert_eq!(lines[1]["next"], json!([fix]));
+    assert_eq!(lines[2]["next"], json!([]));
 }

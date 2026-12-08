@@ -85,8 +85,8 @@ describe('usageOf', () => {
 			entries: null,
 			exits: null,
 			lines: [
-				{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [{ id: 'id-pr-review', name: 'pr-review', description: '' }] },
-				{ automation_id: 'a2', name: 'Develop', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: null }
+				{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, next: [], skills: [{ id: 'id-pr-review', name: 'pr-review', description: '' }] },
+				{ automation_id: 'a2', name: 'Develop', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, next: [], skills: null }
 			]
 		},
 		{ id: 'f2', project_id: 'p1', name: 'Empty', created_by: '', created_at: '', updated_at: '', entries: null, exits: null, lines: null }
@@ -114,7 +114,7 @@ describe('placesOf', () => {
 			updated_at: '',
 			entries: null,
 			exits: null,
-			lines: [{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: null }]
+			lines: [{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, next: [], skills: null }]
 		}
 	];
 

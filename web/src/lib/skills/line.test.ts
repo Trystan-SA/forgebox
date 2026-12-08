@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Skill } from '#lib/api/types';
-import { ids, lineSkillsOf, withSkill, withoutSkill } from './line';
+import { count, ids, knowing, lineSkillsOf, withSkill, withoutSkill } from './line';
 
 const skill = (id: string): Skill => ({
 	id,
@@ -40,5 +40,31 @@ describe('line skills', () => {
 			{ id: 'b', name: 'name-b', description: 'about b' },
 			{ id: 'a', name: 'name-a', description: 'about a' }
 		]);
+	});
+});
+
+describe('knowing', () => {
+	it.each<[string[], string, string[]]>([
+		[[], 'a', ['a']],
+		[['a'], 'b', ['a', 'b']],
+		[['a', 'b'], 'a', ['a', 'b']]
+	])('known %j and created %s give %j', (known, created, expected) => {
+		expect(knowing(known.map(skill), skill(created)).map((s) => s.id)).toEqual(expected);
+	});
+
+	it('keeps the stored version of a skill already known', () => {
+		const stored = { ...skill('a'), description: 'stored' };
+		expect(knowing([stored], skill('a'))).toEqual([stored]);
+	});
+});
+
+describe('count', () => {
+	it.each<[number, string | null]>([
+		[0, null],
+		[1, '1 skill'],
+		[2, '2 skills'],
+		[12, '12 skills']
+	])('labels %i as %j', (n, label) => {
+		expect(count(Array.from({ length: n }, (_, i) => ({ id: `${i}` })))).toBe(label);
 	});
 });

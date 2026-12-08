@@ -10,7 +10,8 @@ const line = (id: string, at: FactoryLine['at'] = null): FactoryLine => ({
 	body: '',
 	harness: null, model: '', router: null,
 	at,
-	skills: []
+	skills: [],
+	next: []
 });
 const entry = (id: string, line_id = '', at: FactoryEntry['at'] = null): FactoryEntry => ({
 	id,
@@ -25,7 +26,7 @@ const exit = (id: string, line_id = '', at: FactoryExit['at'] = null): FactoryEx
 	id,
 	kind: 'merge',
 	name: id,
-	line_id,
+	line_ids: line_id === '' ? [] : [line_id],
 	detached: false,
 	harness: null,
 	model: '',
@@ -192,10 +193,10 @@ describe('grid alignment', () => {
 				{ id: 'e1', kind: 'sentry', name: 'a', line_id: 'a1', detached: false, form: null, at: null },
 				{ id: 'e2', kind: 'manual', name: 'b', line_id: 'a1', detached: false, form: null, at: null }
 			],
-			[{ id: 'x1', kind: 'merge', name: 'm', line_id: 'a2', detached: false, harness: null, model: '', at: null }],
+			[{ id: 'x1', kind: 'merge', name: 'm', line_ids: ['a2'], detached: false, harness: null, model: '', at: null }],
 			[
-				{ automation_id: 'a1', name: 'A', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [] },
-				{ automation_id: 'a2', name: 'B', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [] }
+				{ automation_id: 'a1', name: 'A', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] },
+				{ automation_id: 'a2', name: 'B', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] }
 			]
 		);
 		for (const spot of Object.values(spots)) {
@@ -208,7 +209,7 @@ describe('grid alignment', () => {
 		const spots = layoutOf(
 			[{ id: 'e1', kind: 'sentry', name: 'a', line_id: 'a1', detached: false, form: null, at: null }],
 			[],
-			[{ automation_id: 'a1', name: 'A', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [] }]
+			[{ automation_id: 'a1', name: 'A', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] }]
 		);
 		const gap = spots[keyOf('line', 'a1')].y - (spots[keyOf('entry', 'e1')].y + SIZE.entry.h);
 		expect(gap).toBeGreaterThan(0);

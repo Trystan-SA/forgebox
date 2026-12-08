@@ -82,6 +82,7 @@ fn factory() -> Factory {
             automation_id: LINE.to_owned(),
             name: "Review".to_owned(),
             skills: Vec::new(),
+            next: Vec::new(),
         }],
         created_by: ME.to_owned(),
         created_at: now,

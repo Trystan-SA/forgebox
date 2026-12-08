@@ -12,6 +12,7 @@
 		unshareSkill,
 		updateSkill
 	} from '#lib/api/client';
+	import MarkdownField from '#lib/components/MarkdownField.svelte';
 	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
@@ -205,15 +206,18 @@
 				</div>
 
 				<div class="editor__field">
-					<label for="skill-instructions">Instructions</label>
-					<textarea
-						id="skill-instructions"
-						rows="10"
-						aria-invalid={errors.instructions ? 'true' : undefined}
-						aria-describedby={errors.instructions ? 'skill-instructions-error' : undefined}
-						bind:value={instructions}
-						oninput={() => edit('instructions')}
-					></textarea>
+						<MarkdownField
+							id="skill-instructions"
+							label="Instructions"
+							rows={10}
+							value={instructions}
+							invalid={Boolean(errors.instructions)}
+							describedby={errors.instructions ? 'skill-instructions-error' : undefined}
+							onchange={(text) => {
+								instructions = text;
+								edit('instructions');
+							}}
+						/>
 					{#if errors.instructions}
 						<p class="editor__error" id="skill-instructions-error" role="alert">{errors.instructions}</p>
 					{/if}
@@ -363,19 +367,10 @@
 				color: $neutral-700;
 			}
 
-			input,
-			textarea {
-				@include input-base;
-			}
+			input { @include input-base; }
 
-			textarea {
-				resize: vertical;
-				font-family: $font-mono;
-				font-size: $text-sm;
-			}
 
-			input[aria-invalid='true'],
-			textarea[aria-invalid='true'] {
+			input[aria-invalid='true'] {
 				border-color: $error-600;
 			}
 		}

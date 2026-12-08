@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { isWorking, stateLabel, type Station } from '#lib/work/units';
+	import { count } from '#lib/skills/line';
 	import type { FactoryEntry, FactoryExit, HarnessInfo, HarnessKind } from '#lib/api/types';
 	import { agentOf } from '#lib/work/agent';
-	import { kindLabel } from '#lib/work/draft';
+	import { MAX_ENTRY_NAME, kindLabel } from '#lib/work/draft';
 	import { HARNESS_ICONS, ICONS, type IconKey } from '#lib/work/icons';
 	import { GRID, canLink, categoriesFor, samePick, snapToGrid, type Origin, type Pick, type Side } from '#lib/work/canvas';
 	import { edgesOf, flowOf, reasonLabel, type Edge } from '#lib/work/flow';
@@ -34,6 +35,7 @@
 		onlinkmenu: (edge: Edge, at: Spot) => void;
 		onrelink: (edge: Edge, end: LinkEnd, drop: Pick | null) => void;
 		onextend: (origin: Origin, client: Spot) => void;
+		onrename: (pick: Pick, name: string) => void;
 		selected: string | null;
 		onselect: (id: string) => void;
 	}
@@ -52,6 +54,7 @@
 		onlinkmenu,
 		onrelink,
 		onextend,
+		onrename,
 		selected,
 		onselect
 	}: Props = $props();
@@ -68,8 +71,40 @@
 	let hovered = $state<string | null>(null);
 	let hoverAt = $state<Spot>({ x: 0, y: 0 });
 	let linking = $state<{ from: Pick; side: Side; to: Spot } | null>(null);
+	let renaming = $state<{ pick: Pick; value: string; was: string } | null>(null);
 
-	const nodes = $derived(stations.map((s) => ({ id: s.id, router: s.router })));
+	function beginRename(event: MouseEvent, kind: NodeKind, id: string, name: string, allowed = true) {
+		if (!allowed || !(event.target instanceof Element) || !event.target.closest('.node__name')) return;
+		event.preventDefault();
+		event.stopPropagation();
+		renaming = { pick: { kind, id }, value: name, was: name };
+	}
+
+	function commitRename() {
+		const current = renaming;
+		renaming = null;
+		if (!current) return;
+		const name = current.value.trim();
+		if (name !== '' && name !== current.was) onrename(current.pick, name);
+	}
+
+	function renameKey(event: KeyboardEvent) {
+		event.stopPropagation();
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			commitRename();
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			renaming = null;
+		}
+	}
+
+	function focusSelect(input: HTMLInputElement) {
+		input.focus();
+		input.select();
+	}
+
+	const nodes = $derived(stations.map((s) => ({ id: s.id, router: s.router, next: s.next })));
 	const flow = $derived(flowOf(entries, exits, nodes));
 	const live = $derived(drag ? { ...spots, [drag.key]: drag.spot } : spots);
 	const size = $derived(extent(live));
@@ -149,7 +184,9 @@
 			const kind = target.dataset.kind as NodeKind;
 			const side = (target.dataset.port as Side | undefined) ?? (current.side === 'out' ? 'in' : 'out');
 			if (canLink({ kind: current.from.kind, side: current.side }, { kind, side })) {
-				onconnect(current.from, { kind, id: target.dataset.id ?? '' });
+				const dropped: Pick = { kind, id: target.dataset.id ?? '' };
+				if (kind === 'line' && current.from.kind === 'line' && current.side === 'in') onconnect(dropped, current.from);
+				else onconnect(current.from, dropped);
 			}
 			return;
 		}
@@ -299,6 +336,22 @@
 	{/if}
 {/snippet}
 
+{#snippet renamer(kind: NodeKind, id: string)}
+	{#if renaming && renaming.pick.kind === kind && renaming.pick.id === id}
+		<input
+			class="rename"
+			aria-label="Name"
+			maxlength={MAX_ENTRY_NAME * 2}
+			bind:value={renaming.value}
+			use:focusSelect
+			onblur={commitRename}
+			onkeydown={renameKey}
+			onpointerdown={(event) => event.stopPropagation()}
+			ondblclick={(event) => event.stopPropagation()}
+		/>
+	{/if}
+{/snippet}
+
 {#snippet icon(key: IconKey)}
 	<svg class="node__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 		<path d={ICONS[key]} />
@@ -366,11 +419,13 @@
 				onpointercancel={(event) => pointerup(event, 'entry', entry.id)}
 				onclick={(event) => click(event, 'entry', entry.id)}
 				onkeydown={(event) => keydown(event, 'entry', entry.id)}
+				ondblclick={(event) => beginRename(event, 'entry', entry.id, entry.name)}
 			>
 				{@render icon(entry.kind)}
 				<span class="node__name">{entry.name}</span>
 				<span class="node__kind">{kindLabel(entry.kind)}</span>
 			</button>
+			{@render renamer('entry', entry.id)}
 			<span
 				class="port port--out"
 				class:port--ready={ready('entry', 'out')}
@@ -411,6 +466,7 @@
 				onpointercancel={(event) => pointerup(event, 'line', station.id)}
 				onclick={(event) => click(event, 'line', station.id)}
 				onkeydown={(event) => keydown(event, 'line', station.id)}
+				ondblclick={(event) => beginRename(event, 'line', station.id, station.name, station.kind !== 'workflow')}
 			>
 				<span class="node__head">
 					{#if station.kind !== 'agent'}
@@ -421,12 +477,8 @@
 				{#if !flow.lines[station.id].active}
 					<span class="node__idle">{reasonLabel(flow.lines[station.id].reason)}</span>
 				{/if}
-				{#if station.skills.length > 0}
-					<span class="node__skills">
-						{#each station.skills as skill (skill.id)}
-							<span class="node__skill">{skill.name}</span>
-						{/each}
-					</span>
+				{#if count(station.skills)}
+					<span class="node__skills">{count(station.skills)}</span>
 				{/if}
 				{#if station.kind === 'agent'}
 					{@const working = isWorking(station)}
@@ -451,6 +503,7 @@
 					{@render mark(station.harness, station.model)}
 				{/if}
 			</button>
+			{@render renamer('line', station.id)}
 
 			<span
 				class="port port--in"
@@ -521,11 +574,13 @@
 				onpointercancel={(event) => pointerup(event, 'exit', exit.id)}
 				onclick={(event) => click(event, 'exit', exit.id)}
 				onkeydown={(event) => keydown(event, 'exit', exit.id)}
+				ondblclick={(event) => beginRename(event, 'exit', exit.id, exit.name)}
 			>
 				{@render icon(exit.kind)}
 				<span class="node__name">{exit.name}</span>
 				{@render mark(exit.harness, exit.model)}
 			</button>
+			{@render renamer('exit', exit.id)}
 			<span
 				class="port port--in"
 				class:port--ready={ready('exit', 'in')}
@@ -589,6 +644,19 @@
 
 	.item {
 		position: absolute;
+	}
+
+	.rename {
+		@include input-base;
+		position: absolute;
+		top: $space-1;
+		left: $space-2;
+		right: $space-2;
+		z-index: 3;
+		width: auto;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		font-weight: $font-medium;
 	}
 
 	.node__robot {
@@ -843,19 +911,10 @@
 		}
 
 		&__skills {
-			display: flex;
-			flex-wrap: nowrap;
-			overflow: hidden;
-			gap: $space-1;
-		}
-
-		&__skill {
-			padding: 0 $space-2;
 			font-size: $text-xs;
 			font-weight: $font-normal;
-			color: $neutral-600;
-			background: $neutral-100;
-			border-radius: $radius-full;
+			color: $neutral-500;
+			white-space: nowrap;
 		}
 	}
 

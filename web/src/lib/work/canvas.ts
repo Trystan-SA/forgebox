@@ -155,6 +155,7 @@ export function categoriesFor(kind: Pick['kind'], side: Side): Category[] {
 export function canLink(from: { kind: Pick['kind']; side: Side }, to: { kind: Pick['kind']; side: Side }): boolean {
 	if (from.side === to.side) return false;
 	const kinds = [from.kind, to.kind];
+	if (kinds.every((k) => k === 'line')) return true;
 	return kinds.includes('line') && kinds.filter((k) => k === 'line').length === 1;
 }
 

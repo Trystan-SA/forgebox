@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use chrono::Utc;
 use fb_storage::{
     Entry, Exit, Factory, Field, Harness, Line, LineError, LineKind, Point, Removal, Revision,
-    Route, Router, check_feeds,
+    Route, Router, check_feeds, check_links,
 };
 use serde::Deserialize;
 
@@ -74,6 +74,8 @@ struct LineSpec {
     x: Option<i32>,
     #[serde(default)]
     y: Option<i32>,
+    #[serde(default, deserialize_with = "nullable")]
+    next: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -100,6 +102,8 @@ struct EntryBody {
     id: String,
     #[serde(default, deserialize_with = "nullable")]
     line_id: String,
+    #[serde(default)]
+    line_ids: Option<Vec<String>>,
     #[serde(default, deserialize_with = "nullable")]
     kind: String,
     #[serde(default, deserialize_with = "nullable")]
@@ -166,8 +170,15 @@ fn exits(
         if !seen.insert(id.clone()) {
             return Err(ApiError::bad_request(format!("exit listed twice: {id}")));
         }
-        let line_id = renamed.get(&body.line_id).unwrap_or(&body.line_id);
-        let mut exit = Exit::parse(&id, &body.kind, &body.name, line_id)
+        let given = match &body.line_ids {
+            Some(line_ids) => line_ids.clone(),
+            None => vec![body.line_id.clone()],
+        };
+        let line_ids: Vec<String> = given
+            .iter()
+            .map(|line_id| renamed.get(line_id).unwrap_or(line_id).clone())
+            .collect();
+        let mut exit = Exit::parse(&id, &body.kind, &body.name, &line_ids)
             .and_then(|exit| exit.with_agent(&body.harness, &body.model))
             .and_then(|exit| exit.detach(body.detached))
             .map_err(|err| ApiError::bad_request(err.to_string()))?;
@@ -209,6 +220,7 @@ async fn lines(
                 }),
                 x: spec.x,
                 y: spec.y,
+                next: spec.next.clone(),
             },
         };
         let mut line = if spec.kind == LineKind::Workflow.as_str() {
@@ -227,6 +239,7 @@ async fn lines(
             custom(&id, &spec)?
         };
         line.at = Point::optional(spec.x, spec.y);
+        line.next = spec.next.clone();
         if !seen.insert(line.automation_id.clone()) {
             let noun = if line.kind == LineKind::Workflow {
                 "automation"
@@ -241,6 +254,8 @@ async fn lines(
         lines.push(line);
     }
     check_routes(&mut lines, &renamed)?;
+    retarget_links(&mut lines, &renamed);
+    check_links(&lines).map_err(|err| ApiError::bad_request(err.to_string()))?;
     Ok((lines, renamed))
 }
 
@@ -275,6 +290,16 @@ fn custom(id: &str, spec: &LineSpec) -> Result<Line, ApiError> {
         router,
     )
     .map_err(bad)
+}
+
+fn retarget_links(lines: &mut [Line], renamed: &HashMap<String, String>) {
+    for line in lines.iter_mut() {
+        for target in &mut line.next {
+            if let Some(fresh) = renamed.get(target) {
+                fresh.clone_into(target);
+            }
+        }
+    }
 }
 
 fn check_routes(lines: &mut [Line], renamed: &HashMap<String, String>) -> Result<(), ApiError> {

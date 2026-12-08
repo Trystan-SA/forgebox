@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { onMount, untrack } from 'svelte';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Automation, EntryForm, FormUpload, HarnessInfo, HarnessKind, Router, RouterMode, EntryKind, ExitKind, Factory, LineSkill, Skill, Unit } from '#lib/api/types';
 	import {
@@ -24,6 +24,9 @@
 		addable,
 		canSave,
 		draftOf,
+		remapped,
+		rebased,
+		withLineSkills,
 		holdsUnits,
 		isBlank,
 		isDirty,
@@ -36,9 +39,8 @@
 		withExitNamed,
 		withLine,
 		withLineEdited,
+		lineLinkRefusal,
 		withLineChained,
-		withLineMoved,
-		withLineDropped,
 		withMoved,
 		withoutEntry,
 		withoutExit,
@@ -65,7 +67,8 @@
 		type NodeKind,
 		type Spot
 	} from '#lib/work/layout';
-	import { ids, lineSkillsOf, withSkill, withoutSkill } from '#lib/skills/line';
+	import { refusalMessage } from '#lib/work/links';
+	import { ids, knowing, lineSkillsOf, withSkill, withoutSkill } from '#lib/skills/line';
 	import FactoryCanvas from '#lib/components/work/FactoryCanvas.svelte';
 	import TestDock from '#lib/components/work/TestDock.svelte';
 	import { pastRequests, testEntries, type Body } from '#lib/work/replay';
@@ -94,6 +97,7 @@
 	let automations = $state<Automation[]>([]);
 	let harnesses = $state<HarnessInfo[]>([]);
 	let saving = $state(false);
+	let draftFor: string | null = null;
 	let confirmingDelete = $state(false);
 	let deleting = $state(false);
 
@@ -134,7 +138,7 @@
 		const flow = flowOf(
 			shown.entries ?? [],
 			shown.exits ?? [],
-			(shown.lines ?? []).map((l) => ({ id: l.automation_id, router: l.router }))
+			(shown.lines ?? []).map((l) => ({ id: l.automation_id, router: l.router, next: l.next ?? [] }))
 		);
 		const group = picked.kind === 'entry' ? flow.entries : picked.kind === 'exit' ? flow.exits : flow.lines;
 		return group[picked.id] ?? { active: true, reason: null };
@@ -163,8 +167,6 @@
 		return {
 			kind: 'line',
 			line: all[index],
-			first: index === 0,
-			last: index === all.length - 1,
 			locked: locked.includes(picked.id),
 			stored: (factory?.lines ?? []).some((l) => l.automation_id === picked?.id),
 			busy: state.busy,
@@ -174,6 +176,7 @@
 	const savable = $derived(
 		factory && draft ? canSave(draft) && isDirty(draft, factory) && !saving : false
 	);
+	const unsaved = $derived(factory && draft ? isDirty(draft, factory) : false);
 	const addableNow = $derived(factory ? addable(draft ?? draftOf(factory), automations) : []);
 	const selected = $derived(
 		units.find((u) => u.id === selectedId && u.factory_id === factory?.id) ?? null
@@ -187,14 +190,29 @@
 	);
 
 	$effect(() => {
-		if (!loading && !draft && factory && page.url.searchParams.has('edit')) {
+		if (!loading && draft && factory && page.url.searchParams.has('edit')) {
 			const addNode = page.url.searchParams.has('node');
-			void startEditing().then(() => {
-				if (addNode) canvas?.openAt({ x: window.innerWidth / 2 - 120, y: window.innerHeight / 3 });
-			});
+			if (addNode) canvas?.openAt({ x: window.innerWidth / 2 - 120, y: window.innerHeight / 3 });
 			void goto(`/factory?factory=${factory.id}`, { replaceState: true });
 		}
 	});
+
+	$effect(() => {
+		const id = factory?.id ?? null;
+		untrack(() => {
+			if (!factory || id === null) {
+				draft = null;
+				return;
+			}
+			if (draftFor !== id) {
+				draft = draftOf(factory);
+				draftFor = id;
+				void loadAutomations();
+				void loadHarnesses();
+			}
+		});
+	});
+
 
 	onMount(() => {
 		void load();
@@ -310,6 +328,13 @@
 
 	async function connect(a: Pick, b: Pick) {
 		await ensureDraft();
+		if (draft && a.kind === 'line' && b.kind === 'line') {
+			const refusal = lineLinkRefusal(draft, a.id, b.id);
+			if (refusal) {
+				pushToast(refusalMessage(refusal), 'error', 4000);
+				return;
+			}
+		}
 		change((d) => withLink(d, a, b) ?? d);
 	}
 
@@ -337,47 +362,46 @@
 	async function moveNode(pick: Pick, spot: Spot) {
 		if (!factory) return;
 		if (!draft) draft = draftOf(factory);
-		change((d) => (pick.kind === 'line' ? withLineDropped(d, pick.id, spot, spots) : withMoved(d, pick, spot)));
+		change((d) => withMoved(d, pick, spot));
 		await ensureDraft();
 	}
 
 	async function rename(pick: Pick, name: string) {
 		await ensureDraft();
-		change((d) => (pick.kind === 'entry' ? withEntryNamed(d, pick.id, name) : withExitNamed(d, pick.id, name)));
-	}
-
-	async function moveLine(id: string, step: -1 | 1) {
-		await ensureDraft();
-		change((d) => withLineMoved(d, id, step, spots));
+		change((d) =>
+			pick.kind === 'entry'
+				? withEntryNamed(d, pick.id, name)
+				: pick.kind === 'exit'
+					? withExitNamed(d, pick.id, name)
+					: withLineEdited(d, pick.id, { name })
+		);
 	}
 
 	function removeNode(pick: Pick) {
 		askRemoval([pick]);
 	}
 
-	async function startEditing() {
-		if (factory) await startDraft(factory);
-	}
-
-	async function startDraft(from: Factory) {
-		draft = draftOf(from);
-		await loadAutomations();
-		await loadHarnesses();
-	}
-
-	function stopEditing() {
-		draft = null;
+	function discard() {
+		if (!factory) return;
+		draft = draftOf(factory);
 		selection = [];
 	}
 
-	async function save(event: SubmitEvent) {
-		event.preventDefault();
+	beforeNavigate(({ cancel }) => {
+		if (unsaved && !window.confirm('Discard unsaved changes?')) cancel();
+	});
+
+	async function persist() {
 		if (!factory || !draft || !savable) return;
+		const sent = $state.snapshot(draft);
+		const sentJson = JSON.stringify(sent);
 		saving = true;
 		try {
-			const saved = await reviseFactory(factory.id, requestOf(draft));
+			const saved = await reviseFactory(factory.id, requestOf(sent));
 			factoryStore.factories = factories.map((f) => (f.id === saved.id ? saved : f));
-			draft = null;
+			const stored = draftOf(saved);
+			selection = remapped(selection, sent, stored);
+			draft = JSON.stringify(draft) === sentJson ? stored : rebased(draft, sent, stored);
 		} catch (err) {
 			pushToast(failureMessage('Factory not saved', err), 'error', 5000);
 		} finally {
@@ -404,7 +428,7 @@
 
 	function onkeydown(event: KeyboardEvent) {
 		if (confirmingDelete || removing) return;
-		if (event.key === 'Escape' && draft) stopEditing();
+		if (event.key === 'Escape' && selection.length > 0 && !typing(event.target)) selection = [];
 		if (event.key !== 'Delete' && event.key !== 'Backspace') return;
 		if (selection.length === 0 || typing(event.target)) return;
 		event.preventDefault();
@@ -515,6 +539,7 @@
 						}
 					: f
 			);
+			if (draft) draft = withLineSkills(draft, lineId, saved);
 			lines[key] = { busy: false, status: { kind: 'saved', message: 'Saved' } };
 		} catch (err) {
 			lines[key] = { busy: false, status: { kind: 'error', message: failureMessage('Skills not saved', err) } };
@@ -522,13 +547,14 @@
 	}
 
 	async function addSkill(lineId: string, skill: Skill, share: boolean) {
-		let known = skills;
+		let known = knowing(skills, skill);
+		skills = known;
 		if (share) {
 			const key = factory ? lineKey(factory.id, lineId) : lineId;
 			lines[key] = { busy: true, status: null };
 			try {
 				const shared = await shareSkill(skill.id);
-				known = skills.map((s) => (s.id === shared.id ? { ...s, ...shared } : s));
+				known = known.map((s) => (s.id === shared.id ? { ...s, ...shared } : s));
 				skills = known;
 			} catch (err) {
 				lines[key] = { busy: false, status: { kind: 'error', message: failureMessage('Skill not shared', err) } };
@@ -616,7 +642,7 @@
 	}
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} onbeforeunload={(event) => unsaved && event.preventDefault()} />
 
 <div class="factory">
 	{#if loading}
@@ -669,20 +695,24 @@
 				<div class="board__canvas">
 					<div class="tools">
 						{#if draft}
-							<form class="tools__bar" onsubmit={save}>
+							<div class="tools__bar">
 								<input class="tools__name" aria-label="Factory name" bind:value={draft.name} />
-								<button type="button" class="btn-ghost tools__button" onclick={stopEditing}>Cancel</button>
-								<button type="submit" class="btn-primary tools__button" disabled={!savable}>Save</button>
+								{#if unsaved}
+									<span class="tools__state" role="status">Unsaved changes</span>
+									<button type="button" class="btn-ghost tools__button" disabled={saving} onclick={discard}>Discard</button>
+									<button type="button" class="btn-primary tools__button" disabled={!savable} onclick={persist}>
+										{saving ? 'Saving' : 'Save'}
+									</button>
+								{/if}
 								<button type="button" class="tools__more" aria-label="More" aria-haspopup="menu" onclick={openMore}>
 									<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
 										<circle cx="5" cy="12" r="1.75" /><circle cx="12" cy="12" r="1.75" /><circle cx="19" cy="12" r="1.75" />
 									</svg>
 								</button>
-							</form>
+							</div>
 						{:else}
 							<div class="tools__bar">
 								<h1 class="tools__title">{factory.name}</h1>
-								<button type="button" class="btn-secondary tools__button" onclick={startEditing}>Edit</button>
 							</div>
 						{/if}
 					</div>
@@ -709,6 +739,7 @@
 							{spots}
 							onmove={moveNode}
 							onconnect={connect}
+							onrename={rename}
 							onunlink={unlink}
 							onlinkmenu={openLinkMenu}
 							onrelink={relink}
@@ -756,9 +787,7 @@
 						onmode={setMode}
 						onform={setForm}
 						onexitagent={setExitAgent}
-						editing={draft !== null}
 						others={otherLines}
-						onmove={moveLine}
 						onremove={removeNode}
 						onaddskill={addSkill}
 						onremoveskill={removeSkill}
@@ -857,6 +886,19 @@
 			@include truncate;
 		}
 
+		&__button {
+			flex: 0 0 auto;
+			padding-top: $space-1;
+			padding-bottom: $space-1;
+		}
+
+		&__state {
+			flex-shrink: 0;
+			font-size: $text-xs;
+			color: $neutral-500;
+
+		}
+
 		&__name {
 			@include input-base;
 			width: 12rem;
@@ -865,11 +907,6 @@
 			padding-bottom: $space-1;
 		}
 
-		&__button {
-			flex: 0 0 auto;
-			padding-top: $space-1;
-			padding-bottom: $space-1;
-		}
 
 		&__more {
 			display: inline-flex;

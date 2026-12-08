@@ -185,7 +185,10 @@ describe('canLink', () => {
 		[['line', 'out'], ['exit', 'in'], true],
 		[['exit', 'in'], ['line', 'out'], true],
 		[['entry', 'out'], ['exit', 'in'], false],
-		[['line', 'out'], ['line', 'in'], false],
+		[['line', 'out'], ['line', 'in'], true],
+		[['line', 'in'], ['line', 'out'], true],
+		[['line', 'out'], ['line', 'out'], false],
+		[['line', 'in'], ['line', 'in'], false],
 		[['entry', 'out'], ['line', 'out'], false],
 		[['line', 'in'], ['exit', 'in'], false]
 	] as const)('links %j to %j: %s', (a, b, expected) => {

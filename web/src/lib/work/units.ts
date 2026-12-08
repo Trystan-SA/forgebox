@@ -34,6 +34,7 @@ export interface Station {
 	kind: LineKind;
 	skills: LineSkill[];
 	router: Router | null;
+	next: string[];
 	harness: HarnessKind | null;
 	model: string;
 	units: Unit[];
@@ -47,6 +48,7 @@ export function stations(factory: Factory, units: Unit[]): Station[] {
 		kind: line.kind,
 		skills: line.skills ?? [],
 		router: line.router,
+		next: line.next ?? [],
 		harness: line.harness,
 		model: line.model,
 		units: inFactory.filter((u) => u.line_id === line.automation_id)

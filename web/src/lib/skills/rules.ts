@@ -65,3 +65,40 @@ export function fieldOfRefusal(status: number, message: string | null): Field | 
 	if (text.includes('instructions')) return 'instructions';
 	return null;
 }
+
+export function nameFromQuery(query: string): string {
+	return query
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '')
+		.slice(0, NAME_MAX)
+		.replace(/-+$/, '');
+}
+
+const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const DERIVED_MAX = 200;
+
+function unquoted(value: string): string {
+	const text = value.trim();
+	const quote = text[0];
+	return (quote === '"' || quote === "'") && text.endsWith(quote) && text.length > 1
+		? text.slice(1, -1).trim()
+		: text;
+}
+
+function firstLine(text: string): string {
+	const line = text.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
+	const plain = line.replace(/^\s*#+\s*/, '').trim();
+	if (plain.length <= DERIVED_MAX) return plain;
+	return plain.slice(0, DERIVED_MAX).replace(/\s+\S*$/, '').trim() || plain.slice(0, DERIVED_MAX);
+}
+
+export function splitSkill(text: string): { description: string; instructions: string } {
+	if (text.trim() === '') return { description: '', instructions: '' };
+	const front = FRONT_MATTER.exec(text);
+	if (!front) return { description: firstLine(text), instructions: text };
+	const body = text.slice(front[0].length).replace(/^\s*\n/, '');
+	const declared = /^description:(.*)$/m.exec(front[1]);
+	const description = declared ? unquoted(declared[1]) : '';
+	return { description: description || firstLine(body), instructions: body };
+}

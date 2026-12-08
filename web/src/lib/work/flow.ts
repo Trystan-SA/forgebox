@@ -25,6 +25,7 @@ export function reasonLabel(reason: Reason | null): string {
 export interface LineNode {
 	id: string;
 	router: Router | null;
+	next: string[];
 }
 
 export interface Edge {
@@ -37,22 +38,22 @@ export interface Edge {
 }
 
 export function plain(...ids: string[]): LineNode[] {
-	return ids.map((id) => ({ id, router: null }));
+	return ids.map((id, index) => ({ id, router: null, next: index < ids.length - 1 ? [ids[index + 1]] : [] }));
 }
 
-function sourceOf(line_id: string, ids: string[]): string {
-	return ids.includes(line_id) ? line_id : ids[ids.length - 1];
+function sourcesOf(line_ids: string[], ids: string[]): string[] {
+	return line_ids.filter((l) => ids.includes(l));
 }
 
 export function edgesOf(entries: FactoryEntry[], exits: FactoryExit[], lines: LineNode[]): Edge[] {
 	const ids = lines.map((l) => l.id);
 	const edges: Edge[] = [];
-	lines.forEach((line, index) => {
-		if (index > 0 && lines[index - 1].router === null) {
+	lines.forEach((line) => {
+		for (const target of line.router === null ? line.next.filter((t) => ids.includes(t)) : []) {
 			edges.push({
-				key: `chain:${line.id}`,
-				from: { kind: 'line', id: lines[index - 1].id },
-				to: { kind: 'line', id: line.id },
+				key: `chain:${line.id}:${target}`,
+				from: { kind: 'line', id: line.id },
+				to: { kind: 'line', id: target },
 				type: 'chain',
 				label: '',
 				route: null
@@ -93,14 +94,16 @@ export function edgesOf(entries: FactoryEntry[], exits: FactoryExit[], lines: Li
 		});
 	}
 	for (const exit of exits.filter((e) => !e.detached)) {
-		edges.push({
-			key: `out:${exit.id}`,
-			from: { kind: 'line', id: sourceOf(exit.line_id, ids) },
-			to: { kind: 'exit', id: exit.id },
-			type: 'io',
-			label: '',
-			route: null
-		});
+		for (const source of sourcesOf(exit.line_ids, ids)) {
+			edges.push({
+				key: `out:${exit.id}:${source}`,
+				from: { kind: 'line', id: source },
+				to: { kind: 'exit', id: exit.id },
+				type: 'io',
+				label: '',
+				route: null
+			});
+		}
 	}
 	return edges;
 }
@@ -120,10 +123,20 @@ function closure(starts: string[], next: (id: string) => string[]): Set<string> 
 export function flowOf(entries: FactoryEntry[], exits: FactoryExit[], lines: LineNode[]): Flow {
 	const edges = edgesOf(entries, exits, lines);
 	const between = edges.filter((e) => e.from.kind === 'line' && e.to.kind === 'line');
-	const reached = closure(
-		edges.filter((e) => e.from.kind === 'entry').map((e) => e.to.id),
-		(id) => between.filter((e) => e.from.id === id).map((e) => e.to.id)
-	);
+	const reached = new Set<string>();
+	for (let changed = true; changed; ) {
+		changed = false;
+		for (const line of lines) {
+			if (reached.has(line.id)) continue;
+			const fed = edges.some((e) => e.from.kind === 'entry' && e.to.id === line.id);
+			const routed = edges.some((e) => e.type === 'route' && e.to.id === line.id && reached.has(e.from.id));
+			const joins = edges.filter((e) => e.type === 'chain' && e.to.id === line.id);
+			if (fed || routed || (joins.length > 0 && joins.every((e) => reached.has(e.from.id)))) {
+				reached.add(line.id);
+				changed = true;
+			}
+		}
+	}
 	const leads = closure(
 		edges.filter((e) => e.to.kind === 'exit').map((e) => e.from.id),
 		(id) => between.filter((e) => e.to.id === id).map((e) => e.from.id)
@@ -149,12 +162,14 @@ export function flowOf(entries: FactoryEntry[], exits: FactoryExit[], lines: Lin
 				: { active: false, reason: statuses[edge.to.id].reason };
 	}
 	for (const exit of exits) {
-		const edge = edges.find((e) => e.key === `out:${exit.id}`);
-		exitStatus[exit.id] = !edge
-			? { active: false, reason: exit.detached ? 'no-input' : 'no-agent' }
-			: reached.has(edge.from.id)
-				? ON
-				: { active: false, reason: statuses[edge.from.id].reason };
+		const sources = edges.filter((e) => e.to.kind === 'exit' && e.to.id === exit.id);
+		const waiting = sources.find((e) => !reached.has(e.from.id));
+		exitStatus[exit.id] =
+			sources.length === 0
+				? { active: false, reason: exit.detached ? 'no-input' : 'no-agent' }
+				: waiting
+					? { active: false, reason: statuses[waiting.from.id].reason }
+					: ON;
 	}
 
 	return { entries: entryStatus, lines: statuses, exits: exitStatus };

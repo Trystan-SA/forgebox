@@ -441,6 +441,54 @@ pub const MIGRATIONS: &[&str] = &[
 			created_at TIMESTAMPTZ NOT NULL,
 			expires_at TIMESTAMPTZ NOT NULL
 		)",
+    "DO $$ BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'factory_lines'
+					AND column_name = 'next'
+			) THEN
+				ALTER TABLE factory_lines ADD COLUMN next TEXT NOT NULL DEFAULT '[]';
+				UPDATE factory_lines l SET next = to_json(ARRAY[n.following])::text
+				FROM (
+					SELECT factory_id, automation_id, kind,
+						LEAD(automation_id) OVER (PARTITION BY factory_id ORDER BY position) AS following
+					FROM factory_lines
+				) n
+				WHERE l.factory_id = n.factory_id AND l.automation_id = n.automation_id
+					AND n.following IS NOT NULL AND n.kind <> 'router';
+				UPDATE factory_entries e SET line_id = (
+					SELECT l.automation_id FROM factory_lines l
+					WHERE l.factory_id = e.factory_id ORDER BY l.position LIMIT 1
+				)
+				WHERE NOT e.detached
+					AND NOT EXISTS (
+						SELECT 1 FROM factory_lines l
+						WHERE l.factory_id = e.factory_id AND l.automation_id = e.line_id
+					)
+					AND EXISTS (SELECT 1 FROM factory_lines l WHERE l.factory_id = e.factory_id);
+				UPDATE factory_exits x SET line_id = (
+					SELECT l.automation_id FROM factory_lines l
+					WHERE l.factory_id = x.factory_id ORDER BY l.position DESC LIMIT 1
+				)
+				WHERE NOT x.detached
+					AND NOT EXISTS (
+						SELECT 1 FROM factory_lines l
+						WHERE l.factory_id = x.factory_id AND l.automation_id = x.line_id
+					)
+					AND EXISTS (SELECT 1 FROM factory_lines l WHERE l.factory_id = x.factory_id);
+			END IF;
+		END $$",
+    "DO $$ BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'factory_exits'
+					AND column_name = 'line_ids'
+			) THEN
+				ALTER TABLE factory_exits ADD COLUMN line_ids TEXT NOT NULL DEFAULT '[]';
+				UPDATE factory_exits SET line_ids = to_json(ARRAY[line_id])::text
+				WHERE line_id <> '';
+			END IF;
+		END $$",
 ];
 
 pub(crate) async fn run(pool: &PgPool) -> Result<()> {
@@ -590,6 +638,8 @@ mod tests {
                         .starts_with("ALTER TABLE factory_entries ADD COLUMN IF NOT EXISTS")
                     || statement.starts_with("ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS")
                     || statement.starts_with("ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS")
+                    || statement.contains("ALTER TABLE factory_lines ADD COLUMN next")
+                    || statement.contains("ALTER TABLE factory_exits ADD COLUMN line_ids")
                     || statement.contains("ALTER TABLE factories ADD COLUMN project_id")
                     || statement.contains("ALTER TABLE units_of_work ADD COLUMN project_id"),
                 "not additive: {statement}"

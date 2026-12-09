@@ -427,13 +427,14 @@ impl UnitStore for MemWork {
 
     async fn list_units(&self, filter: &UnitFilter) -> fb_storage::Result<Vec<Unit>> {
         self.check()?;
-        Ok(self
+        let kept = self
             .lock()
             .units
             .iter()
             .filter(|u| filter.keeps(u))
             .cloned()
-            .collect())
+            .collect();
+        Ok(filter.search.page(kept))
     }
 
     async fn edit_unit(&self, id: &str, holder: &str, edit: &Edit) -> fb_storage::Result<Move> {

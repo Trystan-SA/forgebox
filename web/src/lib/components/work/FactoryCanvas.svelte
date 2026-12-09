@@ -312,7 +312,7 @@
 	.canvas {
 		position: relative;
 		flex: 1 1 auto;
-		min-height: 24rem;
+		min-height: 12rem;
 		overflow: hidden;
 		cursor: grab;
 		touch-action: none;

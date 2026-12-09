@@ -2,9 +2,9 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use fb_storage::{
-    Attachment, Edit, Entry, Handoff, Move, Place, TextError, Unit, UnitFilter, UnitState,
+    Attachment, Edit, Entry, Handoff, Move, Place, Search, TextError, Unit, UnitFilter, UnitState,
     check_record_text, title_of,
 };
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,73 @@ pub(super) struct ListQuery {
     place: String,
     #[serde(default)]
     factory_id: String,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    since: String,
+    #[serde(default)]
+    newest_first: String,
+    #[serde(default)]
+    limit: String,
+    #[serde(default)]
+    offset: String,
+}
+
+const MAX_LIMIT: i64 = 100;
+
+fn searched(query: &ListQuery) -> Result<Search, ApiError> {
+    let state = if query.state.is_empty() {
+        None
+    } else {
+        Some(UnitState::parse(&query.state).map_err(|_| {
+            ApiError::bad_request("state must be in_progress, waiting, stalled, rejected or done")
+        })?)
+    };
+    let since = if query.since.is_empty() {
+        None
+    } else {
+        Some(
+            DateTime::parse_from_rfc3339(&query.since)
+                .map_err(|_| ApiError::bad_request("since must be an RFC 3339 time"))?
+                .with_timezone(&Utc),
+        )
+    };
+    let newest_first = match query.newest_first.as_str() {
+        "" | "false" => false,
+        "true" => true,
+        _ => return Err(ApiError::bad_request("newest_first must be true or false")),
+    };
+    let limit = if query.limit.is_empty() {
+        None
+    } else {
+        let n = query
+            .limit
+            .parse::<i64>()
+            .ok()
+            .filter(|n| (1..=MAX_LIMIT).contains(n))
+            .ok_or_else(|| ApiError::bad_request("limit must be between 1 and 100"))?;
+        Some(n)
+    };
+    let offset = if query.offset.is_empty() {
+        0
+    } else {
+        query
+            .offset
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| ApiError::bad_request("offset must be 0 or more"))?
+    };
+    Ok(Search {
+        text: query.q.clone(),
+        state,
+        since,
+        newest_first,
+        limit,
+        offset,
+    })
 }
 
 pub(super) async fn list(
@@ -63,11 +130,13 @@ pub(super) async fn list(
             ApiError::bad_request(format!("place must be workbench or factory ({err})"))
         })?)
     };
+    let search = searched(&query)?;
     let filter = UnitFilter {
         holder: caller.user_id,
         project_id: Some(query.project_id).filter(|id| !id.is_empty()),
         place,
         factory_id: Some(query.factory_id).filter(|id| !id.is_empty()),
+        search,
     };
     match state.deps.work.list_units(&filter).await {
         Ok(units) => Ok(json_response(StatusCode::OK, &units)),

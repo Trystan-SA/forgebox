@@ -353,6 +353,10 @@ export async function listUnits(projectId: string, place: UnitPlace): Promise<Un
 	return (await request<Unit[] | null>(`/units?${query}`)) ?? [];
 }
 
+export async function searchRequests(query: Record<string, string>): Promise<Unit[]> {
+	return (await request<Unit[] | null>(`/units?${new URLSearchParams(query)}`)) ?? [];
+}
+
 export async function createUnit(req: CreateUnitRequest): Promise<Unit> {
 	return request('/units', {
 		method: 'POST',

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { EntryForm } from '#lib/api/types';
 	import {
 		emptyValues,
@@ -7,6 +8,7 @@
 		readUpload,
 		sizeLabel,
 		submittable,
+		type FieldValue,
 		type Values
 	} from '#lib/work/form';
 
@@ -14,9 +16,12 @@
 		form: EntryForm | null;
 		entryId: string;
 		onsend: (body: { text: string } | { fields: ReturnType<typeof fieldsOf> }) => Promise<boolean>;
+		action?: string;
+		note?: string;
+		preset?: { values: Record<string, FieldValue>; text: string } | null;
 	}
 
-	let { form, entryId, onsend }: Props = $props();
+	let { form, entryId, onsend, action = 'Send', note = '', preset = null }: Props = $props();
 
 	let text = $state('');
 	let values = $state<Values>({});
@@ -40,6 +45,19 @@
 		entryId;
 		form;
 		reset();
+	});
+
+	$effect(() => {
+		if (!preset) return;
+		const given = preset.values;
+		const givenText = preset.text;
+		untrack(() => {
+			text = givenText;
+			values = { ...(form ? emptyValues(form) : {}), ...given };
+			names = {};
+			sizes = {};
+			problems = {};
+		});
 	});
 
 	async function pick(key: string, event: Event & { currentTarget: HTMLInputElement }) {
@@ -77,6 +95,7 @@
 </script>
 
 <form class="request" onsubmit={submit}>
+	<div class="request__fields">
 	{#if form && fields.length > 0}
 		{#each fields as field (field.key)}
 			{@const id = `request-${field.key}`}
@@ -117,7 +136,13 @@
 			<textarea id="request-text" rows="4" bind:value={text} disabled={busy}></textarea>
 		</div>
 	{/if}
-	<button type="submit" class="btn-primary" disabled={busy || !ready}>Send</button>
+	</div>
+	<div class="request__foot">
+		<button type="submit" class="btn-primary" disabled={busy || !ready}>{action}</button>
+		{#if note}
+			<span class="request__note">{note}</span>
+		{/if}
+	</div>
 </form>
 
 <style lang="scss">
@@ -125,6 +150,28 @@
 		display: flex;
 		flex-direction: column;
 		gap: $space-3;
+		min-height: 0;
+
+		&__fields {
+			display: flex;
+			flex-direction: column;
+			gap: $space-3;
+			min-height: 0;
+			overflow-y: auto;
+			padding: 2px;
+		}
+
+		&__foot {
+			display: flex;
+			padding: 0 2px;
+			align-items: center;
+			gap: $space-3;
+		}
+
+		&__note {
+			font-size: $text-xs;
+			color: $neutral-500;
+		}
 
 		&__field {
 			display: flex;
@@ -186,7 +233,5 @@
 			font-size: $text-xs;
 			color: $error-700;
 		}
-
-		.btn-primary { align-self: flex-start; }
 	}
 </style>

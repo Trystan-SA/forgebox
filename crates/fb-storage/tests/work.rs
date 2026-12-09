@@ -6,7 +6,7 @@ use fb_sdk::{AutomationRecord, AutomationStore};
 use fb_storage::{
     Addition, Condition, Direction, Edit, Entry, EntryKind, Exit, ExitKind, Factory, FactoryStore,
     Harness, Line, Move, Note, PgStore, Place, Point, Project, ProjectStore, RecordKind, Removal,
-    Revision, Unit, UnitFilter, UnitJournal, UnitState, UnitStore,
+    Revision, Search, Unit, UnitFilter, UnitJournal, UnitState, UnitStore,
 };
 use rstest::rstest;
 use uuid::Uuid;
@@ -181,6 +181,7 @@ async fn list_keeps_the_holders_workbench_and_the_factories() {
                 project_id: None,
                 place,
                 factory_id,
+                ..UnitFilter::default()
             })
             .await
             .unwrap()
@@ -2008,4 +2009,103 @@ async fn an_exit_fed_by_a_line_that_is_not_there_changes_nothing(
 
     assert!(err.to_string().contains(reason), "{err}");
     assert_eq!(s.get_factory(&built.id).await.unwrap(), Some(built));
+}
+
+#[tokio::test]
+async fn search_finds_requests_by_text_state_date_and_page() {
+    let s = store().await;
+    let holder = id("holder");
+    let factory = factory(&s, &["Review"]).await;
+    let project = factory.project_id.clone();
+    let day = |n: i64| now() - chrono::Duration::days(n);
+
+    let mut made = Vec::new();
+    for (title, request, state, age) in [
+        ("Dark mode", "Add a dark mode toggle", UnitState::Done, 400),
+        (
+            "Cart crash",
+            "Fix 100% of the empty cart_crash",
+            UnitState::Stalled,
+            20,
+        ),
+        (
+            "Rename",
+            "Rename Projects to Workspaces",
+            UnitState::InProgress,
+            2,
+        ),
+        ("Emails", "Dark theme for emails", UnitState::Done, 1),
+    ] {
+        let unit = sent(&s, &holder, &factory).await;
+        sqlx::query(
+            "UPDATE units_of_work SET title = $2, request = $3, state = $4, created_at = $5 WHERE id = $1",
+        )
+        .bind(&unit.id)
+        .bind(title)
+        .bind(request)
+        .bind(state.as_str())
+        .bind(day(age))
+        .execute(s.pool())
+        .await
+        .unwrap();
+        made.push(unit.id);
+    }
+
+    let found = |search: Search| {
+        let (s, holder, project) = (s.clone(), holder.clone(), project.clone());
+        async move {
+            s.list_units(&UnitFilter {
+                holder,
+                project_id: Some(project),
+                place: Some(Place::Factory),
+                search,
+                ..UnitFilter::default()
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|u| u.title)
+            .collect::<Vec<_>>()
+        }
+    };
+    let text = |text: &str| Search {
+        text: text.into(),
+        ..Search::default()
+    };
+
+    assert_eq!(
+        found(Search::default()).await,
+        ["Dark mode", "Cart crash", "Rename", "Emails"]
+    );
+    assert_eq!(found(text("DARK")).await, ["Dark mode", "Emails"]);
+    assert_eq!(found(text("100%")).await, ["Cart crash"]);
+    assert_eq!(found(text("cart_crash")).await, ["Cart crash"]);
+    assert_eq!(found(text("cart.crash")).await, Vec::<String>::new());
+    assert_eq!(found(text("%")).await, ["Cart crash"]);
+    assert_eq!(
+        found(Search {
+            state: Some(UnitState::Done),
+            ..Search::default()
+        })
+        .await,
+        ["Dark mode", "Emails"]
+    );
+    assert_eq!(
+        found(Search {
+            since: Some(day(30)),
+            ..Search::default()
+        })
+        .await,
+        ["Cart crash", "Rename", "Emails"]
+    );
+    assert_eq!(
+        found(Search {
+            newest_first: true,
+            limit: Some(2),
+            offset: 1,
+            ..Search::default()
+        })
+        .await,
+        ["Rename", "Cart crash"]
+    );
 }

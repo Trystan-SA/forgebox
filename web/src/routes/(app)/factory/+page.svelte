@@ -70,8 +70,8 @@
 	import { refusalMessage } from '#lib/work/links';
 	import { ids, knowing, lineSkillsOf, withSkill, withoutSkill } from '#lib/skills/line';
 	import FactoryCanvas from '#lib/components/work/FactoryCanvas.svelte';
-	import TestDock from '#lib/components/work/TestDock.svelte';
-	import { pastRequests, testEntries, type Body } from '#lib/work/replay';
+	import TestPanel from '#lib/components/work/TestPanel.svelte';
+	import { testEntries, type Body } from '#lib/work/replay';
 	import FactoryGraph from '#lib/components/work/FactoryGraph.svelte';
 	import NodePanel, { type Target } from '#lib/components/work/NodePanel.svelte';
 	import { snapToGrid, toggled, type Addition, type Origin, type Pick } from '#lib/work/canvas';
@@ -84,6 +84,7 @@
 
 	const factories = $derived(factoryStore.factories);
 	let units = $state<Unit[]>([]);
+	let testing = $state(false);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let selectedId = $state<string | null>(null);
@@ -582,6 +583,15 @@
 		return sendTo(target.entry.id, body);
 	}
 
+	async function runTest(entryId: string, body: Body): Promise<boolean> {
+		if (unsaved) await persist();
+		if (unsaved) {
+			pushToast('Save the factory first', 'error', 5000);
+			return false;
+		}
+		return sendTo(entryId, body);
+	}
+
 	async function sendTo(entryId: string, body: Body): Promise<boolean> {
 		if (!factory) return false;
 		try {
@@ -750,6 +760,12 @@
 							onselect={select}
 						/>
 					</FactoryCanvas>
+					{#if !testing}
+						<button type="button" class="test-button" onclick={() => (testing = true)}>
+							<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
+							Test
+						</button>
+					{/if}
 			{#if selected}
 				<section class="factory__unit" aria-label="Selected unit of work">
 					<div class="factory__unit-text">
@@ -797,12 +813,15 @@
 				{/if}
 			</div>
 
-			{#if draft && factory}
-				<TestDock
+			{#if draft && factory && testing}
+				<TestPanel
+					projectId={factory.project_id}
+					{factory}
+					{factories}
 					entries={testEntries(factory)}
-					past={pastRequests(units, factory.id)}
-					dirty={isDirty(draft, factory)}
-					onsend={sendTo}
+					dirty={unsaved}
+					onrun={runTest}
+					onclose={() => (testing = false)}
 				/>
 			{/if}
 		</section>
@@ -849,6 +868,7 @@
 			display: flex;
 			flex: 1 1 auto;
 			min-height: 0;
+			overflow: hidden;
 		}
 
 		&__canvas {
@@ -857,7 +877,28 @@
 			flex-direction: column;
 			flex: 1 1 auto;
 			min-width: 0;
+			min-height: 0;
 		}
+	}
+
+	.test-button {
+		@include btn;
+		position: absolute;
+		z-index: 5;
+		bottom: $space-6;
+		left: 50%;
+		gap: $space-2;
+		padding-left: $space-4;
+		padding-right: $space-5;
+		color: $neutral-0;
+		background: $primary-600;
+		border-radius: $radius-full;
+		box-shadow: $shadow-md;
+		transform: translateX(-50%);
+
+		svg { width: 1rem; height: 1rem; }
+		&:hover { background: $primary-700; }
+		&:focus-visible { outline: 2px solid $primary-500; outline-offset: 2px; }
 	}
 
 	.tools {

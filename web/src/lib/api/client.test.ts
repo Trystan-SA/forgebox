@@ -19,6 +19,7 @@ import {
 	listAttachments,
 	listJournal,
 	receiveRequest,
+	searchRequests,
 	startWorkbenchSession,
 	stopWorkbenchSession
 } from './client';
@@ -226,5 +227,24 @@ describe('setup password client', () => {
 			status: 403,
 			serverMessage: 'invalid setup password'
 		});
+	});
+});
+
+describe('searchRequests', () => {
+	it('asks the units route with the query, encoded', async () => {
+		const fetch = reply(200, [{ id: 'u1' }]);
+		vi.stubGlobal('fetch', fetch);
+		await expect(searchRequests({ project_id: 'p1', q: '100% dark', limit: '20' })).resolves.toEqual([{ id: 'u1' }]);
+		expect(fetch.mock.calls[0][0]).toBe('/api/v1/units?project_id=p1&q=100%25+dark&limit=20');
+	});
+
+	it('reads a null list as empty', async () => {
+		vi.stubGlobal('fetch', reply(200, 'null'));
+		await expect(searchRequests({ project_id: 'p1' })).resolves.toEqual([]);
+	});
+
+	it('raises the failure of the route', async () => {
+		vi.stubGlobal('fetch', reply(400, { error: 'limit must be between 1 and 100' }));
+		await expect(searchRequests({ limit: '0' })).rejects.toBeInstanceOf(ApiError);
 	});
 });

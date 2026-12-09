@@ -366,13 +366,26 @@ impl UnitStore for PgStore {
                AND ($2 = '' OR place = $2)
                AND ($3 = '' OR (place = 'factory' AND factory_id = $3))
                AND ($4 = '' OR project_id = $4)
-             ORDER BY created_at, id"
+               AND ($5 = '' OR title ILIKE $5 ESCAPE '\\' OR request ILIKE $5 ESCAPE '\\')
+               AND ($6 = '' OR state = $6)
+               AND ($7::timestamptz IS NULL OR created_at >= $7)
+             ORDER BY (CASE WHEN $8 THEN created_at END) DESC,
+                      (CASE WHEN $8 THEN id END) DESC,
+                      created_at, id
+             LIMIT $9 OFFSET $10"
         );
+        let search = &filter.search;
         let rows = sqlx::query(trusted(&sql))
             .bind(&filter.holder)
             .bind(filter.place.map_or("", Place::as_str))
             .bind(filter.factory_id.as_deref().unwrap_or_default())
             .bind(filter.project_id.as_deref().unwrap_or_default())
+            .bind(search.like_pattern())
+            .bind(search.state.map_or("", UnitState::as_str))
+            .bind(search.since)
+            .bind(search.newest_first)
+            .bind(search.limit)
+            .bind(search.offset.max(0))
             .fetch_all(&self.pool)
             .await
             .map_err(Error::query("list units of work"))?;

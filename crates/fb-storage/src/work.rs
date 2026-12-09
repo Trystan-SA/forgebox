@@ -221,6 +221,131 @@ pub struct UnitFilter {
     pub project_id: Option<String>,
     pub place: Option<Place>,
     pub factory_id: Option<String>,
+    pub search: Search,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Search {
+    pub text: String,
+    pub state: Option<UnitState>,
+    pub since: Option<DateTime<Utc>>,
+    pub newest_first: bool,
+    pub limit: Option<i64>,
+    pub offset: i64,
+}
+
+pub const MAX_PAGE: i64 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SearchError {
+    #[error("state must be in_progress, waiting, stalled, rejected or done")]
+    State,
+    #[error("since must be an RFC 3339 time")]
+    Since,
+    #[error("newest_first must be true or false")]
+    NewestFirst,
+    #[error("limit must be between 1 and 100")]
+    Limit,
+    #[error("offset must be 0 or more")]
+    Offset,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RawSearch<'a> {
+    pub text: &'a str,
+    pub state: &'a str,
+    pub since: &'a str,
+    pub newest_first: &'a str,
+    pub limit: &'a str,
+    pub offset: &'a str,
+}
+
+impl Search {
+    pub fn parse(raw: RawSearch<'_>) -> std::result::Result<Self, SearchError> {
+        let state = if raw.state.is_empty() {
+            None
+        } else {
+            Some(UnitState::parse(raw.state).map_err(|_| SearchError::State)?)
+        };
+        let since = if raw.since.is_empty() {
+            None
+        } else {
+            Some(
+                DateTime::parse_from_rfc3339(raw.since)
+                    .map_err(|_| SearchError::Since)?
+                    .with_timezone(&Utc),
+            )
+        };
+        let newest_first = match raw.newest_first {
+            "" | "false" => false,
+            "true" => true,
+            _ => return Err(SearchError::NewestFirst),
+        };
+        let limit = if raw.limit.is_empty() {
+            None
+        } else {
+            Some(
+                raw.limit
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| (1..=MAX_PAGE).contains(n))
+                    .ok_or(SearchError::Limit)?,
+            )
+        };
+        let offset = if raw.offset.is_empty() {
+            0
+        } else {
+            raw.offset
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n >= 0)
+                .ok_or(SearchError::Offset)?
+        };
+        Ok(Self {
+            text: raw.text.to_owned(),
+            state,
+            since,
+            newest_first,
+            limit,
+            offset,
+        })
+    }
+
+    #[must_use]
+    pub fn matches(&self, unit: &Unit) -> bool {
+        let text = self.text.trim().to_lowercase();
+        (text.is_empty()
+            || unit.title.to_lowercase().contains(&text)
+            || unit.request.to_lowercase().contains(&text))
+            && self.state.is_none_or(|state| unit.state == Some(state))
+            && self.since.is_none_or(|since| unit.created_at >= since)
+    }
+
+    #[must_use]
+    pub fn like_pattern(&self) -> String {
+        let text = self.text.trim();
+        if text.is_empty() {
+            return String::new();
+        }
+        let escaped = text
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        format!("%{escaped}%")
+    }
+
+    #[must_use]
+    pub fn page(&self, mut units: Vec<Unit>) -> Vec<Unit> {
+        units.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        if self.newest_first {
+            units.reverse();
+        }
+        let offset = usize::try_from(self.offset.max(0)).unwrap_or(usize::MAX);
+        let limit = self.limit.map_or(usize::MAX, |n| {
+            usize::try_from(n.max(0)).unwrap_or(usize::MAX)
+        });
+        units.into_iter().skip(offset).take(limit).collect()
+    }
 }
 
 impl UnitFilter {
@@ -242,6 +367,7 @@ impl UnitFilter {
         self.factory_id
             .as_ref()
             .is_none_or(|id| unit.place == Place::Factory && &unit.factory_id == id)
+            && self.search.matches(unit)
     }
 }
 
@@ -1114,9 +1240,179 @@ mod tests {
             project_id: project_id.map(str::to_owned),
             place,
             factory_id: factory_id.map(str::to_owned),
+            ..UnitFilter::default()
         };
         let unit = unit(unit_place, holder, unit_factory, None);
         assert_eq!(filter.keeps(&unit), kept);
+    }
+
+    fn searched(
+        text: &str,
+        state: Option<UnitState>,
+        since: Option<i64>,
+        (title, request): (&str, &str),
+        unit_state: Option<UnitState>,
+        created: i64,
+    ) -> bool {
+        let mut u = unit(Place::Factory, "ana", "f1", unit_state);
+        u.title = title.into();
+        u.request = request.into();
+        u.created_at = DateTime::<Utc>::from_timestamp(created, 0).unwrap();
+        let filter = UnitFilter {
+            holder: "ana".into(),
+            search: Search {
+                text: text.into(),
+                state,
+                since: since.map(|t| DateTime::<Utc>::from_timestamp(t, 0).unwrap()),
+                ..Search::default()
+            },
+            ..UnitFilter::default()
+        };
+        filter.keeps(&u)
+    }
+
+    #[rstest]
+    #[case("", None, None, ("Fix", ""), None, 100, true)]
+    #[case("CHECKOUT", None, None, ("Fix checkout", ""), None, 100, true)]
+    #[case("cart", None, None, ("Fix", "Open the Cart page"), None, 100, true)]
+    #[case("  cart ", None, None, ("Fix", "Open the Cart page"), None, 100, true)]
+    #[case("login", None, None, ("Fix checkout", "Open the cart"), None, 100, false)]
+    #[case(
+        "",
+        Some(UnitState::Done),
+        None,
+        ("Fix", ""),
+        Some(UnitState::Done),
+        100,
+        true
+    )]
+    #[case(
+        "",
+        Some(UnitState::Done),
+        None,
+        ("Fix", ""),
+        Some(UnitState::Stalled),
+        100,
+        false
+    )]
+    #[case("", Some(UnitState::Done), None, ("Fix", ""), None, 100, false)]
+    #[case("", None, Some(100), ("Fix", ""), None, 100, true)]
+    #[case("", None, Some(100), ("Fix", ""), None, 99, false)]
+    #[case(
+        "fix",
+        Some(UnitState::Done),
+        Some(50),
+        ("Fix", ""),
+        Some(UnitState::Done),
+        60,
+        true
+    )]
+    #[case(
+        "fix",
+        Some(UnitState::Done),
+        Some(50),
+        ("Fix", ""),
+        Some(UnitState::Done),
+        40,
+        false
+    )]
+    fn a_search_keeps_the_units_that_match_every_criterion(
+        #[case] text: &str,
+        #[case] state: Option<UnitState>,
+        #[case] since: Option<i64>,
+        #[case] words: (&str, &str),
+        #[case] unit_state: Option<UnitState>,
+        #[case] created: i64,
+        #[case] kept: bool,
+    ) {
+        assert_eq!(
+            searched(text, state, since, words, unit_state, created),
+            kept
+        );
+    }
+
+    #[rstest]
+    #[case("plain", "%plain%")]
+    #[case("  padded ", "%padded%")]
+    #[case("100%", "%100\\%%")]
+    #[case("a_b", "%a\\_b%")]
+    #[case("back\\slash", "%back\\\\slash%")]
+    #[case("", "")]
+    #[case("   ", "")]
+    fn a_search_text_becomes_a_like_pattern(#[case] text: &str, #[case] pattern: &str) {
+        let search = Search {
+            text: text.into(),
+            ..Search::default()
+        };
+        assert_eq!(search.like_pattern(), pattern);
+    }
+
+    fn numbered(ids: &[(&str, i64)]) -> Vec<Unit> {
+        ids.iter()
+            .map(|(id, at)| {
+                let mut u = unit(Place::Factory, "ana", "f1", None);
+                u.id = (*id).into();
+                u.created_at = DateTime::<Utc>::from_timestamp(*at, 0).unwrap();
+                u
+            })
+            .collect()
+    }
+
+    #[rstest]
+    #[case(false, None, 0, &["a", "b", "c", "d"])]
+    #[case(true, None, 0, &["d", "c", "b", "a"])]
+    #[case(true, Some(2), 0, &["d", "c"])]
+    #[case(true, Some(2), 2, &["b", "a"])]
+    #[case(true, Some(2), 4, &[])]
+    #[case(false, Some(1), 1, &["b"])]
+    fn a_search_orders_and_pages_the_units(
+        #[case] newest_first: bool,
+        #[case] limit: Option<i64>,
+        #[case] offset: i64,
+        #[case] expected: &[&str],
+    ) {
+        let search = Search {
+            newest_first,
+            limit,
+            offset,
+            ..Search::default()
+        };
+        let units = numbered(&[("c", 30), ("a", 10), ("d", 40), ("b", 20)]);
+        let ids: Vec<String> = search.page(units).into_iter().map(|u| u.id).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn units_created_together_keep_a_stable_order_by_id() {
+        let search = Search {
+            newest_first: true,
+            ..Search::default()
+        };
+        let units = numbered(&[("a", 10), ("b", 10), ("c", 10)]);
+        let ids: Vec<String> = search.page(units).into_iter().map(|u| u.id).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    #[rstest]
+    #[case(RawSearch::default(), Ok(Search::default()))]
+    #[case(RawSearch { text: "dark", ..RawSearch::default() }, Ok(Search { text: "dark".into(), ..Search::default() }))]
+    #[case(RawSearch { state: "done", ..RawSearch::default() }, Ok(Search { state: Some(UnitState::Done), ..Search::default() }))]
+    #[case(RawSearch { newest_first: "true", limit: "100", offset: "0", ..RawSearch::default() }, Ok(Search { newest_first: true, limit: Some(100), ..Search::default() }))]
+    #[case(RawSearch { newest_first: "false", limit: "1", offset: "7", ..RawSearch::default() }, Ok(Search { limit: Some(1), offset: 7, ..Search::default() }))]
+    #[case(RawSearch { since: "2026-12-08T00:00:00Z", ..RawSearch::default() }, Ok(Search { since: DateTime::<Utc>::from_timestamp(1_796_688_000, 0), ..Search::default() }))]
+    #[case(RawSearch { state: "finished", ..RawSearch::default() }, Err(SearchError::State))]
+    #[case(RawSearch { since: "yesterday", ..RawSearch::default() }, Err(SearchError::Since))]
+    #[case(RawSearch { newest_first: "maybe", ..RawSearch::default() }, Err(SearchError::NewestFirst))]
+    #[case(RawSearch { limit: "0", ..RawSearch::default() }, Err(SearchError::Limit))]
+    #[case(RawSearch { limit: "101", ..RawSearch::default() }, Err(SearchError::Limit))]
+    #[case(RawSearch { limit: "many", ..RawSearch::default() }, Err(SearchError::Limit))]
+    #[case(RawSearch { offset: "-1", ..RawSearch::default() }, Err(SearchError::Offset))]
+    #[case(RawSearch { offset: "x", ..RawSearch::default() }, Err(SearchError::Offset))]
+    fn a_search_is_read_from_text_and_refuses_what_it_cannot_read(
+        #[case] raw: RawSearch<'_>,
+        #[case] expected: std::result::Result<Search, SearchError>,
+    ) {
+        assert_eq!(Search::parse(raw), expected);
     }
 
     #[rstest]

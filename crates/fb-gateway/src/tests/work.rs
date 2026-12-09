@@ -212,6 +212,81 @@ async fn list_shows_the_callers_workbench_and_the_factories(
     assert_eq!(ids(&reply), expected);
 }
 
+fn requested(id: &str, factory_id: &str, request: &str, state: UnitState) -> Unit {
+    Unit {
+        request: request.to_owned(),
+        ..in_factory(id, factory_id, state)
+    }
+}
+
+#[rstest]
+#[case("", &["old", "mid", "new", "other"])]
+#[case("?newest_first=true", &["other", "new", "mid", "old"])]
+#[case("?newest_first=true&limit=2", &["other", "new"])]
+#[case("?newest_first=true&limit=2&offset=2", &["mid", "old"])]
+#[case("?q=DARK", &["old", "other"])]
+#[case("?q=dark&factory_id=f1", &["old"])]
+#[case("?q=100%25", &[])]
+#[case("?q=title%20of%20mid", &["mid"])]
+#[case("?state=done", &["old", "other"])]
+#[case("?state=done&q=dark&factory_id=f2", &["other"])]
+#[case("?since=2026-12-08T00:00:00Z", &["mid", "new", "other"])]
+#[case("?newest_first=true&state=done&since=2026-12-01T00:00:00Z&limit=1", &["other"])]
+#[tokio::test]
+async fn list_searches_the_requests_of_the_factories(
+    #[case] query: &str,
+    #[case] expected: &[&str],
+) {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let dated = |unit: Unit, ago: chrono::Duration| Unit {
+        created_at: now - ago,
+        updated_at: now - ago,
+        ..unit
+    };
+    let app = seeded(vec![
+        dated(
+            requested("old", "f1", "Add a dark mode toggle", UnitState::Done),
+            chrono::Duration::days(300),
+        ),
+        dated(
+            requested("mid", "f1", "Fix the cart", UnitState::Stalled),
+            chrono::Duration::days(1),
+        ),
+        dated(
+            requested("new", "f1", "Rename Projects", UnitState::InProgress),
+            chrono::Duration::hours(2),
+        ),
+        dated(
+            requested("other", "f2", "Dark theme for emails", UnitState::Done),
+            chrono::Duration::hours(1),
+        ),
+    ]);
+    let reply = get(&app, &format!("/api/v1/units{query}")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(ids(&reply), expected);
+}
+
+#[rstest]
+#[case(
+    "?state=finished",
+    "state must be in_progress, waiting, stalled, rejected or done"
+)]
+#[case("?since=yesterday", "since must be an RFC 3339 time")]
+#[case("?limit=0", "limit must be between 1 and 100")]
+#[case("?limit=101", "limit must be between 1 and 100")]
+#[case("?limit=many", "limit must be between 1 and 100")]
+#[case("?offset=-1", "offset must be 0 or more")]
+#[case("?newest_first=maybe", "newest_first must be true or false")]
+#[tokio::test]
+async fn list_rejects_a_search_it_cannot_read(#[case] query: &str, #[case] error: &str) {
+    let app = TestApp::new();
+    let reply = get(&app, &format!("/api/v1/units{query}")).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error(), error);
+}
+
 #[tokio::test]
 async fn list_rejects_an_unknown_place() {
     let app = TestApp::new();

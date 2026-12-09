@@ -4,8 +4,8 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use fb_storage::{
-    Attachment, Edit, Entry, Handoff, Move, Place, TextError, Unit, UnitFilter, UnitState,
-    check_record_text, title_of,
+    Attachment, Edit, Entry, Handoff, Move, Place, RawSearch, Search, TextError, Unit, UnitFilter,
+    UnitState, check_record_text, title_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,30 @@ pub(super) struct ListQuery {
     place: String,
     #[serde(default)]
     factory_id: String,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    since: String,
+    #[serde(default)]
+    newest_first: String,
+    #[serde(default)]
+    limit: String,
+    #[serde(default)]
+    offset: String,
+}
+
+fn searched(query: &ListQuery) -> Result<Search, ApiError> {
+    Search::parse(RawSearch {
+        text: &query.q,
+        state: &query.state,
+        since: &query.since,
+        newest_first: &query.newest_first,
+        limit: &query.limit,
+        offset: &query.offset,
+    })
+    .map_err(|err| ApiError::bad_request(err.to_string()))
 }
 
 pub(super) async fn list(
@@ -63,11 +87,13 @@ pub(super) async fn list(
             ApiError::bad_request(format!("place must be workbench or factory ({err})"))
         })?)
     };
+    let search = searched(&query)?;
     let filter = UnitFilter {
         holder: caller.user_id,
         project_id: Some(query.project_id).filter(|id| !id.is_empty()),
         place,
         factory_id: Some(query.factory_id).filter(|id| !id.is_empty()),
+        search,
     };
     match state.deps.work.list_units(&filter).await {
         Ok(units) => Ok(json_response(StatusCode::OK, &units)),

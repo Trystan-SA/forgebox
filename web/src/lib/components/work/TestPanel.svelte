@@ -1,13 +1,17 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { fade, slide } from 'svelte/transition';
+	import { latest } from '#lib/work/latest';
 	import { PANE_MS, PANEL_MS, motionMs, prefersReducedMotion } from '#lib/work/motion';
 	import type { Factory, FactoryEntry, Unit } from '#lib/api/types';
 	import { listJournal, searchRequests } from '#lib/api/client';
 	import { failureMessage } from '#lib/work/errors';
 	import { formatAt } from '#lib/work/journal';
 	import {
+		DEFAULT_SEARCH,
 		PAGE_SIZE,
+		appendPage,
+		isFiltered,
 		RANGES,
 		receivedText,
 		replayOf,
@@ -33,12 +37,10 @@
 
 	let { projectId, factory, factories, entries, dirty, onrun, onclose }: Props = $props();
 
-	const DEFAULT: PastSearch = { text: '', scope: 'this', state: '', range: 'any' };
-
 	let panel = $state<HTMLElement | null>(null);
 	let chosen = $state('');
 	let typed = $state('');
-	let search = $state<PastSearch>({ ...DEFAULT });
+	let search = $state<PastSearch>({ ...DEFAULT_SEARCH });
 	let results = $state<Unit[]>([]);
 	let more = $state(false);
 	let loading = $state(false);
@@ -48,10 +50,10 @@
 	let preset = $state<{ values: Record<string, FieldValue>; text: string } | null>(null);
 	let replaying = $state(false);
 	let selected = $state<Unit | null>(null);
-	let ticket = 0;
+	const begin = latest();
 
 	const entry = $derived(entries.find((e) => e.id === chosen) ?? entries[0] ?? null);
-	const filtered = $derived(search.text !== '' || search.state !== '' || search.range !== 'any' || search.scope !== 'this');
+	const filtered = $derived(isFiltered(search));
 	const states = Object.entries(STATE_LABELS);
 
 	function factoryName(id: string): string {
@@ -59,19 +61,19 @@
 	}
 
 	async function fetchPage(offset: number) {
-		const mine = ++ticket;
+		const current = begin();
 		loading = true;
 		failure = '';
 		try {
 			const page = await searchRequests(requestQuery(search, projectId, factory.id, offset, new Date()));
-			if (mine !== ticket) return;
-			results = offset === 0 ? page : [...results, ...page];
+			if (!current()) return;
+			results = offset === 0 ? page : appendPage(results, page);
 			more = page.length === PAGE_SIZE;
 		} catch (err) {
-			if (mine !== ticket) return;
+			if (!current()) return;
 			failure = failureMessage('Past requests not loaded', err);
 		} finally {
-			if (mine === ticket) loading = false;
+			if (current()) loading = false;
 		}
 	}
 
@@ -94,7 +96,7 @@
 
 	function clear() {
 		typed = '';
-		search = { ...DEFAULT };
+		search = { ...DEFAULT_SEARCH };
 	}
 
 	async function run(entryId: string, body: Body): Promise<boolean> {
@@ -142,7 +144,8 @@
 	}
 
 	function keydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && panel?.contains(document.activeElement)) onclose();
+		if (event.key !== 'Escape' || event.target instanceof HTMLSelectElement) return;
+		if (panel?.contains(document.activeElement)) onclose();
 	}
 
 	onMount(() => {
@@ -173,7 +176,7 @@
 				{#if entries.length > 1}
 					<label class="panel__entry">
 						Input
-						<select bind:value={chosen}>
+						<select bind:value={chosen} onchange={fresh}>
 							{#each entries as e (e.id)}
 								<option value={e.id}>{e.name}</option>
 							{/each}

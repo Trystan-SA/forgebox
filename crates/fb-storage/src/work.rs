@@ -234,7 +234,83 @@ pub struct Search {
     pub offset: i64,
 }
 
+pub const MAX_PAGE: i64 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SearchError {
+    #[error("state must be in_progress, waiting, stalled, rejected or done")]
+    State,
+    #[error("since must be an RFC 3339 time")]
+    Since,
+    #[error("newest_first must be true or false")]
+    NewestFirst,
+    #[error("limit must be between 1 and 100")]
+    Limit,
+    #[error("offset must be 0 or more")]
+    Offset,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RawSearch<'a> {
+    pub text: &'a str,
+    pub state: &'a str,
+    pub since: &'a str,
+    pub newest_first: &'a str,
+    pub limit: &'a str,
+    pub offset: &'a str,
+}
+
 impl Search {
+    pub fn parse(raw: RawSearch<'_>) -> std::result::Result<Self, SearchError> {
+        let state = if raw.state.is_empty() {
+            None
+        } else {
+            Some(UnitState::parse(raw.state).map_err(|_| SearchError::State)?)
+        };
+        let since = if raw.since.is_empty() {
+            None
+        } else {
+            Some(
+                DateTime::parse_from_rfc3339(raw.since)
+                    .map_err(|_| SearchError::Since)?
+                    .with_timezone(&Utc),
+            )
+        };
+        let newest_first = match raw.newest_first {
+            "" | "false" => false,
+            "true" => true,
+            _ => return Err(SearchError::NewestFirst),
+        };
+        let limit = if raw.limit.is_empty() {
+            None
+        } else {
+            Some(
+                raw.limit
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| (1..=MAX_PAGE).contains(n))
+                    .ok_or(SearchError::Limit)?,
+            )
+        };
+        let offset = if raw.offset.is_empty() {
+            0
+        } else {
+            raw.offset
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n >= 0)
+                .ok_or(SearchError::Offset)?
+        };
+        Ok(Self {
+            text: raw.text.to_owned(),
+            state,
+            since,
+            newest_first,
+            limit,
+            offset,
+        })
+    }
+
     #[must_use]
     pub fn matches(&self, unit: &Unit) -> bool {
         let text = self.text.trim().to_lowercase();
@@ -1315,6 +1391,28 @@ mod tests {
         let units = numbered(&[("a", 10), ("b", 10), ("c", 10)]);
         let ids: Vec<String> = search.page(units).into_iter().map(|u| u.id).collect();
         assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    #[rstest]
+    #[case(RawSearch::default(), Ok(Search::default()))]
+    #[case(RawSearch { text: "dark", ..RawSearch::default() }, Ok(Search { text: "dark".into(), ..Search::default() }))]
+    #[case(RawSearch { state: "done", ..RawSearch::default() }, Ok(Search { state: Some(UnitState::Done), ..Search::default() }))]
+    #[case(RawSearch { newest_first: "true", limit: "100", offset: "0", ..RawSearch::default() }, Ok(Search { newest_first: true, limit: Some(100), ..Search::default() }))]
+    #[case(RawSearch { newest_first: "false", limit: "1", offset: "7", ..RawSearch::default() }, Ok(Search { limit: Some(1), offset: 7, ..Search::default() }))]
+    #[case(RawSearch { since: "2026-12-08T00:00:00Z", ..RawSearch::default() }, Ok(Search { since: DateTime::<Utc>::from_timestamp(1_796_688_000, 0), ..Search::default() }))]
+    #[case(RawSearch { state: "finished", ..RawSearch::default() }, Err(SearchError::State))]
+    #[case(RawSearch { since: "yesterday", ..RawSearch::default() }, Err(SearchError::Since))]
+    #[case(RawSearch { newest_first: "maybe", ..RawSearch::default() }, Err(SearchError::NewestFirst))]
+    #[case(RawSearch { limit: "0", ..RawSearch::default() }, Err(SearchError::Limit))]
+    #[case(RawSearch { limit: "101", ..RawSearch::default() }, Err(SearchError::Limit))]
+    #[case(RawSearch { limit: "many", ..RawSearch::default() }, Err(SearchError::Limit))]
+    #[case(RawSearch { offset: "-1", ..RawSearch::default() }, Err(SearchError::Offset))]
+    #[case(RawSearch { offset: "x", ..RawSearch::default() }, Err(SearchError::Offset))]
+    fn a_search_is_read_from_text_and_refuses_what_it_cannot_read(
+        #[case] raw: RawSearch<'_>,
+        #[case] expected: std::result::Result<Search, SearchError>,
+    ) {
+        assert_eq!(Search::parse(raw), expected);
     }
 
     #[rstest]

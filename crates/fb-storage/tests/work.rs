@@ -2100,6 +2100,18 @@ async fn search_finds_requests_by_text_state_date_and_page() {
     );
     assert_eq!(
         found(Search {
+            text: "dark".into(),
+            state: Some(UnitState::Done),
+            since: Some(day(30)),
+            newest_first: true,
+            limit: Some(1),
+            ..Search::default()
+        })
+        .await,
+        ["Emails"]
+    );
+    assert_eq!(
+        found(Search {
             newest_first: true,
             limit: Some(2),
             offset: 1,

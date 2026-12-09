@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Automation, EntryForm, FormUpload, HarnessInfo, HarnessKind, Router, RouterMode, EntryKind, ExitKind, Factory, LineSkill, Skill, Unit } from '#lib/api/types';
@@ -85,6 +85,7 @@
 	const factories = $derived(factoryStore.factories);
 	let units = $state<Unit[]>([]);
 	let testing = $state(false);
+	let testButton = $state<HTMLButtonElement | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let selectedId = $state<string | null>(null);
@@ -583,6 +584,12 @@
 		return sendTo(target.entry.id, body);
 	}
 
+	async function closeTest() {
+		testing = false;
+		await tick();
+		testButton?.focus();
+	}
+
 	async function runTest(entryId: string, body: Body): Promise<boolean> {
 		if (unsaved) await persist();
 		if (unsaved) {
@@ -761,7 +768,7 @@
 						/>
 					</FactoryCanvas>
 					{#if !testing}
-						<button type="button" class="test-button" onclick={() => (testing = true)}>
+						<button type="button" class="test-button" bind:this={testButton} onclick={() => (testing = true)}>
 							<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
 							Test
 						</button>
@@ -821,7 +828,7 @@
 					entries={testEntries(factory)}
 					dirty={unsaved}
 					onrun={runTest}
-					onclose={() => (testing = false)}
+					onclose={closeTest}
 				/>
 			{/if}
 		</section>

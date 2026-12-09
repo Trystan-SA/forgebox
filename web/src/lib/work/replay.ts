@@ -117,3 +117,19 @@ export function replayOf(entry: FactoryEntry, unit: Unit, journalText: string | 
 	}
 	return { values, text: null, ignored, left };
 }
+
+export const DEFAULT_SEARCH: PastSearch = { text: '', scope: 'this', state: '', range: 'any' };
+
+export function isFiltered(search: PastSearch): boolean {
+	return (
+		search.text.trim() !== '' ||
+		search.state !== DEFAULT_SEARCH.state ||
+		search.range !== DEFAULT_SEARCH.range ||
+		search.scope !== DEFAULT_SEARCH.scope
+	);
+}
+
+export function appendPage(shown: Unit[], page: Unit[]): Unit[] {
+	const known = new Set(shown.map((u) => u.id));
+	return [...shown, ...page.filter((u) => !known.has(u.id))];
+}

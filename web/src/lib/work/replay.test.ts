@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Factory, FactoryEntry, FormField, FormFieldKind, Unit, UnitRecord } from '#lib/api/types';
 import {
+	DEFAULT_SEARCH,
 	PAGE_SIZE,
+	appendPage,
+	isFiltered,
 	RANGES,
 	receivedText,
 	replayOf,
@@ -182,5 +185,32 @@ describe('replayOf', () => {
 	])('cannot fill a form from %s', (_, journal) => {
 		const only = { fields: [field('count', 'number')] };
 		expect(replayOf(entry({ form: only }), unit('1'), journal)).toBeNull();
+	});
+});
+
+describe('isFiltered', () => {
+	it.each([
+		['the default search', {}, false],
+		['a text of blanks', { text: '   ' }, false],
+		['a text', { text: 'dark' }, true],
+		['all factories', { scope: 'all' }, true],
+		['a state', { state: 'done' }, true],
+		['a range', { range: 'week' }, true]
+	] as const)('is %s', (_, over, expected) => {
+		expect(isFiltered({ ...DEFAULT_SEARCH, ...over })).toBe(expected);
+	});
+});
+
+describe('appendPage', () => {
+	it('adds the units of the next page after the ones shown', () => {
+		expect(appendPage([unit('1'), unit('2')], [unit('3')]).map((u) => u.id)).toEqual(['1', '2', '3']);
+	});
+
+	it('drops a unit that a shifted page repeats', () => {
+		expect(appendPage([unit('1'), unit('2')], [unit('2'), unit('3')]).map((u) => u.id)).toEqual(['1', '2', '3']);
+	});
+
+	it('keeps the list when the page is empty', () => {
+		expect(appendPage([unit('1')], []).map((u) => u.id)).toEqual(['1']);
 	});
 });

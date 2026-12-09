@@ -1,100 +1,75 @@
 # ForgeBox
 
-> ⚠️ **Work in progress.** ForgeBox is under active early development. Interfaces,
-> commands, and deployment layout may change without notice, and there is no
-> stable release yet. Not ready for production use.
+> ⚠️ **Work in progress.** Early development, no stable release, not ready for production.
 
-Open-source AI automation platform. Runs AI-generated tasks in hardened
-Docker containers so non-technical users in organizations can safely trigger AI
-automation. A container shares the host kernel and is not a virtual machine:
-install ForgeBox on a Linux VM that can be lost without harm.
+**The open-source, self-hosted software factory. Every agent runs in its own
+hardened container.**
 
-![Automation editor — canvas with triggers, AI step, tool, and switch nodes](specs/images/automation-editor.png)
+![Factory editor — a manual input feeds Code, then Security and Review in parallel, joined by Q.A, which opens a pull request](specs/images/factory-editor.png)
 
-## Why ForgeBox
+ForgeBox works on your Git repositories in two modes:
 
-- **Safe by default**, every LLM-invoked tool is to run inside a hardened Docker
-  container (non-root, no capabilities, no Docker socket). Workbench sessions do
-  today; the engine's tool calls still run on the host in development mode, a
-  recorded gap (specs/10.0.0-security-model.md).
-- **No network unless granted**, containers have no internet access unless the task
-  definition explicitly allowlists specific domains.
-- **Pluggable** providers (OpenAI, Anthropic, ...), channels (Slack, webhook,
-  email), tools, and storage backends are all plugins behind stable SDK interfaces.
-- **Single entry point**, API, WebSocket, and admin dashboard all route through
-  one gateway binary.
+- **Workbench**: you work with a coding agent (Claude Code, GitHub Copilot CLI)
+  in its own terminal, inside a hardened Docker container per worker, with a
+  live preview of the project.
+- **Factory**: you draw production lines on a canvas: inputs (manual, GitHub,
+  Linear, …), AI agents, scripts and routers, outputs (pull request, message,
+  merge). Nothing runs a line yet.
+
+A container shares the host kernel: install ForgeBox on a Linux VM you can
+afford to lose.
 
 ## Quick Start
 
-Requires Docker. Everything else (Rust, Node, Postgres) runs in containers.
+Requires Docker.
 
 ```bash
-# Set provider API keys (or skip and add them later from the dashboard)
-export ANTHROPIC_API_KEY=sk-...
-export OPENAI_API_KEY=sk-...
+export FORGEBOX_FIRST_PASSWORD=$(openssl rand -base64 32)  # setup password
+export FORGEBOX_DB_ENCRYPTION_KEY=$(openssl rand -hex 32)  # encrypts secrets in the DB, back it up
+export ANTHROPIC_API_KEY=sk-...                            # optional, can be added later
 
-# Setup password: asked once by the dashboard to create the first admin account.
-# In production, always generate it randomly and remove it once setup is done.
-export FORGEBOX_FIRST_PASSWORD=$(openssl rand -base64 32)
-
-# Encryption key for provider credentials added at runtime via the dashboard.
-# Required. Treat as a separate secret from the DB — backups need both.
-export FORGEBOX_DB_ENCRYPTION_KEY=$(openssl rand -hex 32)
-
-# Start the stack
+make workbench-image
 docker compose -f docker-compose.dev.yml up
 ```
 
-Services:
+Open http://localhost:3000, enter the setup password
+(`echo $FORGEBOX_FIRST_PASSWORD`), then create the admin account. Outside local
+development, serve the setup page over HTTPS only. Every variable is in
+[`.env.example`](./.env.example).
 
-| Service   | Port | Description                                         |
-| --------- | ---- | --------------------------------------------------- |
-| backend   | 8420 | Rust API server (gateway)                             |
-| backend   | 8421 | gRPC listener                                       |
-| dashboard | 3000 | Vite dev server (web UI)                            |
-| postgres  | 5432 | Required — single store for everything (+ pgvector) |
-
-Open http://localhost:3000. The first-time setup page asks for `FORGEBOX_FIRST_PASSWORD` (`echo $FORGEBOX_FIRST_PASSWORD`), then lets you create the admin account. After 5 wrong attempts setup is locked for 15 minutes.
-
-## Build Commands
+## Development
 
 ```bash
-make build            # Compile all binaries to ./bin/
-make build-agent      # Build the sandbox agent (statically linked)
-make dev              # Backend (watch) + dashboard (npm run dev) + Postgres in Docker
-make test             # Unit tests
-make test-integration # Integration tests (requires PostgreSQL)
-make lint             # rustfmt + clippy
-make workbench-image  # Build the workbench container image
+make dev    # backend, dashboard and Postgres in Docker, synced with your edits
+make test   # unit tests
+make lint   # rustfmt + clippy
+make help   # every target
 ```
 
-## Repository Layout
+## Layout
 
 ```
-cmd/                  # Binary entry points (gateway, scheduler, agent, CLI)
-internal/             # Private application code
-pkg/                  # Public libraries — plugin SDK, API client, permissions
-plugins/              # Built-in providers, channels, tools, storage backends
-web/                  # Admin dashboard (SvelteKit, embedded in gateway binary)
-deploy/               # Docker Compose, Kubernetes, Terraform manifests
-test/e2e/             # End-to-end test suites
-specs/                # Specs and documentation (architecture, security, plugins)
+crates/   Rust workspace: the forgebox binary and one crate per domain
+web/      dashboard (SvelteKit)
+deploy/   Docker, Kubernetes, systemd, workbench image
+specs/    specs and documentation
 ```
 
-## Architecture Principles
+## Principles
 
-1. Container isolation is mandatory — no tool execution on the host (a gap is recorded for the engine's `local` mode).
-2. The gateway is the only ingress path.
-3. Deny-by-default networking and permissions; grants are explicit and additive.
-4. Structured JSON logging via `slog` for audit trail and observability.
-5. Plugin interfaces in `pkg/sdk/` are stable and versioned.
+- Every LLM-invoked tool runs in a hardened container, with no network unless a
+  domain is allowlisted. Built for the workbench; the engine's tool calls still
+  run on the host in `vm.mode: local` ([specs 10.0.0](specs/10.0.0-security-model.md)).
+- The gateway is the only entry point.
+- Deny by default; every grant is explicit.
+- Providers, channels, tools and storage are plugins behind `crates/fb-sdk/`.
 
 ## Documentation
 
-- [`CONTRIBUTING.md`](./CONTRIBUTING.md) — dev setup, code style, PR process, plugin authoring.
-- [`SECURITY.md`](./SECURITY.md) — reporting vulnerabilities.
-- [`web/DESIGN_SYSTEM.md`](./web/DESIGN_SYSTEM.md) — frontend design system.
-- [`specs/`](./specs/) — specs, architecture, security model, plugin guide.
+- [`specs/MANIFEST.md`](./specs/MANIFEST.md): positioning and principles.
+- [`specs/`](./specs/): one chapter per domain.
+- [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`SECURITY.md`](./SECURITY.md),
+  [`web/DESIGN_SYSTEM.md`](./web/DESIGN_SYSTEM.md).
 
 ## License
 

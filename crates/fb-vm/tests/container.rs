@@ -35,6 +35,27 @@ async fn the_agent_runs_as_an_unprivileged_user_in_the_workspace() {
 }
 
 #[tokio::test]
+async fn a_stopped_or_removed_sandbox_is_not_running() {
+    let (container, id) = sandbox(&[]).await;
+    assert!(container.running(&id).await.unwrap());
+
+    let stopped = std::process::Command::new("docker")
+        .args(["stop", "-t", "0", &id])
+        .output()
+        .unwrap();
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let after_stop = container.running(&id).await.unwrap();
+    container.destroy(&id).await.unwrap();
+    assert!(!after_stop);
+
+    assert!(!container.running(&id).await.unwrap());
+}
+
+#[tokio::test]
 async fn the_unprivileged_user_cannot_open_the_network_again() {
     let (container, id) = sandbox(&[]).await;
     let out = container

@@ -1,3 +1,4 @@
+import { ApiError } from '#lib/api/error';
 import type {
 	WorkbenchActivity,
 	WorkbenchKind,
@@ -49,6 +50,10 @@ export function signInNotice(
 ): string | null {
 	const offered = kinds.find((k) => k.kind === kind);
 	return offered && !offered.connected ? SIGN_IN_NOTICES[kind] : null;
+}
+
+export function sessionChanged(err: unknown): boolean {
+	return err instanceof ApiError && err.status === 409;
 }
 
 export function needsDefault(terminals: WorkbenchTerminal[]): boolean {

@@ -6,8 +6,8 @@ use chrono::Utc;
 use fb_storage::workbench::{Change, Deletion, Outcome, Session, Start};
 use fb_storage::{Loadable, ProjectStore, SkillStore, UnitStore, loadable};
 use fb_workbench::{
-    Agent, Checked, Checkout, Connections, Plan, Sandbox, SandboxSpec, State, Step, agent_home,
-    reason,
+    Agent, Checked, Checkout, Connections, Kind, Plan, SANDBOX_STOPPED, Sandbox, SandboxSpec,
+    State, Step, agent_home, reason,
 };
 use uuid::Uuid;
 
@@ -60,6 +60,14 @@ pub enum DeleteError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum CheckError {
+    #[error("workbench: {0}")]
+    Store(#[from] fb_storage::Error),
+    #[error("workbench: {0}")]
+    Backend(#[from] fb_workbench::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum StopError {
     #[error("unit of work not found")]
     NoUnit,
@@ -74,6 +82,22 @@ pub struct Service {
     pub terminals: crate::terminals::Terminals,
     pub store: Arc<dyn fb_storage::workbench::Store>,
     pub sandbox: Arc<dyn Sandbox>,
+}
+
+impl Service {
+    pub async fn open_terminal(
+        &self,
+        session: &Session,
+        kind: Kind,
+    ) -> Result<crate::terminals::Info, crate::terminals::AttachError> {
+        use crate::terminals::AttachError;
+        match self.workbench.end_if_stopped(session).await {
+            Ok(true) => Err(AttachError::NotAvailable),
+            Ok(false) => self.terminals.open(session, kind).await,
+            Err(CheckError::Store(err)) => Err(AttachError::Store(err)),
+            Err(CheckError::Backend(err)) => Err(AttachError::Backend(err)),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -255,7 +279,36 @@ impl Workbench {
         }
     }
 
+    pub async fn end_if_stopped(&self, session: &Session) -> Result<bool, CheckError> {
+        if session.state != State::Ready || session.sandbox_id.is_empty() {
+            return Ok(false);
+        }
+        if self.sandbox.running(&session.sandbox_id).await? {
+            return Ok(false);
+        }
+        tracing::warn!(
+            session = %session.id,
+            sandbox = %session.sandbox_id,
+            "workbench: the sandbox stopped, the session ends"
+        );
+        self.store
+            .end_session(&session.id, State::Failed, None, SANDBOX_STOPPED)
+            .await?;
+        Ok(true)
+    }
+
     pub async fn reconcile(&self) -> fb_storage::Result<usize> {
+        for session in self.store.ready_sessions().await? {
+            match self.end_if_stopped(&session).await {
+                Ok(_) => {}
+                Err(CheckError::Store(err)) => return Err(err),
+                Err(CheckError::Backend(err)) => tracing::warn!(
+                    session = %session.id,
+                    error = %err,
+                    "workbench: the sandbox could not be checked, the session is kept"
+                ),
+            }
+        }
         let mut destroyed = 0;
         for session in self.store.sessions_to_destroy().await? {
             match self.sandbox.destroy(&session.sandbox_id).await {
@@ -552,12 +605,14 @@ mod tests {
         MockProjectStore, MockSkillStore, MockUnitStore, Place, Project, Scope, Skill, Unit,
     };
     use fb_workbench::{
-        Error as WbError, Exec, MockCheckout, MockConnections, MockSandbox, Root, State, Token,
+        Error as WbError, Exec, Kind, MockCheckout, MockConnections, MockSandbox, Root, State,
+        Token,
     };
     use mockall::predicate::eq;
     use tempfile::tempdir;
 
     use super::*;
+    use crate::terminals::{AttachError, Terminals};
 
     fn at() -> DateTime<Utc> {
         DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap()
@@ -692,6 +747,17 @@ mod tests {
             sessions.clear();
             self.deleted.lock().unwrap().push(());
             Ok(Deletion::Deleted)
+        }
+
+        async fn ready_sessions(&self) -> fb_storage::Result<Vec<Session>> {
+            Ok(self
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|s| s.state == State::Ready && !s.sandbox_id.is_empty())
+                .cloned()
+                .collect())
         }
 
         async fn sessions_to_destroy(&self) -> fb_storage::Result<Vec<Session>> {
@@ -1234,6 +1300,9 @@ mod tests {
         ) -> Result<Box<dyn fb_workbench::Terminal>, WbError> {
             Err(WbError::Backend("unused".into()))
         }
+        async fn running(&self, _: &str) -> Result<bool, WbError> {
+            Ok(true)
+        }
         async fn destroy(&self, _: &str) -> Result<(), WbError> {
             Ok(())
         }
@@ -1749,5 +1818,135 @@ mod tests {
 
         assert_eq!(*store.released.lock().unwrap(), vec!["s-one".to_string()]);
         assert_eq!(store.get("s-two").sandbox_id, "box-b");
+    }
+
+    fn ready(id: &str, sandbox_id: &str) -> Session {
+        let mut session = new_session();
+        session.id = id.into();
+        session.state = State::Ready;
+        session.step = None;
+        session.sandbox_id = sandbox_id.into();
+        session
+    }
+
+    #[tokio::test]
+    async fn a_ready_session_whose_sandbox_stopped_ends_failed() {
+        let store = Arc::new(FakeStore::with(&ready("s-gone", "box-gone")));
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_running()
+            .with(eq("box-gone"))
+            .returning(|_| Ok(false));
+        sandbox
+            .expect_destroy()
+            .with(eq("box-gone"))
+            .times(1)
+            .returning(|_| Ok(()));
+        let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
+
+        assert_eq!(bench.reconcile().await.unwrap(), 1);
+
+        let ended = store.get("s-gone");
+        assert_eq!(ended.state, State::Failed);
+        assert_eq!(ended.step, None);
+        assert_eq!(ended.reason, "the sandbox stopped: start the worker again");
+        assert!(ended.ended_at.is_some());
+        assert_eq!(*store.released.lock().unwrap(), vec!["s-gone".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_ready_session_whose_sandbox_runs_is_kept() {
+        let store = Arc::new(FakeStore::with(&ready("s-up", "box-up")));
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_running()
+            .with(eq("box-up"))
+            .returning(|_| Ok(true));
+        sandbox.expect_destroy().never();
+        let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
+
+        assert_eq!(bench.reconcile().await.unwrap(), 0);
+
+        let kept = store.get("s-up");
+        assert_eq!(kept.state, State::Ready);
+        assert_eq!(kept.sandbox_id, "box-up");
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_that_cannot_be_checked_keeps_its_session() {
+        let store = Arc::new(FakeStore::with(&ready("s-unknown", "box-unknown")));
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_running()
+            .returning(|_| Err(WbError::Backend("docker down".into())));
+        sandbox.expect_destroy().never();
+        let bench = bench(store.clone(), sandbox, MockCheckout::new(), connected());
+
+        assert_eq!(bench.reconcile().await.unwrap(), 0);
+
+        assert_eq!(store.get("s-unknown").state, State::Ready);
+    }
+
+    fn service(store: Arc<FakeStore>, sandbox: MockSandbox) -> Service {
+        let sandbox: Arc<dyn Sandbox> = Arc::new(sandbox);
+        let workbench = Workbench::new(
+            store.clone(),
+            Records {
+                units: Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
+                projects: Arc::new(projects()),
+                skills: Arc::new(no_skills()),
+            },
+            Arc::clone(&sandbox),
+            Arc::new(MockCheckout::new()),
+            Arc::new(connected()),
+            settings(),
+        );
+        Service {
+            workbench: Arc::new(workbench),
+            terminals: Terminals::new(Arc::clone(&sandbox), Arc::new(connected())),
+            store,
+            sandbox,
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_terminal_in_a_stopped_sandbox_ends_the_session() {
+        let session = ready("s-gone", "box-gone");
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_running()
+            .with(eq("box-gone"))
+            .returning(|_| Ok(false));
+        sandbox.expect_open_terminal().never();
+        let service = service(store.clone(), sandbox);
+
+        let opened = service.open_terminal(&session, Kind::Shell).await;
+
+        assert!(matches!(opened, Err(AttachError::NotAvailable)));
+        let ended = store.get("s-gone");
+        assert_eq!(ended.state, State::Failed);
+        assert_eq!(ended.reason, "the sandbox stopped: start the worker again");
+    }
+
+    #[tokio::test]
+    async fn opening_a_terminal_in_a_running_sandbox_opens_it() {
+        let session = ready("s-up", "box-up");
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_running()
+            .with(eq("box-up"))
+            .returning(|_| Ok(true));
+        sandbox
+            .expect_open_terminal()
+            .times(1)
+            .returning(|_, _, _, _| Err(WbError::Backend("no pty".into())));
+        let service = service(store.clone(), sandbox);
+
+        let opened = service.open_terminal(&session, Kind::Shell).await;
+
+        assert!(matches!(opened, Err(AttachError::Backend(_))));
+        assert_eq!(store.get("s-up").state, State::Ready);
     }
 }

@@ -374,6 +374,58 @@ async fn sessions_to_destroy_are_the_ended_ones_that_still_hold_a_sandbox() {
     assert!(!listed(s.sessions_to_destroy().await.unwrap()));
 }
 
+#[tokio::test]
+async fn ready_sessions_are_the_ready_ones_that_hold_a_sandbox() {
+    let s = store().await;
+    let unit = opened(&s, "ana").await;
+    let first = started(&s, &unit, "ana").await;
+    let listed = |sessions: Vec<Session>| sessions.iter().any(|session| session.id == first.id);
+
+    let mut change = Change::to(State::Cloning);
+    change.sandbox_id = Some("box-5".into());
+    done(
+        s.advance_session(&first.id, State::Starting, &change)
+            .await
+            .unwrap(),
+    );
+    for (from, to) in [
+        (State::Cloning, State::Installing),
+        (State::Installing, State::Launching),
+    ] {
+        done(
+            s.advance_session(&first.id, from, &Change::to(to))
+                .await
+                .unwrap(),
+        );
+        assert!(!listed(s.ready_sessions().await.unwrap()));
+    }
+    done(
+        s.advance_session(&first.id, State::Launching, &Change::to(State::Ready))
+            .await
+            .unwrap(),
+    );
+    let ready = s.ready_sessions().await.unwrap();
+    assert_eq!(
+        ready
+            .iter()
+            .find(|session| session.id == first.id)
+            .map(|session| session.sandbox_id.as_str()),
+        Some("box-5")
+    );
+
+    done(
+        s.end_session(
+            &first.id,
+            State::Failed,
+            None,
+            "the sandbox stopped: start the worker again",
+        )
+        .await
+        .unwrap(),
+    );
+    assert!(!listed(s.ready_sessions().await.unwrap()));
+}
+
 async fn factory_for(s: &PgStore, project_id: &str) -> Factory {
     let automation_id = id("auto");
     s.create_automation(&AutomationRecord {

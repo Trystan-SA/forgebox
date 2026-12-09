@@ -124,6 +124,7 @@ pub trait Store: Send + Sync {
         reason: &str,
     ) -> Result<Outcome>;
     async fn release_sandbox(&self, id: &str) -> Result<Outcome>;
+    async fn ready_sessions(&self) -> Result<Vec<Session>>;
     async fn sessions_to_destroy(&self) -> Result<Vec<Session>>;
     async fn delete_unit(&self, unit_id: &str, user_id: &str) -> Result<Deletion>;
 }

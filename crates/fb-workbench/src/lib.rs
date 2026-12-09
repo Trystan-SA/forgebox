@@ -18,5 +18,5 @@ pub use port::{
 };
 #[cfg(feature = "mocks")]
 pub use port::{MockCheckout, MockConnections, MockSandbox, MockTerminal};
-pub use reason::reason;
+pub use reason::{SANDBOX_STOPPED, reason};
 pub use state::{Event, State, Step, next};

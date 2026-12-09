@@ -11,7 +11,7 @@ import type { WorkbenchSession, WorkbenchTerminalKind, WorkbenchTerminals } from
 import { pushToast } from '#lib/stores/toasts.svelte';
 import { extendStreak, failureMessage, NO_STREAK, type FailureStreak } from '#lib/work/errors';
 import { isReady, pollDelay } from '#lib/work/session';
-import { defaultKind, needsDefault, terminalsPollDelay } from '#lib/work/terminals';
+import { defaultKind, needsDefault, sessionChanged, terminalsPollDelay } from '#lib/work/terminals';
 
 type State = {
 	byUnit: Record<string, WorkbenchSession | null>;
@@ -79,6 +79,13 @@ async function refreshTerminals(unitId: string): Promise<void> {
 			}
 		}
 	} catch (err) {
+		if (sessionChanged(err)) {
+			await loadSession(unitId);
+			if (!isReady(sessionStore.byUnit[unitId] ?? null)) {
+				sessionStore.terminalErrors[unitId] = null;
+				return;
+			}
+		}
 		sessionStore.terminalErrors[unitId] = failureMessage('Terminals not loaded', err);
 	}
 }

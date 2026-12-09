@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { ApiError } from '#lib/api/error';
 import type { WorkbenchKind, WorkbenchTerminal } from '#lib/api/types';
 import {
 	TERMINALS_POLL_MS,
@@ -7,6 +8,7 @@ import {
 	defaultKind,
 	kindLabel,
 	needsDefault,
+	sessionChanged,
 	signInNotice,
 	terminalNames,
 	terminalsPollDelay
@@ -112,5 +114,19 @@ describe('terminalNames', () => {
 
 	it('is empty without a terminal', () => {
 		expect(terminalNames([])).toEqual({});
+	});
+});
+
+describe('sessionChanged', () => {
+	const request = 'GET /api/v1/units/u1/session/terminals';
+	it.each([
+		['the session is no longer ready', new ApiError(request, 409, 'the session is not ready'), true],
+		['a conflict without a message', new ApiError(request, 409, null), true],
+		['a missing session', new ApiError(request, 404, 'no session'), false],
+		['a server error', new ApiError(request, 500, 'failed to get the session'), false],
+		['a network failure', new TypeError('Failed to fetch'), false],
+		['nothing thrown', undefined, false]
+	])('%s', (_, err, expected) => {
+		expect(sessionChanged(err)).toBe(expected);
 	});
 });

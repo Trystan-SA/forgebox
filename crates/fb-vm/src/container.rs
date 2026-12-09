@@ -231,6 +231,16 @@ fn subcommand(args: &[String]) -> &str {
     args.first().map_or("", String::as_str)
 }
 
+fn running_state(inspected: &str) -> Result<bool, Error> {
+    match inspected.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(Error::Backend(format!(
+            "docker container inspect gave a state that is neither true nor false: {other:?}"
+        ))),
+    }
+}
+
 fn failed(docker: &str, args: &[String], out: &std::process::Output) -> Error {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let stderr = stderr.trim();
@@ -412,6 +422,18 @@ impl Sandbox for Container {
         Ok(Box::new(PtyTerminal::open(&self.docker, &args, env, size)?))
     }
 
+    async fn running(&self, id: &str) -> Result<bool, Error> {
+        let args = strings(&["container", "inspect", "-f", "{{.State.Running}}", id]);
+        let out = self.docker(&args).await?;
+        if out.status.success() {
+            return running_state(&String::from_utf8_lossy(&out.stdout));
+        }
+        if String::from_utf8_lossy(&out.stderr).contains("No such container") {
+            return Ok(false);
+        }
+        Err(failed(&self.docker, &args, &out))
+    }
+
     async fn destroy(&self, id: &str) -> Result<(), Error> {
         self.tunnels
             .lock()
@@ -459,6 +481,15 @@ mod tests {
     #[case("é.example", false)]
     fn domain_validation(#[case] domain: &str, #[case] valid: bool) {
         assert_eq!(valid_domain(domain), valid, "{domain:?}");
+    }
+
+    #[rstest]
+    #[case("true\n", Some(true))]
+    #[case("false\n", Some(false))]
+    #[case("", None)]
+    #[case("running", None)]
+    fn the_state_docker_gives_is_read(#[case] inspected: &str, #[case] running: Option<bool>) {
+        assert_eq!(running_state(inspected).ok(), running, "{inspected:?}");
     }
 
     #[test]

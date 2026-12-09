@@ -1,5 +1,7 @@
 const LINES: usize = 20;
 
+pub const SANDBOX_STOPPED: &str = "the sandbox stopped: start the worker again";
+
 pub fn reason(output: &str, secrets: &[&str]) -> String {
     let cleaned = secrets
         .iter()

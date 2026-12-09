@@ -125,6 +125,7 @@ pub trait Sandbox: Send + Sync {
         env: &[(String, String)],
         size: TerminalSize,
     ) -> Result<Box<dyn Terminal>, Error>;
+    async fn running(&self, id: &str) -> Result<bool, Error>;
     async fn destroy(&self, id: &str) -> Result<(), Error>;
 }
 

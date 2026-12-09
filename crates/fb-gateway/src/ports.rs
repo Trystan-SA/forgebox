@@ -159,7 +159,7 @@ impl WorkbenchApi for fb_engine::workbench::Service {
         session: &fb_storage::workbench::Session,
         kind: fb_workbench::Kind,
     ) -> Result<fb_engine::terminals::Info, fb_engine::terminals::AttachError> {
-        self.terminals.open(session, kind).await
+        fb_engine::workbench::Service::open_terminal(self, session, kind).await
     }
 
     async fn close_terminal(&self, session_id: &str, terminal_id: &str) -> bool {

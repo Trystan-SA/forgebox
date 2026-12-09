@@ -210,6 +210,21 @@ impl Store for PgStore {
         self.settle_session(id, row).await
     }
 
+    async fn ready_sessions(&self) -> Result<Vec<Session>> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM workbench_sessions
+             WHERE state = $1 AND sandbox_id <> '' ORDER BY created_at, id"
+        );
+        sqlx::query(trusted(&sql))
+            .bind(State::Ready.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::query("list ready workbench sessions"))?
+            .iter()
+            .map(session)
+            .collect()
+    }
+
     async fn sessions_to_destroy(&self) -> Result<Vec<Session>> {
         let sql = format!(
             "SELECT {COLUMNS} FROM workbench_sessions

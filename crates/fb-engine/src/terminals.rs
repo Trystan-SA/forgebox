@@ -82,6 +82,8 @@ pub enum AttachError {
     NoConnection,
     #[error("terminal: {0}")]
     Backend(#[from] fb_workbench::Error),
+    #[error("terminal: {0}")]
+    Store(#[from] fb_storage::Error),
 }
 
 #[derive(Clone)]

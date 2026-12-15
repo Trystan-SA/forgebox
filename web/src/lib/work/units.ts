@@ -1,4 +1,4 @@
-import type { Factory, Handoff, HarnessKind, LineKind, LineSkill, Router, Unit, UnitState } from '#lib/api/types';
+import type { Factory, HarnessKind, LineKind, LineSkill, Router, Unit, UnitState } from '#lib/api/types';
 
 export type FactoryState = Exclude<UnitState, ''>;
 
@@ -56,23 +56,10 @@ export function isWorking(station: Station): boolean {
 	return station.kind === 'agent' && station.units.some((u) => u.state === 'in_progress');
 }
 
-export function lastTake(history: Handoff[] | null | undefined): Handoff | null {
-	const takes = (history ?? []).filter((h) => h.direction === 'take');
-	return takes.length > 0 ? takes[takes.length - 1] : null;
-}
-
 export function lineName(factories: Factory[], factoryId: string, lineId: string): string {
 	const factory = factories.find((f) => f.id === factoryId);
 	const line = (factory?.lines ?? []).find((l) => l.automation_id === lineId);
 	return line?.name ?? '';
-}
-
-export function origin(take: Handoff | null, factories: Factory[]): string {
-	if (!take) return '';
-	const label = stateLabel(take.state);
-	const line = lineName(factories, take.factory_id, take.line_id);
-	if (label && line) return `${label} on ${line}`;
-	return label || line;
 }
 
 const WORKER_NAME = /^Worker (\d+)$/;

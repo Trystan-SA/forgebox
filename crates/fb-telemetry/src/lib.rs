@@ -7,14 +7,6 @@ use tracing_subscriber::filter::ParseError;
 const FILTER_VARIABLE: &str = "RUST_LOG";
 const DEFAULT_FILTER: &str = "info";
 
-#[derive(Debug)]
-#[must_use = "call end() when the traced operation finishes"]
-pub struct SpanGuard(());
-
-impl SpanGuard {
-    pub fn end(self) {}
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{FILTER_VARIABLE} is not valid UTF-8")]
@@ -59,18 +51,6 @@ pub fn init(cfg: &Telemetry) -> Result<(), Error> {
 }
 
 pub fn shutdown() {}
-
-pub fn trace_vm_boot(_vm_id: &str) -> SpanGuard {
-    SpanGuard(())
-}
-
-pub fn trace_tool_exec(_tool_name: &str) -> SpanGuard {
-    SpanGuard(())
-}
-
-pub fn trace_provider_call(_provider: &str, _model: &str) -> SpanGuard {
-    SpanGuard(())
-}
 
 #[cfg(test)]
 mod tests {
@@ -130,12 +110,5 @@ mod tests {
     fn shutdown_without_init_is_noop() {
         shutdown();
         shutdown();
-    }
-
-    #[test]
-    fn trace_helpers_return_endable_guards() {
-        trace_vm_boot("vm-1").end();
-        trace_tool_exec("bash").end();
-        trace_provider_call("anthropic-api", "claude").end();
     }
 }

@@ -188,6 +188,7 @@ fn ready_with_terminals() -> (TestApp, Arc<FakeWorkbench>) {
             id: "t0".into(),
             kind: Kind::Shell,
             activity: Activity::Working,
+            command: String::new(),
         });
     let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake.clone()));
     (app, fake)
@@ -209,7 +210,7 @@ async fn the_terminals_of_a_ready_session_are_listed_with_their_activity_and_the
     assert_eq!(
         reply.json(),
         json!({
-            "terminals": [{"id": "t0", "kind": "shell", "activity": "working"}],
+            "terminals": [{"id": "t0", "kind": "shell", "activity": "working", "command": ""}],
             "kinds": [
                 {"kind": "shell", "connected": true},
                 {"kind": "copilot", "connected": true},
@@ -1037,6 +1038,7 @@ mod terminal {
                 id: "t1".into(),
                 kind: Kind::Agent(Agent::Copilot),
                 activity: Activity::Waiting,
+                command: String::new(),
             });
         let app = app_with(vec![unit("u1", Place::Workbench, ME)], Some(fake.clone()));
         (app, fake)

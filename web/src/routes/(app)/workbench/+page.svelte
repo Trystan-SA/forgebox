@@ -125,7 +125,12 @@
 
 	{#if selected}
 		{#key selected.id}
-			<SessionPanel unitId={selected.id} unitTitle={selected.title} terminalId={wantedTerminal} />
+			<SessionPanel
+				unitId={selected.id}
+				unitTitle={selected.title}
+				projectId={selected.project_id}
+				terminalId={wantedTerminal}
+			/>
 		{/key}
 	{/if}
 </div>

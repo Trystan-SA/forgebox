@@ -603,6 +603,21 @@ export interface WorkbenchTerminal {
 	id: string;
 	kind: WorkbenchTerminalKind;
 	activity: WorkbenchActivity;
+	command: string;
+}
+
+export interface ProjectCommandRequest {
+	name: string;
+	kind: WorkbenchTerminalKind;
+	text: string;
+}
+
+export interface ProjectCommand extends ProjectCommandRequest {
+	id: string;
+	project_id: string;
+	created_by: string;
+	created_at: string;
+	updated_at: string;
 }
 
 export interface WorkbenchKind {

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Unit } from '#lib/api/types';
 	import ContextMenu, { type MenuItem } from '#lib/components/work/ContextMenu.svelte';
-	import type { Point } from '#lib/work/contextMenu';
+	import { menuAnchor, type Point } from '#lib/work/contextMenu';
 	import KindMenu from '#lib/components/work/KindMenu.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
 	import {
@@ -20,10 +20,7 @@
 		event.preventDefault();
 		event.stopPropagation();
 		const target = event.currentTarget as HTMLElement;
-		const keyboard = event.clientX === 0 && event.clientY === 0;
-		const box = target.getBoundingClientRect();
-		const at = keyboard ? { x: box.left, y: box.bottom } : { x: event.clientX, y: event.clientY };
-		menu = { at, label, items };
+		menu = { at: menuAnchor(event, target.getBoundingClientRect()), label, items };
 	}
 
 	function workerMenu(event: MouseEvent) {
@@ -129,7 +126,7 @@
 			<li
 				class="terminal"
 				class:terminal--on={terminal.id === current}
-				oncontextmenu={(event) => terminalMenu(event, terminal.id, names[terminal.id])}
+				oncontextmenu={(event) => terminalMenu(event, terminal.id, names[terminal.id].full)}
 			>
 				<a
 					href="/workbench?unit={unit.id}&terminal={terminal.id}"
@@ -151,12 +148,15 @@
 							<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />
 						{/if}
 					</svg>
-					<span class="terminal__name">{names[terminal.id]}</span>
+					<span class="terminal__name" title={names[terminal.id].full}>{names[terminal.id].label}</span>
+					{#if names[terminal.id].rank}
+						<span class="terminal__rank">{names[terminal.id].rank}</span>
+					{/if}
 				</a>
 				<button
 					type="button"
 					class="terminal__close"
-					aria-label="Close {names[terminal.id]}"
+					aria-label="Close {names[terminal.id].full}"
 					title="Close"
 					onclick={() => removeTerminal(unit.id, terminal.id)}
 				>
@@ -343,6 +343,8 @@
 			text-overflow: ellipsis;
 			white-space: nowrap;
 		}
+
+		&__rank { flex-shrink: 0; }
 
 		&__mark {
 			display: inline-flex;

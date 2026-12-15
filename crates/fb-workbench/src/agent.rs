@@ -48,6 +48,13 @@ impl Agent {
     pub fn terminal_command(self) -> String {
         format!("{}; exec bash -l", self.command())
     }
+
+    pub(crate) fn instructed(self, quoted: &str) -> String {
+        match self {
+            Agent::Copilot => format!("{} --interactive={quoted}", self.command()),
+            Agent::Claude => format!("{} -- {quoted}", self.command()),
+        }
+    }
 }
 
 impl std::fmt::Display for Agent {

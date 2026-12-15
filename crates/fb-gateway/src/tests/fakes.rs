@@ -17,11 +17,11 @@ use fb_sdk::{
     UserStore,
 };
 use fb_storage::{
-    Addition, Attach, Attachment, AttachmentInfo, Direction, Edit, Entry, Exit, Factory,
-    FactoryStore, GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore, Handoff,
-    Line, Move, Note, Place, Project, ProjectStore, RecordKind, Removal, Revision, Rewrite, Saved,
-    Scope, Shift, SignIn, SignInStore, Skill, SkillRef, SkillStore, SkillUse, Unit, UnitFilter,
-    UnitJournal, UnitRecord, UnitState, UnitStore,
+    Addition, Attach, Attachment, AttachmentInfo, CommandStore, Direction, Edit, Entry, Exit,
+    Factory, FactoryStore, GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore,
+    Handoff, Kept, Line, Move, Note, Place, Project, ProjectCommand, ProjectStore, RecordKind,
+    Removal, Revision, Rewrite, Saved, Scope, Shift, SignIn, SignInStore, Skill, SkillRef,
+    SkillStore, SkillUse, Unit, UnitFilter, UnitJournal, UnitRecord, UnitState, UnitStore,
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -349,6 +349,7 @@ pub struct WorkState {
     pub attachments: Vec<(String, Attachment)>,
     pub factories: Vec<Factory>,
     pub skills: Vec<Skill>,
+    pub commands: Vec<ProjectCommand>,
     pub disabled: HashMap<String, Vec<String>>,
 }
 
@@ -682,6 +683,83 @@ impl FactoryStore for MemWork {
         }
         st.factories.retain(|f| f.id != id);
         Ok(Removal::Removed)
+    }
+}
+
+#[async_trait]
+impl CommandStore for MemWork {
+    async fn add_command(&self, new: &ProjectCommand) -> fb_storage::Result<Kept> {
+        self.check()?;
+        let mut st = self.lock();
+        if st.commands.iter().any(|other| {
+            other.project_id == new.project_id && other.command.name() == new.command.name()
+        }) {
+            return Ok(Kept::NameTaken);
+        }
+        st.commands.push(new.clone());
+        Ok(Kept::Kept(new.clone()))
+    }
+
+    async fn get_command(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> fb_storage::Result<Option<ProjectCommand>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .commands
+            .iter()
+            .find(|c| c.project_id == project_id && c.id == id)
+            .cloned())
+    }
+
+    async fn list_commands(&self, project_id: &str) -> fb_storage::Result<Vec<ProjectCommand>> {
+        self.check()?;
+        let mut commands = self.lock().commands.clone();
+        commands.retain(|c| c.project_id == project_id);
+        Ok(commands)
+    }
+
+    async fn revise_command(
+        &self,
+        project_id: &str,
+        id: &str,
+        revised: &fb_workbench::Command,
+    ) -> fb_storage::Result<Kept> {
+        self.check()?;
+        let mut st = self.lock();
+        if st.commands.iter().any(|other| {
+            other.project_id == project_id
+                && other.id != id
+                && other.command.name() == revised.name()
+        }) {
+            return Ok(Kept::NameTaken);
+        }
+        match st
+            .commands
+            .iter_mut()
+            .find(|c| c.project_id == project_id && c.id == id)
+        {
+            Some(found) => {
+                found.command = revised.clone();
+                Ok(Kept::Kept(found.clone()))
+            }
+            None => Ok(Kept::Missing),
+        }
+    }
+
+    async fn remove_command(&self, project_id: &str, id: &str) -> fb_storage::Result<Removal> {
+        self.check()?;
+        let mut st = self.lock();
+        let before = st.commands.len();
+        st.commands
+            .retain(|c| c.project_id != project_id || c.id != id);
+        Ok(if st.commands.len() < before {
+            Removal::Removed
+        } else {
+            Removal::Missing
+        })
     }
 }
 
@@ -1267,6 +1345,7 @@ pub struct FakeWorkbench {
     pub terminals: Mutex<Vec<fb_engine::terminals::Info>>,
     pub offered: Mutex<Vec<fb_engine::terminals::Offered>>,
     pub opened: Mutex<Vec<fb_workbench::Kind>>,
+    pub ran: Mutex<Vec<fb_workbench::Command>>,
     pub open_error: Mutex<Option<fb_engine::terminals::AttachError>>,
     pub output: tokio::sync::broadcast::Sender<fb_engine::terminals::Output>,
     pub commands: Mutex<Option<mpsc::Receiver<fb_engine::terminals::Command>>>,
@@ -1299,6 +1378,7 @@ impl Default for FakeWorkbench {
                 },
             ]),
             opened: Mutex::default(),
+            ran: Mutex::default(),
             open_error: Mutex::default(),
             output: tokio::sync::broadcast::channel(16).0,
             commands: Mutex::default(),
@@ -1417,9 +1497,27 @@ impl WorkbenchApi for FakeWorkbench {
             id: format!("t{}", self.opened.lock().unwrap().len()),
             kind,
             activity: fb_workbench::Activity::Waiting,
+            command: String::new(),
         };
         self.terminals.lock().unwrap().push(info.clone());
         Ok(info)
+    }
+
+    async fn run_command(
+        &self,
+        _session: &fb_storage::workbench::Session,
+        command: &fb_workbench::Command,
+    ) -> Result<fb_engine::terminals::Info, fb_engine::terminals::AttachError> {
+        if let Some(err) = self.open_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        self.ran.lock().unwrap().push(command.clone());
+        Ok(fb_engine::terminals::Info {
+            id: "t-run".to_owned(),
+            kind: command.kind(),
+            activity: fb_workbench::Activity::Waiting,
+            command: command.name().to_owned(),
+        })
     }
 
     async fn close_terminal(&self, _session_id: &str, terminal_id: &str) -> bool {

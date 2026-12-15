@@ -66,6 +66,7 @@ pub struct Info {
     pub id: String,
     pub kind: Kind,
     pub activity: Activity,
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -90,6 +91,7 @@ pub enum AttachError {
 struct Entry {
     id: String,
     kind: Kind,
+    command: String,
     commands: mpsc::Sender<Command>,
 }
 
@@ -194,6 +196,25 @@ impl Terminals {
     }
 
     pub async fn open(&self, session: &Session, kind: Kind) -> Result<Info, AttachError> {
+        self.launch(session, kind, &kind.command(), "").await
+    }
+
+    pub async fn run(
+        &self,
+        session: &Session,
+        command: &fb_workbench::Command,
+    ) -> Result<Info, AttachError> {
+        self.launch(session, command.kind(), &command.line(), command.name())
+            .await
+    }
+
+    async fn launch(
+        &self,
+        session: &Session,
+        kind: Kind,
+        line: &str,
+        command: &str,
+    ) -> Result<Info, AttachError> {
         if session.state != State::Ready || session.sandbox_id.is_empty() {
             return Err(AttachError::NotAvailable);
         }
@@ -203,12 +224,7 @@ impl Terminals {
         };
         let terminal = self
             .sandbox
-            .open_terminal(
-                &session.sandbox_id,
-                &kind.command(),
-                &env,
-                TerminalSize::default(),
-            )
+            .open_terminal(&session.sandbox_id, line, &env, TerminalSize::default())
             .await?;
         let id = Uuid::new_v4().to_string();
         let (commands, inbox) = mpsc::channel(COMMANDS);
@@ -222,6 +238,7 @@ impl Terminals {
         live.entry(session.id.clone()).or_default().push(Entry {
             id: id.clone(),
             kind,
+            command: command.to_owned(),
             commands: commands.clone(),
         });
         tokio::spawn(run(
@@ -239,6 +256,7 @@ impl Terminals {
             id,
             kind,
             activity: Activity::Waiting,
+            command: command.to_owned(),
         })
     }
 
@@ -261,6 +279,7 @@ impl Terminals {
                     id: entry.id,
                     kind: entry.kind,
                     activity,
+                    command: entry.command,
                 });
             }
         }
@@ -574,6 +593,7 @@ mod tests {
         let info = terminals.open(&ready, AGENT).await.unwrap();
 
         assert_eq!(info.kind, AGENT);
+        assert_eq!(info.command, "");
         assert_eq!(terminals.list("s1").await, vec![info]);
         assert!(terminals.list("other").await.is_empty());
     }
@@ -595,6 +615,57 @@ mod tests {
             .unwrap();
 
         assert_eq!(info.kind, Kind::Shell);
+    }
+
+    #[rstest::rstest]
+    #[case("shell", Kind::Shell, &[])]
+    #[case("copilot", AGENT, &[("GH_TOKEN", "gho_secret")])]
+    #[case("claude", Kind::Agent(Agent::Claude), &[])]
+    #[tokio::test]
+    async fn a_command_opens_a_terminal_that_begins_with_it(
+        #[case] kind: &str,
+        #[case] expected: Kind,
+        #[case] token: &'static [(&'static str, &'static str)],
+    ) {
+        let (_rig, fake) = rig(0);
+        let fakes = StdMutex::new(vec![fake]);
+        let command = fb_workbench::Command::parse("Start", kind, "make dev").unwrap();
+        let line = command.line();
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_open_terminal()
+            .withf(move |id, ran, env, _| {
+                let given: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                id == "box-1" && ran == line && given == token
+            })
+            .times(1)
+            .returning(move |_, _, _, _| Ok(Box::new(fakes.lock().unwrap().remove(0))));
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connected()));
+
+        let info = terminals
+            .run(&session(State::Ready, "box-1"), &command)
+            .await
+            .unwrap();
+
+        assert_eq!(info.kind, expected);
+        assert_eq!(info.command, "Start");
+        assert_eq!(terminals.list("s1").await, vec![info]);
+    }
+
+    #[tokio::test]
+    async fn an_instruction_without_the_connection_of_its_agent_is_refused() {
+        let mut connections = MockConnections::new();
+        connections.expect_token().returning(|_, _| Ok(None));
+        let mut sandbox = MockSandbox::new();
+        sandbox.expect_open_terminal().never();
+        let terminals = Terminals::new(Arc::new(sandbox), Arc::new(connections));
+        let command = fb_workbench::Command::parse("", "copilot", "Start it").unwrap();
+
+        let ran = terminals
+            .run(&session(State::Ready, "box-1"), &command)
+            .await;
+
+        assert!(matches!(ran, Err(AttachError::NoConnection)));
     }
 
     #[tokio::test]

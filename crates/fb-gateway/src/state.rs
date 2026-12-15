@@ -123,9 +123,38 @@ impl Caller {
 
 pub const SIGN_IN_AGAIN: &str = "sign in again";
 pub const MANAGERS_ONLY: &str = "only an administrator or a manager can do this";
+pub const PEOPLE_ONLY: &str = "only a signed-in person can do this";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manager(pub Caller);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedIn(pub Caller);
+
+async fn account_of(
+    parts: &Parts,
+    state: &AppState,
+    task_token_refusal: &'static str,
+) -> Result<(Caller, fb_auth::Role), ApiError> {
+    let header = authorization(&parts.headers)?;
+    let token = header
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN))?;
+    if token.starts_with(fb_tasktoken::PREFIX) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, task_token_refusal));
+    }
+    let caller = Caller::resolve(header, state.deps.task_tokens.as_ref()).await?;
+    let role = state
+        .deps
+        .accounts
+        .role(token)
+        .await
+        .map_err(|err| ApiError::internal("failed to check the caller", &*err))?
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN))?;
+    Ok((caller, role))
+}
 
 impl FromRequestParts<AppState> for Manager {
     type Rejection = Response;
@@ -134,28 +163,25 @@ impl FromRequestParts<AppState> for Manager {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let header = authorization(&parts.headers).map_err(IntoResponse::into_response)?;
-        let token = header
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim)
-            .filter(|token| !token.is_empty());
-        let Some(token) = token else {
-            return Err(ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN).into_response());
-        };
-        if token.starts_with(fb_tasktoken::PREFIX) {
-            return Err(ApiError::new(StatusCode::FORBIDDEN, MANAGERS_ONLY).into_response());
+        match account_of(parts, state, MANAGERS_ONLY).await {
+            Ok((caller, role)) if role.may_manage() => Ok(Self(caller)),
+            Ok(_) => Err(ApiError::new(StatusCode::FORBIDDEN, MANAGERS_ONLY).into_response()),
+            Err(err) => Err(err.into_response()),
         }
-        let caller = Caller::resolve(header, state.deps.task_tokens.as_ref())
+    }
+}
+
+impl FromRequestParts<AppState> for SignedIn {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        account_of(parts, state, PEOPLE_ONLY)
             .await
-            .map_err(IntoResponse::into_response)?;
-        match state.deps.accounts.role(token).await {
-            Ok(Some(role)) if role.may_manage() => Ok(Self(caller)),
-            Ok(Some(_)) => Err(ApiError::new(StatusCode::FORBIDDEN, MANAGERS_ONLY).into_response()),
-            Ok(None) => Err(ApiError::new(StatusCode::UNAUTHORIZED, SIGN_IN_AGAIN).into_response()),
-            Err(err) => {
-                Err(ApiError::internal("failed to check the caller", &*err).into_response())
-            }
-        }
+            .map(|(caller, _)| Self(caller))
+            .map_err(IntoResponse::into_response)
     }
 }
 

@@ -10,7 +10,8 @@ use fb_sdk::{
     AgentStore, AppStore, AutomationStore, ProviderStore, SessionStore, TaskStore, UserStore,
 };
 use fb_storage::{
-    FactoryStore, ProjectStore, SignIn, SignInStore, SkillStore, UnitJournal, UnitStore,
+    CommandStore, FactoryStore, ProjectStore, SignIn, SignInStore, SkillStore, UnitJournal,
+    UnitStore,
 };
 use tokio::sync::mpsc;
 
@@ -32,7 +33,10 @@ impl<T> Store for T where
 {
 }
 
-pub trait Work: UnitStore + UnitJournal + FactoryStore + ProjectStore + SkillStore {}
+pub trait Work:
+    UnitStore + UnitJournal + FactoryStore + ProjectStore + SkillStore + CommandStore
+{
+}
 
 #[async_trait]
 pub trait WorkbenchApi: Send + Sync {
@@ -76,6 +80,12 @@ pub trait WorkbenchApi: Send + Sync {
         &self,
         session: &fb_storage::workbench::Session,
         kind: fb_workbench::Kind,
+    ) -> Result<fb_engine::terminals::Info, fb_engine::terminals::AttachError>;
+
+    async fn run_command(
+        &self,
+        session: &fb_storage::workbench::Session,
+        command: &fb_workbench::Command,
     ) -> Result<fb_engine::terminals::Info, fb_engine::terminals::AttachError>;
 
     async fn close_terminal(&self, session_id: &str, terminal_id: &str) -> bool;
@@ -162,6 +172,14 @@ impl WorkbenchApi for fb_engine::workbench::Service {
         fb_engine::workbench::Service::open_terminal(self, session, kind).await
     }
 
+    async fn run_command(
+        &self,
+        session: &fb_storage::workbench::Session,
+        command: &fb_workbench::Command,
+    ) -> Result<fb_engine::terminals::Info, fb_engine::terminals::AttachError> {
+        fb_engine::workbench::Service::run_command(self, session, command).await
+    }
+
     async fn close_terminal(&self, session_id: &str, terminal_id: &str) -> bool {
         self.terminals.close(session_id, terminal_id).await
     }
@@ -241,7 +259,10 @@ impl GitHub for fb_github::Client {
     }
 }
 
-impl<T> Work for T where T: UnitStore + UnitJournal + FactoryStore + ProjectStore + SkillStore {}
+impl<T> Work for T where
+    T: UnitStore + UnitJournal + FactoryStore + ProjectStore + SkillStore + CommandStore
+{
+}
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]

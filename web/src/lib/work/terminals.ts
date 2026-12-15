@@ -64,14 +64,24 @@ export function terminalsPollDelay(ready: boolean): number | null {
 	return ready ? TERMINALS_POLL_MS : null;
 }
 
-export function terminalNames(terminals: WorkbenchTerminal[]): Record<string, string> {
-	const total: Record<string, number> = {};
-	for (const t of terminals) total[t.kind] = (total[t.kind] ?? 0) + 1;
-	const seen: Record<string, number> = {};
-	const names: Record<string, string> = {};
+export interface TerminalName {
+	label: string;
+	rank: string;
+	full: string;
+}
+
+export function terminalNames(terminals: WorkbenchTerminal[]): Record<string, TerminalName> {
+	const labelOf = (t: WorkbenchTerminal) => t.command || kindLabel(t.kind);
+	const total = new Map<string, number>();
+	for (const t of terminals) total.set(labelOf(t), (total.get(labelOf(t)) ?? 0) + 1);
+	const seen = new Map<string, number>();
+	const names: Record<string, TerminalName> = {};
 	for (const t of terminals) {
-		seen[t.kind] = (seen[t.kind] ?? 0) + 1;
-		names[t.id] = total[t.kind] > 1 ? `${kindLabel(t.kind)} ${seen[t.kind]}` : kindLabel(t.kind);
+		const label = labelOf(t);
+		const place = (seen.get(label) ?? 0) + 1;
+		seen.set(label, place);
+		const rank = (total.get(label) ?? 0) > 1 ? String(place) : '';
+		names[t.id] = { label, rank, full: rank ? `${label} ${rank}` : label };
 	}
 	return names;
 }

@@ -2,6 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import Terminal from '#lib/components/work/Terminal.svelte';
 	import { chosenTerminal, signInNotice } from '#lib/work/terminals';
+	import WorkerCommands from '#lib/components/work/WorkerCommands.svelte';
 	import WorkerSkills from '#lib/components/skills/WorkerSkills.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import { loadSession, sessionStore } from '#lib/stores/sessions.svelte';
@@ -16,10 +17,11 @@
 	interface Props {
 		unitId: string;
 		unitTitle: string;
+		projectId: string;
 		terminalId: string | null;
 	}
 
-	let { unitId, unitTitle, terminalId }: Props = $props();
+	let { unitId, unitTitle, projectId, terminalId }: Props = $props();
 
 	const session = $derived(sessionStore.byUnit[unitId] ?? null);
 	const loaded = $derived(unitId in sessionStore.byUnit);
@@ -58,12 +60,15 @@
 		<p class="session__note">Loading</p>
 	{:else}
 		<header class="session__bar">
-			<WorkerSkills {unitId} title={unitTitle} />
-			{#if session && showPreview(session)}
-				<a class="btn-ghost session__open" href={session.preview_url} target="_blank" rel="noopener">
-					Open in a tab
-				</a>
-			{/if}
+			<WorkerCommands {unitId} {projectId} />
+			<div class="session__end">
+				{#if session && showPreview(session)}
+					<a class="btn-ghost session__open" href={session.preview_url} target="_blank" rel="noopener">
+						Open in a tab
+					</a>
+				{/if}
+				<WorkerSkills {unitId} title={unitTitle} />
+			</div>
 		</header>
 
 		{#if refreshError}
@@ -132,14 +137,23 @@
 
 		&__bar {
 			display: flex;
-			align-items: center;
+			flex-wrap: wrap;
+			align-items: flex-start;
 			gap: $space-2;
 			padding: $space-3 $space-4;
 		}
 
-		&__open {
+		&__end {
+			display: flex;
+			align-items: center;
+			gap: $space-2;
 			margin-left: auto;
+		}
+
+		&__open {
+			padding: $space-1 $space-3;
 			text-decoration: none;
+			white-space: nowrap;
 		}
 
 		&__notice {

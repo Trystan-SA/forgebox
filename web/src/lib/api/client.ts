@@ -42,6 +42,8 @@ import type {
 	GitHubConnection,
 	HarnessInfo,
 	UnitRecord,
+	ProjectCommand,
+	ProjectCommandRequest,
 	WorkbenchAgent,
 	WorkbenchSession,
 	WorkbenchTerminal,
@@ -456,6 +458,39 @@ export async function openWorkbenchTerminal(
 
 export async function closeWorkbenchTerminal(unitId: string, terminalId: string): Promise<void> {
 	await request(`/units/${unitId}/session/terminals/${terminalId}`, { method: 'DELETE' });
+}
+
+export async function listCommands(projectId: string): Promise<ProjectCommand[]> {
+	return (await request<ProjectCommand[] | null>(`/projects/${projectId}/commands`)) ?? [];
+}
+
+export async function addCommand(
+	projectId: string,
+	req: ProjectCommandRequest
+): Promise<ProjectCommand> {
+	return request(`/projects/${projectId}/commands`, { method: 'POST', body: JSON.stringify(req) });
+}
+
+export async function reviseCommand(
+	projectId: string,
+	commandId: string,
+	req: ProjectCommandRequest
+): Promise<ProjectCommand> {
+	return request(`/projects/${projectId}/commands/${commandId}`, {
+		method: 'PUT',
+		body: JSON.stringify(req)
+	});
+}
+
+export async function removeCommand(projectId: string, commandId: string): Promise<void> {
+	await request(`/projects/${projectId}/commands/${commandId}`, { method: 'DELETE' });
+}
+
+export async function runWorkbenchCommand(
+	unitId: string,
+	commandId: string
+): Promise<WorkbenchTerminal> {
+	return request(`/units/${unitId}/session/commands/${commandId}/run`, { method: 'POST' });
 }
 
 export async function listSkills(projectId: string, scope?: SkillScope): Promise<Skill[]> {

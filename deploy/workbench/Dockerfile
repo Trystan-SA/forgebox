@@ -1,3 +1,7 @@
+FROM golang:1.26.12-bookworm AS go
+
+FROM maven:3.9.16-eclipse-temurin-21 AS java
+
 FROM node:22-bookworm-slim
 
 ARG AGENTS="copilot claude"
@@ -17,6 +21,15 @@ RUN apt-get update \
  && useradd --create-home --uid 1001 --shell /bin/bash forge \
  && mkdir /workspace /home/forge/.claude \
  && chown forge:forge /workspace /home/forge/.claude
+
+COPY --from=go /usr/local/go /usr/local/go
+COPY --from=java /opt/java/openjdk /opt/java/openjdk
+COPY --from=java /usr/share/maven /usr/share/maven
+ENV JAVA_HOME=/opt/java/openjdk
+RUN ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt \
+      /opt/java/openjdk/bin/java /opt/java/openjdk/bin/javac /opt/java/openjdk/bin/jar \
+      /usr/share/maven/bin/mvn /usr/local/bin/ \
+ && go version && java -version && mvn -v
 
 USER forge
 ENV PATH=/home/forge/.cargo/bin:$PATH

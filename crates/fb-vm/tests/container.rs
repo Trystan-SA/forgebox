@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use fb_vm::{Container, GitCheckout};
-use fb_workbench::{Checkout, Sandbox, SandboxSpec, TerminalSize, Token};
+use fb_workbench::{Checkout, Command, Sandbox, SandboxSpec, TerminalSize, Token};
+use rstest::rstest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn image() -> String {
@@ -193,6 +194,51 @@ async fn the_terminal_is_a_real_pty_that_echoes_resizes_and_keeps_secrets_off_th
     assert!(started.contains("token=gho_secret"), "{started}");
     assert!(first.contains("30 100"), "{first}");
     assert!(second.contains("20 90"), "{second}");
+}
+
+#[tokio::test]
+async fn a_command_stopped_with_ctrl_c_leaves_a_shell() {
+    let (container, id) = sandbox(&[]).await;
+    let command = Command::parse("", "shell", "echo \"it's\" $((40 + 2)); sleep 300").unwrap();
+    let mut terminal = container
+        .open_terminal(&id, &command.line(), &[], TerminalSize::default())
+        .await
+        .unwrap();
+
+    let started = read_until(&mut terminal, "it's 42").await;
+    terminal.write(b"\x03").await.unwrap();
+    let stopped = read_until(&mut terminal, "/workspace$").await;
+    terminal.write(b"echo still-$((1 + 1))\n").await.unwrap();
+    let after = read_until(&mut terminal, "still-2").await;
+    drop(terminal);
+    container.destroy(&id).await.unwrap();
+
+    assert!(started.contains("$ echo \"it's\""), "{started}");
+    assert!(started.contains("it's 42"), "{started}");
+    assert!(stopped.contains("/workspace$"), "{stopped}");
+    assert!(after.contains("still-2"), "{after}");
+}
+
+#[rstest]
+#[case("go version", "go1.26")]
+#[case("java -version", "\"21.")]
+#[case("javac -version", "javac 21.")]
+#[case("mvn -v", "Apache Maven 3.9")]
+#[case("cargo --version", "cargo 1.")]
+#[case("node --version", "v22.")]
+#[case("make --version", "GNU Make")]
+#[tokio::test]
+async fn a_command_finds_the_toolchains_of_the_image(#[case] text: &str, #[case] expected: &str) {
+    let (container, id) = sandbox(&[]).await;
+    let line = Command::parse("", "shell", text).unwrap().line();
+    let mut terminal = container
+        .open_terminal(&id, &line, &[], TerminalSize::default())
+        .await
+        .unwrap();
+    let seen = read_until(&mut terminal, expected).await;
+    drop(terminal);
+    container.destroy(&id).await.unwrap();
+    assert!(seen.contains(expected), "{seen}");
 }
 
 #[tokio::test]

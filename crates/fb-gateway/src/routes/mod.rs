@@ -2,6 +2,7 @@ mod agents;
 mod apps;
 mod auth;
 mod automations;
+mod commands;
 mod factories;
 mod github;
 mod github_device;
@@ -76,6 +77,14 @@ pub fn api() -> Router<AppState> {
             get(projects::list).post(projects::create),
         )
         .route("/api/v1/projects/{id}", delete(projects::remove))
+        .route(
+            "/api/v1/projects/{id}/commands",
+            get(commands::list).post(commands::add),
+        )
+        .route(
+            "/api/v1/projects/{id}/commands/{command}",
+            put(commands::revise).delete(commands::remove),
+        )
         .route("/api/v1/units", get(units::list).post(units::create))
         .route(
             "/api/v1/units/{id}",
@@ -109,6 +118,10 @@ pub fn api() -> Router<AppState> {
         .route(
             "/api/v1/units/{id}/session/terminals/{terminal}",
             delete(workbench::close_terminal),
+        )
+        .route(
+            "/api/v1/units/{id}/session/commands/{command}/run",
+            post(commands::run),
         )
         .route(
             "/api/v1/workbench/sessions/{id}/terminals/{terminal}",

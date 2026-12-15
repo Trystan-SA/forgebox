@@ -90,10 +90,24 @@ impl Service {
         session: &Session,
         kind: Kind,
     ) -> Result<crate::terminals::Info, crate::terminals::AttachError> {
+        self.check(session).await?;
+        self.terminals.open(session, kind).await
+    }
+
+    pub async fn run_command(
+        &self,
+        session: &Session,
+        command: &fb_workbench::Command,
+    ) -> Result<crate::terminals::Info, crate::terminals::AttachError> {
+        self.check(session).await?;
+        self.terminals.run(session, command).await
+    }
+
+    async fn check(&self, session: &Session) -> Result<(), crate::terminals::AttachError> {
         use crate::terminals::AttachError;
         match self.workbench.end_if_stopped(session).await {
             Ok(true) => Err(AttachError::NotAvailable),
-            Ok(false) => self.terminals.open(session, kind).await,
+            Ok(false) => Ok(()),
             Err(CheckError::Store(err)) => Err(AttachError::Store(err)),
             Err(CheckError::Backend(err)) => Err(AttachError::Backend(err)),
         }
@@ -1927,6 +1941,25 @@ mod tests {
         let ended = store.get("s-gone");
         assert_eq!(ended.state, State::Failed);
         assert_eq!(ended.reason, "the sandbox stopped: start the worker again");
+    }
+
+    #[tokio::test]
+    async fn running_a_command_in_a_stopped_sandbox_ends_the_session() {
+        let session = ready("s-gone", "box-gone");
+        let store = Arc::new(FakeStore::with(&session));
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_running()
+            .with(eq("box-gone"))
+            .returning(|_| Ok(false));
+        sandbox.expect_open_terminal().never();
+        let service = service(store.clone(), sandbox);
+        let command = fb_workbench::Command::parse("", "shell", "make dev").unwrap();
+
+        let ran = service.run_command(&session, &command).await;
+
+        assert!(matches!(ran, Err(AttachError::NotAvailable)));
+        assert_eq!(store.get("s-gone").state, State::Failed);
     }
 
     #[tokio::test]

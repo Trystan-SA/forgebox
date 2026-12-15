@@ -18,7 +18,6 @@ embed-dashboard = ["dep:rust-embed"]
 [dependencies]
 async-trait.workspace = true
 axum = { version = "0.8", features = ["ws"] }
-bytes.workspace = true
 chrono.workspace = true
 fb-auth.workspace = true
 fb-config.workspace = true

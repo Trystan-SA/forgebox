@@ -29,22 +29,6 @@ export interface Task {
 	completed_at?: string;
 }
 
-export interface Session {
-	id: string;
-	user_id: string;
-	provider: string;
-	model: string;
-	created_at: string;
-	updated_at: string;
-}
-
-export interface Message {
-	role: 'user' | 'assistant' | 'system';
-	content?: string;
-	tool_calls?: ToolCall[];
-	tool_results?: ToolResult[];
-}
-
 export interface ToolCall {
 	id: string;
 	name: string;
@@ -81,12 +65,6 @@ export interface Provider {
 export interface CreateProviderRequest {
 	type: ProviderType;
 	config: Record<string, unknown>;
-}
-
-export interface ToolSchema {
-	name: string;
-	description: string;
-	input_schema?: Record<string, unknown>;
 }
 
 export interface AuditEntry {
@@ -132,30 +110,6 @@ export interface TaskEvent {
 	approved?: boolean;
 }
 
-export interface VMPoolStatus {
-	pool_size: number;
-	active_count: number;
-}
-
-export interface Team {
-	id: string;
-	name: string;
-	members: string[];
-	created_at: string;
-}
-
-export interface Workflow {
-	id: string;
-	name: string;
-	description: string;
-	prompt_template: string;
-	provider?: string;
-	model?: string;
-	created_by: string;
-	created_at: string;
-	updated_at: string;
-}
-
 export type AutomationSharing = 'personal' | 'team' | 'org';
 
 export interface Automation {
@@ -171,16 +125,6 @@ export interface Automation {
 	enabled: boolean;
 	created_at: string;
 	updated_at: string;
-}
-
-export interface TokenUsage {
-	user_id: string;
-	provider: string;
-	model: string;
-	tokens_in: number;
-	tokens_out: number;
-	cost: number;
-	period: string;
 }
 
 export type AgentSharing = 'personal' | 'team' | 'org';
@@ -228,7 +172,6 @@ export interface UpdateAgentRequest {
 
 export type AppStatus = 'draft' | 'deploying' | 'running' | 'stopped' | 'error';
 export type AppSharing = 'personal' | 'team' | 'org';
-export type AppTool = 'database' | 'api' | 'ai';
 
 export interface App {
 	id: string;
@@ -253,18 +196,6 @@ export interface CreateAppRequest {
 	team_id?: string;
 	tools?: string;
 	config?: string;
-}
-
-export interface UpdateAppRequest {
-	name?: string;
-	description?: string;
-	sharing?: AppSharing;
-	team_id?: string;
-	status?: AppStatus;
-	tools?: string;
-	config?: string;
-	url?: string;
-	enabled?: boolean;
 }
 
 export interface LoginRequest {

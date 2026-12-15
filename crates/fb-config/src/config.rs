@@ -304,15 +304,6 @@ impl Config {
             .map_err(write_err)
     }
 
-    pub fn apply_env_overrides(&mut self) -> Result<(), Error> {
-        let refused = RefCell::new(None);
-        self.apply_env_overrides_with(|name| unicode_or_note(std::env::var(name), name, &refused));
-        match refused.into_inner() {
-            Some(name) => Err(Error::EnvNotUnicode { name }),
-            None => Ok(()),
-        }
-    }
-
     pub fn apply_env_overrides_with(&mut self, lookup: impl Fn(&str) -> Option<String>) {
         let get = |key: &str| lookup(key).filter(|v| !v.is_empty());
         if let Some(v) = get("FORGEBOX_LISTEN") {

@@ -60,5 +60,4 @@ function createAuthStore() {
 export const auth = createAuthStore();
 export const currentUser = derived(auth, ($auth) => $auth.user);
 export const isAuthenticated = derived(auth, ($auth) => !!$auth.token && !!$auth.user);
-export const isAdmin = derived(auth, ($auth) => $auth.user?.role === 'admin');
 export const userRole = derived(auth, ($auth): UserRole | null => $auth.user?.role ?? null);

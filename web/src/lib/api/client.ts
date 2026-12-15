@@ -1,9 +1,7 @@
 import type {
 	Task,
-	Session,
 	Provider,
 	CreateProviderRequest,
-	ToolSchema,
 	AuditEntry,
 	CreateTaskRequest,
 	TaskEvent,
@@ -19,7 +17,6 @@ import type {
 	UpdateAgentRequest,
 	App,
 	CreateAppRequest,
-	UpdateAppRequest,
 	Unit,
 	UnitPlace,
 	UnitWithHistory,
@@ -198,24 +195,6 @@ export function streamTask(id: string, onEvent: (event: TaskEvent) => void): () 
 	};
 }
 
-export async function listSessions(): Promise<Session[]> {
-	return (await request<Session[] | null>('/sessions')) ?? [];
-}
-
-export async function getSession(id: string): Promise<Session> {
-	return request(`/sessions/${id}`);
-}
-
-export async function sendMessage(
-	sessionId: string,
-	text: string
-): Promise<{ status: string }> {
-	return request(`/sessions/${sessionId}/message`, {
-		method: 'POST',
-		body: JSON.stringify({ text })
-	});
-}
-
 export async function listProviders(): Promise<Provider[]> {
 	return (await request<Provider[] | null>('/providers')) ?? [];
 }
@@ -229,10 +208,6 @@ export async function createProvider(req: CreateProviderRequest): Promise<Provid
 
 export async function deleteProvider(id: string): Promise<{ id: string; status: string }> {
 	return request(`/providers/${id}`, { method: 'DELETE' });
-}
-
-export async function listTools(): Promise<ToolSchema[]> {
-	return (await request<ToolSchema[] | null>('/tools')) ?? [];
 }
 
 export async function listAutomations(): Promise<Automation[]> {
@@ -282,13 +257,6 @@ export async function createApp(req: CreateAppRequest): Promise<App> {
 
 export async function getApp(id: string): Promise<App> {
 	return request(`/apps/${id}`);
-}
-
-export async function updateApp(id: string, req: UpdateAppRequest): Promise<App> {
-	return request(`/apps/${id}`, {
-		method: 'PUT',
-		body: JSON.stringify(req)
-	});
 }
 
 export async function deleteApp(id: string): Promise<{ status: string }> {

@@ -7,10 +7,6 @@ export default defineConfig({
 	plugins: [
 		sveltekit({
 			preprocess: vitePreprocess(),
-			onwarn: (warning, handler) => {
-				if (warning.code === 'css_unused_selector') return;
-				handler(warning);
-			},
 			adapter: adapter({
 				fallback: 'index.html'
 			})

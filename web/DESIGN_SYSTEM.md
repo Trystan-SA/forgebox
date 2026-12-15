@@ -144,7 +144,7 @@ Use BEM-like scoped SCSS in `<style lang="scss">`:
 }
 ```
 
-The `onwarn` option of the `sveltekit()` plugin in `vite.config.ts` suppresses false `css_unused_selector` warnings from `&__` patterns.
+A selector that matches nothing in its component fails `npm run typecheck` (`css_unused_selector`): remove it, or, for HTML inserted with `{@html}`, write the tag as `:global(h1)` under a class of the component (`specs/6.0.0-chat-formatter.md` 6.4.3).
 
 **Important:** Do not use `//` single-line comments inside `<style lang="scss">` blocks. Svelte's CSS parser runs before the SCSS preprocessor and will fail on them. Use `/* */` comments instead, or omit comments entirely.
 

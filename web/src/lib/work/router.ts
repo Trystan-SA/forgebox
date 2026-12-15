@@ -91,10 +91,6 @@ export function withLinkCut(router: Router, route: string, target: string): Rout
 	return { ...router, routes: router.routes.map((r) => (r.name === route ? { ...r, to: drop(r.to) } : r)) };
 }
 
-export function targetsOf(router: Router): string[] {
-	return [...new Set([...router.routes.flatMap((r) => r.to), ...router.otherwise])];
-}
-
 export function keepText(keep: string[]): string {
 	return keep.join('\n');
 }

@@ -160,7 +160,7 @@
 		gap: $space-3;
 		margin-bottom: $space-4;
 
-		&__select, &__input {
+		&__select {
 			@include input-base;
 			width: auto;
 			min-width: 150px;

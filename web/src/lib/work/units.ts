@@ -24,10 +24,6 @@ export function canReject(unit: Unit): boolean {
 	return unit.place === 'factory' && unit.state === 'in_progress';
 }
 
-export function needsPerson(units: Unit[]): number {
-	return units.filter(canTake).length;
-}
-
 export interface Station {
 	id: string;
 	name: string;

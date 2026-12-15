@@ -115,13 +115,6 @@ export function withEntryDetached(draft: Draft, id: string): Draft {
 	};
 }
 
-export function withExitDetached(draft: Draft, id: string): Draft {
-	return {
-		...draft,
-		exits: draft.exits.map((e) => (e.id === id ? { ...e, line_ids: [], detached: true } : e))
-	};
-}
-
 export function withExitTarget(draft: Draft, id: string, lineId: string): Draft {
 	return {
 		...draft,
@@ -264,20 +257,6 @@ export function withoutNodes(draft: Draft, nodes: Moved[]): Draft {
 export function removable(nodes: Moved[], locked: string[]): { removed: Moved[]; kept: Moved[] } {
 	const kept = nodes.filter((n) => n.kind === 'line' && locked.includes(n.id));
 	return { removed: nodes.filter((n) => !kept.includes(n)), kept };
-}
-
-export function placeEntries(
-	entries: FactoryEntry[],
-	lineIds: string[],
-	fallback: string
-): Record<string, FactoryEntry[]> {
-	const first = lineIds[0] ?? fallback;
-	const placed: Record<string, FactoryEntry[]> = {};
-	for (const entry of entries) {
-		const key = lineIds.includes(entry.line_id) ? entry.line_id : first;
-		(placed[key] ??= []).push(entry);
-	}
-	return placed;
 }
 
 export function withoutEntry(draft: Draft, id: string): Draft {

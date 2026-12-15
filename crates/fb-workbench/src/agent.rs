@@ -38,10 +38,6 @@ impl Agent {
         }
     }
 
-    pub fn signs_in_itself(self) -> bool {
-        self.token_variable().is_none()
-    }
-
     pub fn command(self) -> &'static str {
         match self {
             Agent::Copilot => "copilot",
@@ -93,7 +89,6 @@ mod tests {
         assert_eq!(agent, Agent::Copilot);
         assert_eq!(agent.as_str(), "copilot");
         assert_eq!(agent.token_variable(), Some("GH_TOKEN"));
-        assert!(!agent.signs_in_itself());
         assert_eq!(agent.command(), "copilot");
         assert_eq!(agent.terminal_command(), "copilot; exec bash -l");
         assert_eq!(
@@ -110,7 +105,6 @@ mod tests {
         assert_eq!(agent.command(), "claude");
         assert_eq!(agent.terminal_command(), "claude; exec bash -l");
         assert_eq!(agent.token_variable(), None);
-        assert!(agent.signs_in_itself());
         assert!(agent.domains().contains(&"claude.ai"));
         assert!(agent.domains().contains(&"api.anthropic.com"));
     }

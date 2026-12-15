@@ -78,11 +78,6 @@ impl std::fmt::Debug for SecretBox {
 }
 
 impl SecretBox {
-    pub fn from_env() -> Result<Self, Error> {
-        let raw = env_key(std::env::var(ENV_KEY))?;
-        Self::from_encoded_key(&raw)
-    }
-
     pub fn from_env_or_file(path: &Path) -> Result<(Self, KeySource), Error> {
         Self::from_value_or_file(std::env::var(ENV_KEY), path)
     }

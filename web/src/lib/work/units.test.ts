@@ -6,7 +6,6 @@ import {
 	canTake,
 	isWorking,
 	lastTake,
-	needsPerson,
 	origin,
 	stateLabel,
 	stations,
@@ -95,18 +94,6 @@ describe('canReject', () => {
 
 	it('is false on a workbench', () => {
 		expect(canReject(unit({ place: 'workbench', state: '' }))).toBe(false);
-	});
-});
-
-describe('needsPerson', () => {
-	it('counts the units a person can take', () => {
-		const units = [
-			unit({ id: '1', state: 'waiting' }),
-			unit({ id: '2', state: 'in_progress' }),
-			unit({ id: '3', state: 'rejected' }),
-			unit({ id: '4', place: 'workbench', state: '' })
-		];
-		expect(needsPerson(units)).toBe(2);
 	});
 });
 

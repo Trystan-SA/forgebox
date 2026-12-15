@@ -8,7 +8,6 @@ import {
 	newRouter,
 	routeProblem,
 	routerProblem,
-	targetsOf,
 	withLinkCut,
 	withMode,
 	withRoute,
@@ -65,9 +64,8 @@ describe('router drafts', () => {
 		expect(withTargetToggled(['a', 'b'], 'a')).toEqual(['b']);
 	});
 
-	it('forgets a removed node everywhere and lists the targets once', () => {
+	it('forgets a removed node everywhere', () => {
 		const router = { ...json([{ to: ['a2', 'a3'] }, { to: ['a3'] }]), otherwise: ['a3', 'a4'] };
-		expect(targetsOf(router)).toEqual(['a2', 'a3', 'a4']);
 		const after = withTargetsRemoved(router, ['a3']);
 		expect(after.routes.map((r) => r.to)).toEqual([['a2'], []]);
 		expect(after.otherwise).toEqual(['a4']);

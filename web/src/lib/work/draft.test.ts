@@ -35,7 +35,6 @@ import {
 	withCustomLine,
 	withLineEdited,
 	lineProblem,
-	placeEntries,
 	withLine,
 	withLineChained,
 	lineLinkRefusal,
@@ -184,24 +183,6 @@ describe('entry targets', () => {
 	it('sends the entries of a removed line back to the first line', () => {
 		const draft = withoutLine(draftOf(factory), 'a2');
 		expect(draft.entries[0].line_id).toBe('');
-	});
-
-	it('places entries above the line they feed, defaulting to the first line', () => {
-		const entries = [
-			{ id: 'e1', kind: 'manual' as const, name: 'A', line_id: 'a2', detached: false, form: null, at: null },
-			{ id: 'e2', kind: 'manual' as const, name: 'B', line_id: '', detached: false, form: null, at: null },
-			{ id: 'e3', kind: 'manual' as const, name: 'C', line_id: 'gone', detached: false, form: null, at: null },
-			{ id: 'e4', kind: 'manual' as const, name: 'D', line_id: 'a2', detached: false, form: null, at: null }
-		];
-		const placed = placeEntries(entries, ['a1', 'a2'], 'done');
-		expect(Object.keys(placed).sort()).toEqual(['a1', 'a2']);
-		expect(placed.a1.map((e) => e.name)).toEqual(['B', 'C']);
-		expect(placed.a2.map((e) => e.name)).toEqual(['A', 'D']);
-	});
-
-	it('falls back to the given station when there is no line', () => {
-		const entries = [{ id: 'e1', kind: 'manual' as const, name: 'A', line_id: '', detached: false, form: null, at: null }];
-		expect(Object.keys(placeEntries(entries, [], 'done'))).toEqual(['done']);
 	});
 });
 

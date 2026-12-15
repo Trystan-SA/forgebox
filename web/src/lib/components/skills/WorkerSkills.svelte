@@ -217,7 +217,7 @@
 		&__menu {
 			position: absolute;
 			top: 100%;
-			left: 0;
+			right: 0;
 			z-index: 20;
 			display: flex;
 			flex-direction: column;

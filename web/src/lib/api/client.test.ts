@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	addCommand,
 	ApiError,
+	listCommands,
+	removeCommand,
+	reviseCommand,
+	runWorkbenchCommand,
 	createSkill,
 	deleteSkill,
 	getWorkbenchSession,
@@ -76,6 +81,26 @@ describe('workbench session client', () => {
 		const err = await startWorkbenchSession('u1').catch((e) => e);
 		expect(err).toBeInstanceOf(ApiError);
 		expect(err.status).toBe(409);
+	});
+});
+
+describe('commands client', () => {
+	const body = { name: '', kind: 'shell', text: 'npm run dev' } as const;
+
+	it.each<[string, () => Promise<unknown>, string, string | undefined, unknown]>([
+		['lists', () => listCommands('p1'), '/api/v1/projects/p1/commands', undefined, undefined],
+		['adds', () => addCommand('p1', body), '/api/v1/projects/p1/commands', 'POST', body],
+		['revises', () => reviseCommand('p1', 'c1', body), '/api/v1/projects/p1/commands/c1', 'PUT', body],
+		['removes', () => removeCommand('p1', 'c1'), '/api/v1/projects/p1/commands/c1', 'DELETE', undefined],
+		['runs', () => runWorkbenchCommand('u1', 'c1'), '/api/v1/units/u1/session/commands/c1/run', 'POST', undefined]
+	])('%s', async (_name, call, path, method, sent) => {
+		const fetch = reply(200, {});
+		vi.stubGlobal('fetch', fetch);
+		await call();
+		const [url, init] = fetch.mock.calls[0];
+		expect(url).toBe(path);
+		expect(init?.method).toBe(method);
+		expect(init?.body === undefined ? undefined : JSON.parse(init.body)).toEqual(sent);
 	});
 });
 

@@ -4,10 +4,16 @@ import {
 	getWorkbenchSession,
 	listWorkbenchTerminals,
 	openWorkbenchTerminal,
+	runWorkbenchCommand,
 	startWorkbenchSession,
 	stopWorkbenchSession
 } from '#lib/api/client';
-import type { WorkbenchSession, WorkbenchTerminalKind, WorkbenchTerminals } from '#lib/api/types';
+import type {
+	WorkbenchSession,
+	WorkbenchTerminal,
+	WorkbenchTerminalKind,
+	WorkbenchTerminals
+} from '#lib/api/types';
 import { pushToast } from '#lib/stores/toasts.svelte';
 import { extendStreak, failureMessage, NO_STREAK, type FailureStreak } from '#lib/work/errors';
 import { isReady, pollDelay } from '#lib/work/session';
@@ -159,6 +165,12 @@ export async function addTerminal(unitId: string, kind: WorkbenchTerminalKind): 
 	} catch (err) {
 		pushToast(failureMessage('Terminal not opened', err), 'error', 5000);
 	}
+}
+
+export async function runCommand(unitId: string, commandId: string): Promise<WorkbenchTerminal> {
+	const terminal = await runWorkbenchCommand(unitId, commandId);
+	await refreshTerminals(unitId);
+	return terminal;
 }
 
 export async function removeTerminal(unitId: string, terminalId: string): Promise<void> {

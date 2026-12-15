@@ -489,6 +489,17 @@ pub const MIGRATIONS: &[&str] = &[
 				WHERE line_id <> '';
 			END IF;
 		END $$",
+    "CREATE TABLE IF NOT EXISTS project_commands (
+			id TEXT PRIMARY KEY,
+			project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			text TEXT NOT NULL,
+			created_by TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_commands_name ON project_commands(project_id, name)",
 ];
 
 pub(crate) async fn run(pool: &PgPool) -> Result<()> {
@@ -611,6 +622,7 @@ mod tests {
             "factory_entries",
             "factory_exits",
             "unit_disabled_skills",
+            "project_commands",
         ];
         for table in tables {
             let needle = format!("CREATE TABLE IF NOT EXISTS {table} (");

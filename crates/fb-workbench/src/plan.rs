@@ -4,6 +4,8 @@ use crate::error::Error;
 
 const COMMAND_MAX: usize = 1000;
 const NPM: &[&str] = &["registry.npmjs.org"];
+const GO: &[&str] = &["proxy.golang.org", "sum.golang.org"];
+const MAVEN: &[&str] = &["repo.maven.apache.org"];
 const CRATES: &[&str] = &["crates.io", "index.crates.io", "static.crates.io"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -31,7 +33,14 @@ struct Overrides {
 
 impl Plan {
     pub fn of(root: &Root) -> Result<Plan, Error> {
-        let detected = detect(root);
+        let mut detected = detect(root);
+        for (file, domains) in [("go.mod", GO), ("pom.xml", MAVEN)] {
+            if has(root, file) {
+                detected
+                    .domains
+                    .extend(domains.iter().map(|d| (*d).to_string()));
+            }
+        }
         match root.forgebox_yml.as_deref() {
             Some(yml) => apply(detected, parse(yml)?),
             None => Ok(detected),
@@ -171,6 +180,23 @@ mod tests {
     #[case(root(&[], None, None), plan(None, None, None, &[]))]
     fn detection(#[case] root: Root, #[case] expected: Plan) {
         assert_eq!(Plan::of(&root), Ok(expected));
+    }
+
+    #[rstest]
+    #[case(&["go.mod"], None, &["proxy.golang.org", "sum.golang.org"])]
+    #[case(&["pom.xml"], None, &["repo.maven.apache.org"])]
+    #[case(&["package.json", "go.mod"], Some("npm install"), &["registry.npmjs.org", "proxy.golang.org", "sum.golang.org"])]
+    #[case(&["package.json", "pom.xml"], Some("npm install"), &["registry.npmjs.org", "repo.maven.apache.org"])]
+    #[case(&["Cargo.toml", "pom.xml"], Some("cargo fetch"), &["crates.io", "index.crates.io", "static.crates.io", "repo.maven.apache.org"])]
+    fn go_and_maven_add_their_registry_to_any_plan(
+        #[case] files: &[&str],
+        #[case] install: Option<&str>,
+        #[case] domains: &[&str],
+    ) {
+        assert_eq!(
+            Plan::of(&root(files, Some(NO_DEV), None)),
+            Ok(plan(install, None, None, domains))
+        );
     }
 
     #[test]

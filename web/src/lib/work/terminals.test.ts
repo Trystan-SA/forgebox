@@ -15,7 +15,7 @@ import {
 } from './terminals';
 
 function terminal(id: string, patch: Partial<WorkbenchTerminal> = {}): WorkbenchTerminal {
-	return { id, kind: 'shell', activity: 'waiting', ...patch };
+	return { id, kind: 'shell', activity: 'waiting', command: '', ...patch };
 }
 
 function kinds(...pairs: [WorkbenchKind['kind'], boolean][]): WorkbenchKind[] {
@@ -109,7 +109,27 @@ describe('terminalNames', () => {
 			terminal('c', { kind: 'copilot' }),
 			terminal('d', { kind: 'copilot' })
 		];
-		expect(terminalNames(list)).toEqual({ a: 'Copilot 1', b: 'Shell', c: 'Copilot 2', d: 'Copilot 3' });
+		expect(terminalNames(list)).toEqual({
+			a: { label: 'Copilot', rank: '1', full: 'Copilot 1' },
+			b: { label: 'Shell', rank: '', full: 'Shell' },
+			c: { label: 'Copilot', rank: '2', full: 'Copilot 2' },
+			d: { label: 'Copilot', rank: '3', full: 'Copilot 3' }
+		});
+	});
+
+	it('names a terminal after the command that opened it, and numbers the runs of one command', () => {
+		const list = [
+			terminal('a', { command: 'npm run dev' }),
+			terminal('b'),
+			terminal('c', { kind: 'claude', command: 'Start the API' }),
+			terminal('d', { command: 'npm run dev' })
+		];
+		expect(terminalNames(list)).toEqual({
+			a: { label: 'npm run dev', rank: '1', full: 'npm run dev 1' },
+			b: { label: 'Shell', rank: '', full: 'Shell' },
+			c: { label: 'Start the API', rank: '', full: 'Start the API' },
+			d: { label: 'npm run dev', rank: '2', full: 'npm run dev 2' }
+		});
 	});
 
 	it('is empty without a terminal', () => {

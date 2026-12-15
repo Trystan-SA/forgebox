@@ -1,4 +1,6 @@
 mod codec;
+mod command;
+mod command_pg;
 mod content;
 mod core;
 mod error;
@@ -25,6 +27,9 @@ mod work_pg;
 pub mod workbench;
 mod workbench_pg;
 
+#[cfg(feature = "mocks")]
+pub use command::MockCommandStore;
+pub use command::{CommandStore, Kept, ProjectCommand};
 pub use error::{Error, Result};
 pub use form::{
     Attachment, Error as FormError, Field, FieldKind, Form, IMAGE_TYPES, MAX_IMAGE_BYTES,

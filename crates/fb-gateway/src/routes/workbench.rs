@@ -7,6 +7,7 @@ use axum::response::Response;
 use chrono::Utc;
 use fb_engine::terminals::{AttachError, Info, Offered};
 use fb_engine::workbench::{DeleteError, StartError, StopError};
+use fb_storage::Unit;
 use fb_storage::workbench::Session;
 use fb_workbench::{Agent, Kind, State as SessionState};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use crate::state::{AppState, Caller};
 
 const UNAVAILABLE: &str = "workbench is not available";
 const NO_SESSION: &str = "no session on this unit of work";
+pub(super) const NOT_READY: &str = "the session is not ready";
 const NOT_ON_WORKBENCH: &str = "unit of work is not on your workbench";
 
 #[derive(Debug, Default, Deserialize)]
@@ -197,17 +199,20 @@ struct TerminalList {
     kinds: Vec<Offered>,
 }
 
-async fn offered(api: &Arc<dyn WorkbenchApi>, session: &Session) -> Result<Vec<Offered>, ApiError> {
+pub(super) async fn offered(
+    api: &Arc<dyn WorkbenchApi>,
+    session: &Session,
+) -> Result<Vec<Offered>, ApiError> {
     api.offered(session)
         .await
         .map_err(|err| ApiError::internal("failed to read the kinds of terminal", &err))
 }
 
-async fn ready_session(
+pub(super) async fn ready_session(
     state: &AppState,
     caller: &Caller,
     unit_id: &str,
-) -> Result<(Arc<dyn WorkbenchApi>, Session), ApiError> {
+) -> Result<(Arc<dyn WorkbenchApi>, Unit, Session), ApiError> {
     let api = Arc::clone(workbench(state)?);
     let unit = visible_unit(state, caller, unit_id).await?;
     if !unit.on_workbench_of(&caller.user_id) {
@@ -219,9 +224,9 @@ async fn ready_session(
         .map_err(|err| ApiError::internal("failed to get the session", &err))?
         .ok_or_else(|| ApiError::not_found(NO_SESSION))?;
     if session.state != SessionState::Ready {
-        return Err(ApiError::conflict("the session is not ready"));
+        return Err(ApiError::conflict(NOT_READY));
     }
-    Ok((api, session))
+    Ok((api, unit, session))
 }
 
 pub(super) async fn terminals(
@@ -229,7 +234,7 @@ pub(super) async fn terminals(
     caller: Caller,
     Path(unit_id): Path<String>,
 ) -> ApiResult {
-    let (api, session) = ready_session(&state, &caller, &unit_id).await?;
+    let (api, _, session) = ready_session(&state, &caller, &unit_id).await?;
     let list = TerminalList {
         terminals: api.terminals(&session.id).await,
         kinds: offered(&api, &session).await?,
@@ -243,7 +248,7 @@ pub(super) async fn open_terminal(
     Path(unit_id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
-    let (api, session) = ready_session(&state, &caller, &unit_id).await?;
+    let (api, _, session) = ready_session(&state, &caller, &unit_id).await?;
     let request: OpenBody = if body.iter().all(u8::is_ascii_whitespace) {
         OpenBody::default()
     } else {
@@ -266,7 +271,7 @@ pub(super) async fn open_terminal(
     }
     match api.open_terminal(&session, kind).await {
         Ok(info) => Ok(json_response(StatusCode::CREATED, &info)),
-        Err(AttachError::NotAvailable) => Err(ApiError::conflict("the session is not ready")),
+        Err(AttachError::NotAvailable) => Err(ApiError::conflict(NOT_READY)),
         Err(AttachError::NoConnection) => Err(ApiError::conflict(
             StartError::NoConnection(session.agent).to_string(),
         )),
@@ -279,7 +284,7 @@ pub(super) async fn close_terminal(
     caller: Caller,
     Path((unit_id, terminal_id)): Path<(String, String)>,
 ) -> ApiResult {
-    let (api, session) = ready_session(&state, &caller, &unit_id).await?;
+    let (api, _, session) = ready_session(&state, &caller, &unit_id).await?;
     if api.close_terminal(&session.id, &terminal_id).await {
         Ok(json_response(
             StatusCode::OK,

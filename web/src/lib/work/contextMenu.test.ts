@@ -1,8 +1,19 @@
 import { describe, it, expect } from 'vitest';
-import { MENU_MARGIN, menuPosition } from './contextMenu';
+import { MENU_MARGIN, menuAnchor, menuPosition } from './contextMenu';
 
 const view = { width: 1000, height: 800 };
 const menu = { width: 200, height: 100 };
+
+describe('menuAnchor', () => {
+	const box = { left: 40, bottom: 90 };
+
+	it.each([
+		['opens at the pointer', { clientX: 12, clientY: 34 }, { x: 12, y: 34 }],
+		['opens under the element from the keyboard', { clientX: 0, clientY: 0 }, { x: 40, y: 90 }]
+	])('%s', (_name, event, expected) => {
+		expect(menuAnchor(event, box)).toEqual(expected);
+	});
+});
 
 describe('menuPosition', () => {
 	it.each([

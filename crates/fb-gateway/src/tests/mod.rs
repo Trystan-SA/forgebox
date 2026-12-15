@@ -1,4 +1,5 @@
 mod accounts;
+mod commands;
 mod fakes;
 mod github;
 mod github_shared;

@@ -1,4 +1,5 @@
 mod agent;
+mod command;
 mod error;
 mod home;
 mod kind;
@@ -8,6 +9,7 @@ mod reason;
 mod state;
 
 pub use agent::Agent;
+pub use command::{Command, CommandError};
 pub use error::Error;
 pub use home::{agent_home, sign_in_file};
 pub use kind::{Activity, Kind, QUIET};

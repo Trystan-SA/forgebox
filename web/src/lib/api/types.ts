@@ -306,19 +306,6 @@ export interface Unit {
 	updated_at: string;
 }
 
-export interface Handoff {
-	id: string;
-	unit_id: string;
-	direction: 'take' | 'send';
-	user_id: string;
-	at: string;
-	factory_id: string;
-	line_id: string;
-	node_id: string;
-	state: UnitState;
-	reason: string;
-}
-
 export type RecordKind =
 	| 'opened'
 	| 'received'
@@ -343,10 +330,6 @@ export interface UnitRecord {
 	from_state: UnitState;
 	to_state: UnitState;
 	text: string;
-}
-
-export interface UnitWithHistory extends Unit {
-	history: Handoff[] | null;
 }
 
 export interface CreateUnitRequest {

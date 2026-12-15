@@ -43,7 +43,7 @@ Open-source AI automation platform in Rust. Runs AI-generated tasks in hardened 
 ```
 crates/                 Cargo workspace (fb-sdk, fb-config, fb-crypto, fb-auth, fb-storage,
                         fb-providers, fb-permissions, fb-plugins, fb-engine,
-                        fb-events, fb-tasktoken, fb-sessions, fb-telemetry, fb-vm,
+                        fb-events, fb-tasktoken, fb-telemetry, fb-vm,
                         fb-workbench, fb-github, fb-gateway, fb-agent,
                         forgebox)
 pkg/proto/              language-neutral .proto contracts

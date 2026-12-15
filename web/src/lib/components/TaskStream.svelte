@@ -244,51 +244,51 @@
 			line-height: 1.55;
 			word-break: break-word;
 
-			p {
+			:global(p) {
 				margin: 0 0 $space-2 0;
 			}
 
-			h1,
-			h2,
-			h3 {
+			:global(h1),
+			:global(h2),
+			:global(h3) {
 				margin: $space-3 0 $space-2 0;
 				color: $neutral-50;
 				font-weight: $font-semibold;
 				line-height: 1.3;
 			}
 
-			h1 {
+			:global(h1) {
 				font-size: $text-lg;
 			}
 
-			h2 {
+			:global(h2) {
 				font-size: $text-base;
 			}
 
-			h3 {
+			:global(h3) {
 				font-size: $text-sm;
 			}
 
-			ul,
-			ol {
+			:global(ul),
+			:global(ol) {
 				margin: 0 0 $space-2 $space-4;
 				padding: 0;
 			}
 
-			li {
+			:global(li) {
 				margin: $space-1 0;
 			}
 
-			strong {
+			:global(strong) {
 				color: $neutral-0;
 				font-weight: $font-semibold;
 			}
 
-			em {
+			:global(em) {
 				font-style: italic;
 			}
 
-			code {
+			:global(code) {
 				padding: 0 $space-1;
 				border-radius: $radius-sm;
 				background: $neutral-800;
@@ -297,7 +297,7 @@
 				font-size: 0.9em;
 			}
 
-			pre {
+			:global(pre) {
 				margin: $space-2 0;
 				padding: $space-2;
 				border: 1px solid $neutral-700;
@@ -305,7 +305,7 @@
 				background: $neutral-800;
 				overflow-x: auto;
 
-				code {
+				:global(code) {
 					padding: 0;
 					background: transparent;
 					color: $neutral-100;
@@ -313,7 +313,7 @@
 				}
 			}
 
-			a {
+			:global(a) {
 				color: $primary-300;
 				text-decoration: underline;
 
@@ -322,7 +322,7 @@
 				}
 			}
 
-			blockquote {
+			:global(blockquote) {
 				margin: $space-2 0;
 				padding-left: $space-3;
 				border-left: 3px solid $neutral-600;

@@ -21,7 +21,6 @@
     "vscode": {
       "extensions": [
         "rust-lang.rust-analyzer",
-        "dbaeumer.vscode-eslint",
         "bradlc.vscode-tailwindcss",
         "esbenp.prettier-vscode",
         "humao.rest-client"

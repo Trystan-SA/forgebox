@@ -1,12 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import type { Factory, Handoff, Unit, UnitState } from '#lib/api/types';
+import type { Factory, Unit, UnitState } from '#lib/api/types';
 import type { Station } from './units';
 import {
 	canReject,
 	canTake,
 	isWorking,
-	lastTake,
-	origin,
 	stateLabel,
 	stations,
 	nextWorkerName,
@@ -30,22 +28,6 @@ function unit(patch: Partial<Unit>): Unit {
 		created_by: 'someone',
 		created_at: '2026-12-05T00:00:00Z',
 		updated_at: '2026-12-05T00:00:00Z',
-		...patch
-	};
-}
-
-function handoff(patch: Partial<Handoff>): Handoff {
-	return {
-		id: 'h',
-		unit_id: 'u',
-		direction: 'take',
-		user_id: 'someone',
-		at: '2026-12-05T00:00:00Z',
-		factory_id: 'f1',
-		line_id: 'a2',
-		node_id: '',
-		state: 'rejected',
-		reason: '',
 		...patch
 	};
 }
@@ -146,36 +128,6 @@ describe('stations', () => {
 
 	it('accepts a factory without lines', () => {
 		expect(stations({ ...factory, lines: null }, units).map((s) => s.name)).toEqual([]);
-	});
-});
-
-describe('lastTake', () => {
-	it('is the most recent take', () => {
-		const history = [
-			handoff({ id: 'h1', direction: 'take' }),
-			handoff({ id: 'h2', direction: 'send' }),
-			handoff({ id: 'h3', direction: 'take' }),
-			handoff({ id: 'h4', direction: 'send' })
-		];
-		expect(lastTake(history)?.id).toBe('h3');
-	});
-
-	it.each([[null], [undefined], [[]], [[handoff({ direction: 'send' })]]])(
-		'is null without a take',
-		(history) => {
-			expect(lastTake(history)).toBeNull();
-		}
-	);
-});
-
-describe('origin', () => {
-	it.each<[Handoff | null, string]>([
-		[null, ''],
-		[handoff({ state: 'rejected', line_id: 'a2' }), 'Rejected on Review'],
-		[handoff({ state: 'stalled', line_id: 'gone' }), 'Stalled'],
-		[handoff({ state: '', line_id: 'a1' }), 'Development']
-	])('%#', (take, expected) => {
-		expect(origin(take, [factory])).toBe(expected);
 	});
 });
 

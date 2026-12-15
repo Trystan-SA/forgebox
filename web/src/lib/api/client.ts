@@ -19,7 +19,6 @@ import type {
 	CreateAppRequest,
 	Unit,
 	UnitPlace,
-	UnitWithHistory,
 	CreateUnitRequest,
 	UpdateUnitRequest,
 	SendUnitRequest,
@@ -361,10 +360,6 @@ export async function attachmentUrl(unitId: string, id: string): Promise<string>
 	});
 	if (!res.ok) throw await failed(res, path, 'GET');
 	return URL.createObjectURL(await res.blob());
-}
-
-export async function getUnit(id: string): Promise<UnitWithHistory> {
-	return request(`/units/${id}`);
 }
 
 export async function updateUnit(id: string, req: UpdateUnitRequest): Promise<Unit> {

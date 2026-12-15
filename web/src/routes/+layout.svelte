@@ -48,7 +48,7 @@
 		if (!$isAuthenticated && !publicPaths.includes(path)) {
 			goto('/login');
 		} else if ($isAuthenticated && (path === '/' || path === '/login' || path === '/setup')) {
-			goto('/dashboard');
+			goto('/factory');
 		}
 	});
 </script>

@@ -13,7 +13,7 @@
 
 	$effect(() => {
 		if ($isAuthenticated) {
-			goto('/dashboard');
+			goto('/factory');
 		}
 	});
 

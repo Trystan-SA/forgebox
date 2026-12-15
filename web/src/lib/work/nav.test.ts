@@ -32,7 +32,7 @@ describe('factoryLinks', () => {
 		['/factory', 'f2', [false, true]],
 		['/factory', null, [true, false]],
 		['/factory', 'ghost', [true, false]],
-		['/dashboard', 'f2', [false, false]]
+		['/workbench', 'f2', [false, false]]
 	])('marks the current one on %s with %s', (pathname, param, active) => {
 		expect(factoryLinks(factories, pathname, param).map((l) => l.active)).toEqual(active);
 	});

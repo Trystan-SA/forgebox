@@ -5,5 +5,5 @@
 </script>
 
 <Gate title={errorTitle(page.status)}>
-	<a href="/dashboard" class="btn-primary">Dashboard</a>
+	<a href="/factory" class="btn-primary">Factory</a>
 </Gate>

@@ -62,7 +62,6 @@ Run lint → build → test. Stop on the first failure that can't be auto-fixed.
 When lint fails, classify the failure before stopping:
 
 1. **Auto-fixable code issues** (formatting, unused imports, simple style violations): re-run with the linter's fix flag.
-   - ESLint: `npm run lint -- --fix` or `npx eslint . --fix`
    - clippy: `cargo clippy --fix --allow-dirty --workspace`
    - rustfmt: `cargo fmt --all`
 

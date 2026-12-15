@@ -2,6 +2,7 @@
 	import { auth, isAuthenticated, sessionNotice } from '#lib/stores/auth';
 	import { failureMessage } from '#lib/work/errors';
 	import { goto } from '$app/navigation';
+	import { HOME_PATH } from '#lib/work/nav';
 
 	let email = $state('');
 	let password = $state('');
@@ -10,7 +11,7 @@
 
 	$effect(() => {
 		if ($isAuthenticated) {
-			goto('/factory');
+			goto(HOME_PATH);
 		}
 	});
 

@@ -7,8 +7,10 @@ export interface FactoryLink {
 	active: boolean;
 }
 
+export const HOME_PATH = '/factory';
+
 export function factoryHref(id: string): string {
-	return `/factory?factory=${id}`;
+	return `${HOME_PATH}?factory=${id}`;
 }
 
 export function shownFactory(factories: Factory[], param: string | null): Factory | null {

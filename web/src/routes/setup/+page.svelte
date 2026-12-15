@@ -2,6 +2,7 @@
 	import { setupAccount, verifySetupPassword } from '#lib/api/client';
 	import { auth, isAuthenticated } from '#lib/stores/auth';
 	import { goto } from '$app/navigation';
+	import { HOME_PATH } from '#lib/work/nav';
 	import { accountFailure, backStep, FIRST_STEP, verifyStep } from '#lib/work/setup';
 
 	let name = $state('');
@@ -13,7 +14,7 @@
 
 	$effect(() => {
 		if ($isAuthenticated) {
-			goto('/dashboard');
+			goto(HOME_PATH);
 		}
 	});
 

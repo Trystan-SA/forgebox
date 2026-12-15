@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
+	import { HOME_PATH } from '#lib/work/nav';
 
 	interface NavItem {
 		name: string;
@@ -75,7 +76,7 @@
 <aside class="sb" class:sb--c={collapsed}>
 	<div class="sb__head" class:sb__head--bare={!brand}>
 		{#if brand}
-		<a href="/dashboard" class="sb__brand">
+		<a href={HOME_PATH} class="sb__brand">
 			<div class="sb__logo">
 				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
 					<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />

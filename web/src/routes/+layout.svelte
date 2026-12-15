@@ -5,6 +5,7 @@
 	import { failureMessage } from '#lib/work/errors';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import { goto } from '$app/navigation';
+	import { HOME_PATH } from '#lib/work/nav';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import type { Snippet } from 'svelte';
@@ -48,7 +49,7 @@
 		if (!$isAuthenticated && !publicPaths.includes(path)) {
 			goto('/login');
 		} else if ($isAuthenticated && (path === '/' || path === '/login' || path === '/setup')) {
-			goto('/dashboard');
+			goto(HOME_PATH);
 		}
 	});
 </script>

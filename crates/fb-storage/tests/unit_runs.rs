@@ -6,8 +6,8 @@ use std::sync::Arc;
 use chrono::{SubsecRound, Utc};
 use fb_storage::{
     Factory, FactoryStore, Harness, Line, LineKind, Note, PgStore, Place, Progress, Project,
-    ProjectStore, RecordKind, RunStatus, Unit, UnitJournal, UnitRun, UnitRuns, UnitState,
-    UnitStore,
+    ProjectStore, RecordKind, RunEnd, RunStatus, Then, Unit, UnitJournal, UnitRun, UnitRuns,
+    UnitState, UnitStore,
 };
 use fb_workbench::Meter;
 use tokio::sync::Mutex;
@@ -80,6 +80,19 @@ async fn arrived(s: &PgStore, harness: Harness) -> Unit {
     unit
 }
 
+fn ended(run: &UnitRun, status: RunStatus, error: &str, then: Then) -> RunEnd {
+    RunEnd {
+        status,
+        error: error.into(),
+        meter: run.meter.clone(),
+        then,
+    }
+}
+
+async fn stored(s: &PgStore, unit: &Unit) -> Unit {
+    s.get_unit(&unit.id).await.unwrap().unwrap()
+}
+
 async fn claim(s: &PgStore, unit: &Unit) -> Option<UnitRun> {
     s.claim_run(Some(&unit.id)).await.unwrap()
 }
@@ -99,11 +112,12 @@ async fn an_arrival_on_a_claude_line_is_claimed_once() {
     );
     assert_eq!(run.meter, Meter::default());
     assert_eq!(claim(&s, &unit).await, None);
-    assert!(
-        s.end_run(&run.id, RunStatus::Failed, "boom", &run.meter)
-            .await
-            .unwrap()
-    );
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Failed, "boom", Then::Nothing),
+    )
+    .await
+    .unwrap();
     assert_eq!(claim(&s, &unit).await, None);
 }
 
@@ -113,9 +127,12 @@ async fn a_unit_back_to_work_is_a_new_arrival() {
     let s = store().await;
     let unit = arrived(&s, Harness::ClaudeCode).await;
     let run = claim(&s, &unit).await.unwrap();
-    s.end_run(&run.id, RunStatus::Failed, "boom", &run.meter)
-        .await
-        .unwrap();
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Failed, "boom", Then::Nothing),
+    )
+    .await
+    .unwrap();
     s.transition_unit(&unit.id, "Coder", UnitState::Stalled, "boom")
         .await
         .unwrap();
@@ -193,21 +210,19 @@ async fn an_ended_run_is_dated_and_cannot_end_twice() {
     let unit = arrived(&s, Harness::ClaudeCode).await;
     let run = claim(&s, &unit).await.unwrap();
 
-    assert!(
-        s.end_run(&run.id, RunStatus::Succeeded, "", &run.meter)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !s.end_run(&run.id, RunStatus::Failed, "late", &run.meter)
-            .await
-            .unwrap()
-    );
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Succeeded, "", Then::Nothing),
+    )
+    .await
+    .unwrap();
+    let late = ended(&run, RunStatus::Failed, "late", Then::Stall("late".into()));
+    s.finish_run(&run.id, &late).await.unwrap();
 
     let kept = s.list_runs(&unit.id).await.unwrap().remove(0);
     assert_eq!(kept.status, RunStatus::Succeeded);
-    assert_eq!((kept.activity.as_str(), kept.error.as_str()), ("", ""));
     assert!(kept.ended_at.is_some());
+    assert_eq!(stored(&s, &unit).await.state, Some(UnitState::InProgress));
 }
 
 #[tokio::test]
@@ -232,6 +247,9 @@ async fn a_run_not_reported_has_lost_its_worker() {
     let mine = lost.iter().find(|one| one.id == run.id).unwrap();
     assert_eq!(mine.status, RunStatus::Failed);
     assert_eq!(mine.error, "the worker running it was lost");
+    let unit = stored(&s, &unit).await;
+    assert_eq!(unit.state, Some(UnitState::Stalled));
+    assert_eq!(unit.reason, "the worker running it was lost");
 }
 
 #[tokio::test]
@@ -255,4 +273,58 @@ async fn actions_and_results_are_written_in_the_journal() {
         kinds,
         [RecordKind::Received, RecordKind::Action, RecordKind::Result]
     );
+}
+
+#[tokio::test]
+async fn a_finished_run_changes_its_unit_with_it() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+
+    let waits = Then::Wait("The last line has finished".into());
+    s.finish_run(&run.id, &ended(&run, RunStatus::Succeeded, "", waits))
+        .await
+        .unwrap();
+
+    let unit = stored(&s, &unit).await;
+    assert_eq!(unit.state, Some(UnitState::Waiting));
+    assert_eq!(unit.reason, "The last line has finished");
+}
+
+#[tokio::test]
+async fn a_run_of_an_earlier_arrival_is_no_longer_wanted_and_changes_nothing() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    s.transition_unit(&unit.id, "Coder", UnitState::Stalled, "stop")
+        .await
+        .unwrap();
+    s.transition_unit(&unit.id, "ana", UnitState::InProgress, "")
+        .await
+        .unwrap();
+
+    assert!(!s.report_run(&run.id, &Progress::default()).await.unwrap());
+    assert_eq!(claim(&s, &unit).await, None);
+    let stall = ended(&run, RunStatus::Failed, "boom", Then::Stall("boom".into()));
+    s.finish_run(&run.id, &stall).await.unwrap();
+
+    assert_eq!(stored(&s, &unit).await.state, Some(UnitState::InProgress));
+    let kept = s.list_runs(&unit.id).await.unwrap().remove(0);
+    assert_eq!(kept.status, RunStatus::Stopped);
+    assert!(claim(&s, &unit).await.is_some());
+}
+
+#[tokio::test]
+async fn the_longest_waiting_unit_is_claimed_first() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    while s.claim_run(None).await.unwrap().is_some() {}
+    let first = arrived(&s, Harness::ClaudeCode).await;
+    arrived(&s, Harness::ClaudeCode).await;
+
+    let run = s.claim_run(None).await.unwrap().unwrap();
+
+    assert_eq!(run.unit_id, first.id);
 }

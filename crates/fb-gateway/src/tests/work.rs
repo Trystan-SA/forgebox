@@ -2034,3 +2034,26 @@ async fn a_link_to_a_new_line_follows_the_id_the_server_gives() {
     assert_eq!(lines[1]["next"], json!([fix]));
     assert_eq!(lines[2]["next"], json!([]));
 }
+
+#[tokio::test]
+async fn only_a_signed_in_person_changes_what_a_factory_runs() {
+    let app = TestApp::new();
+    for (method, path) in [
+        (Method::POST, "/api/v1/factories"),
+        (Method::PUT, "/api/v1/factories/f1"),
+        (Method::DELETE, "/api/v1/factories/f1"),
+        (Method::POST, "/api/v1/units/u1/send"),
+        (Method::POST, "/api/v1/factories/f1/entries/e1/requests"),
+    ] {
+        let reply = app.request(method.clone(), path, None, Some("{}")).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn the_runs_of_a_unit_on_someone_elses_workbench_are_not_found() {
+    let app = TestApp::new();
+    app.work.lock().units = vec![on_workbench("u9", "someone-else")];
+    let reply = get(&app, "/api/v1/units/u9/runs").await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}

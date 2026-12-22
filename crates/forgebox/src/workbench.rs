@@ -151,11 +151,10 @@ pub async fn run_lines(executor: Arc<Executor>, shutdown: CancellationToken) {
 
 async fn run_loop(executor: Arc<Executor>, shutdown: CancellationToken) {
     loop {
-        let ran = tokio::select! {
-            () = shutdown.cancelled() => return,
-            ran = executor.run_next() => ran,
-        };
-        match ran {
+        if shutdown.is_cancelled() {
+            return;
+        }
+        match executor.run_next(&shutdown).await {
             Ok(true) => continue,
             Ok(false) => {}
             Err(err) => tracing::error!(error = %err, "factory: store failed"),

@@ -9,6 +9,7 @@
 		contextShare,
 		costLabel,
 		durationLabel,
+		journalMoved,
 		runStatusLabel,
 		runTokens,
 		shouldPoll,
@@ -37,8 +38,10 @@
 		try {
 			const next = await listRuns(wanted);
 			if (wanted !== unit.id) return;
+			const moved = runs !== null && journalMoved(runs, next);
 			runs = next;
 			error = '';
+			if (moved) onrefresh();
 		} catch (err) {
 			if (wanted === unit.id) error = failureMessage('Run not loaded', err);
 		}
@@ -55,7 +58,6 @@
 			if (busy || (runs && !shouldPoll(unit.state, runs))) return;
 			busy = true;
 			await load(wanted);
-			onrefresh();
 			busy = false;
 		}, EVERY);
 		return () => clearInterval(timer);

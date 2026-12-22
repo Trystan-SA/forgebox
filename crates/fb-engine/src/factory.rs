@@ -2,14 +2,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fb_storage::{
-    FactoryStore, Harness, Line, LineKind, MAX_RECORD_TEXT, Move, Note, Progress, ProjectStore,
-    RunStatus, Unit, UnitJournal, UnitRun, UnitRuns, UnitState, UnitStore,
+    FactoryStore, Harness, Line, LineKind, MAX_RECORD_TEXT, Note, Progress, ProjectStore, RunEnd,
+    RunStatus, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
 };
 use fb_workbench::{
     Agent, Checked, Checkout, Connections, Entry, Plan, Sandbox, SandboxSpec, Token, Transcript,
     Verdict, agent_home, headless_command, reason,
 };
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -32,37 +33,33 @@ pub struct Executor {
     pub settings: Settings,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum After {
-    Run(String),
-    MoveAndWait(String, String),
-    Wait(String),
-}
-
 const LOST: &str = "the worker running it was lost";
 const LAST_LINE: &str = "The last line has finished";
 const SEVERAL: &str = "Several lines follow, which cannot run together yet";
+const STOPPING: &str = "ForgeBox stopped while the run was running";
+const MARK_BASE: &str = "git update-ref refs/forgebox/base HEAD";
+const CHANGES: &str = "git add -A -N . && git diff refs/forgebox/base";
 
 fn runnable(line: &Line) -> bool {
     line.kind == LineKind::Agent && line.harness == Some(Harness::ClaudeCode)
 }
 
-fn after(lines: &[Line], line_id: &str) -> After {
+fn after(lines: &[Line], line_id: &str) -> Then {
     let next = lines
         .iter()
         .find(|line| line.automation_id == line_id)
         .map_or(&[][..], |line| &line.next);
     match next {
-        [] => After::Wait(LAST_LINE.into()),
+        [] => Then::Wait(LAST_LINE.into()),
         [one] => match lines.iter().find(|line| &line.automation_id == one) {
-            Some(line) if runnable(line) => After::Run(one.clone()),
-            Some(line) => After::MoveAndWait(
+            Some(line) if runnable(line) => Then::Run(one.clone()),
+            Some(line) => Then::MoveAndWait(
                 one.clone(),
                 format!("The line {} cannot run yet", line.name),
             ),
-            None => After::Wait(LAST_LINE.into()),
+            None => Then::Wait(LAST_LINE.into()),
         },
-        _ => After::Wait(SEVERAL.into()),
+        _ => Then::Wait(SEVERAL.into()),
     }
 }
 
@@ -72,7 +69,7 @@ fn bounded(text: &str) -> String {
     } else if text.len() > MAX_RECORD_TEXT {
         format!("({} bytes: longer than the journal keeps)", text.len())
     } else {
-        text.into()
+        text.replace('\0', "\u{fffd}")
     }
 }
 
@@ -118,12 +115,12 @@ fn said(what: &str) -> impl Fn(fb_storage::Error) -> String + '_ {
 }
 
 impl Executor {
-    pub async fn run_next(&self) -> fb_storage::Result<bool> {
+    pub async fn run_next(&self, stop: &CancellationToken) -> fb_storage::Result<bool> {
         let Some(run) = self.runs.claim_run(None).await? else {
             return Ok(false);
         };
         let mut chain = Chain::default();
-        let done = self.follow(run, &mut chain).await;
+        let done = self.follow(run, &mut chain, stop).await;
         if let Some(sandbox) = chain.sandbox {
             self.discard(&sandbox).await;
         }
@@ -133,9 +130,6 @@ impl Executor {
     pub async fn recover(&self) -> fb_storage::Result<()> {
         let secs = i64::try_from(self.settings.lost_after.as_secs()).unwrap_or(i64::MAX);
         for run in self.runs.lose_runs(secs, LOST).await? {
-            self.journal
-                .transition_unit(&run.unit_id, &run.line_name, UnitState::Stalled, LOST)
-                .await?;
             if !run.sandbox_id.is_empty() {
                 self.discard(&run.sandbox_id).await;
             }
@@ -149,7 +143,12 @@ impl Executor {
         }
     }
 
-    async fn follow(&self, mut run: UnitRun, chain: &mut Chain) -> fb_storage::Result<()> {
+    async fn follow(
+        &self,
+        mut run: UnitRun,
+        chain: &mut Chain,
+        stop: &CancellationToken,
+    ) -> fb_storage::Result<()> {
         loop {
             let (progress, seen) = watch::channel(Progress {
                 model: run.model.clone(),
@@ -158,6 +157,7 @@ impl Executor {
             });
             let limit = self.settings.run_limit;
             let end = tokio::select! {
+                () = stop.cancelled() => End::Failed(STOPPING.into()),
                 done = tokio::time::timeout(limit, self.work(&run, chain, &progress)) => match done {
                     Ok(Ok((job, answer))) => End::Answered(job, answer),
                     Ok(Err(cause)) => End::Failed(cause),
@@ -171,72 +171,26 @@ impl Executor {
                     None => End::Unwanted,
                 },
             };
-            let last = seen.borrow().clone();
-            let end = match end {
-                End::Answered(..) if !self.runs.report_run(&run.id, &last).await? => End::Unwanted,
-                other => other,
-            };
-            let (job, answer) = match end {
-                End::Answered(job, answer) => (job, answer),
-                End::Unwanted => {
-                    self.runs
-                        .end_run(&run.id, RunStatus::Stopped, "", &last.meter)
-                        .await?;
-                    return Ok(());
+            let meter = seen.borrow().meter.clone();
+            let (status, error, then) = match end {
+                End::Answered(job, answer) => {
+                    chain.previous = answer;
+                    let then = after(&job.lines, &run.line_id);
+                    (RunStatus::Succeeded, String::new(), then)
                 }
-                End::Failed(cause) => {
-                    let ended = self
-                        .runs
-                        .end_run(&run.id, RunStatus::Failed, &cause, &last.meter)
-                        .await?;
-                    if ended {
-                        self.journal
-                            .transition_unit(
-                                &run.unit_id,
-                                &run.line_name,
-                                UnitState::Stalled,
-                                &cause,
-                            )
-                            .await?;
-                    }
-                    return Ok(());
-                }
+                End::Unwanted => (RunStatus::Stopped, String::new(), Then::Nothing),
+                End::Failed(cause) => (RunStatus::Failed, cause.clone(), Then::Stall(cause)),
             };
-            self.runs
-                .end_run(&run.id, RunStatus::Succeeded, "", &last.meter)
-                .await?;
-            chain.previous = answer;
-            match self.onward(&run, &job).await? {
+            let end = RunEnd {
+                status,
+                error,
+                meter,
+                then,
+            };
+            match self.runs.finish_run(&run.id, &end).await? {
                 Some(next) => run = next,
                 None => return Ok(()),
             }
-        }
-    }
-
-    async fn onward(&self, run: &UnitRun, job: &Job) -> fb_storage::Result<Option<UnitRun>> {
-        let id = &run.unit_id;
-        let actor = &run.line_name;
-        let (next, reason) = match after(&job.lines, &run.line_id) {
-            After::Run(next) => (Some(next), None),
-            After::MoveAndWait(next, reason) => (Some(next), Some(reason)),
-            After::Wait(reason) => (None, Some(reason)),
-        };
-        if let Some(next) = next
-            && !matches!(
-                self.journal.advance_unit(id, &next, actor).await?,
-                Move::Moved(_)
-            )
-        {
-            return Ok(None);
-        }
-        match reason {
-            Some(reason) => {
-                self.journal
-                    .transition_unit(id, actor, UnitState::Waiting, &reason)
-                    .await?;
-                Ok(None)
-            }
-            None => self.runs.claim_run(Some(id)).await,
         }
     }
 
@@ -283,7 +237,7 @@ impl Executor {
             .map_err(clean)?;
         let diff = self
             .sandbox
-            .exec(&sandbox, "git add -A -N . && git diff")
+            .exec(&sandbox, CHANGES)
             .await
             .map_err(|err| format!("reading the changes failed: {err}"))?;
         if !diff.success {
@@ -363,6 +317,10 @@ impl Executor {
             .copy_in(&sandbox, checked.path())
             .await
             .map_err(text)?;
+        let marked = self.sandbox.exec(&sandbox, MARK_BASE).await.map_err(text)?;
+        if !marked.success {
+            return Err(format!("marking the clone failed: {}", marked.output));
+        }
         self.sandbox
             .allow(&sandbox, &plan.domains)
             .await
@@ -445,7 +403,7 @@ mod tests {
 
     use fb_storage::{
         MockFactoryStore, MockProjectStore, MockUnitJournal, MockUnitRuns, MockUnitStore, Place,
-        Project,
+        Project, UnitState,
     };
     use fb_workbench::{Exec, Meter, MockCheckout, MockConnections, MockLines, MockSandbox, Root};
     use rstest::rstest;
@@ -537,19 +495,39 @@ mod tests {
     fn executor(world: World, seen: &Shared) -> Executor {
         let mut runs = MockUnitRuns::new();
         let claims = Arc::new(Mutex::new(vec![run("r2", "b"), run("r1", "a")]));
+        let due = claims.clone();
         runs.expect_claim_run()
-            .returning(move |_| Ok(claims.lock().unwrap().pop()));
+            .returning(move |_| Ok(due.lock().unwrap().pop()));
         let wanted = world.wanted;
         runs.expect_report_run().returning(move |_, _| Ok(wanted));
         let s = seen.clone();
-        runs.expect_end_run()
-            .returning(move |id, status, error, meter| {
-                s.lock()
-                    .unwrap()
-                    .ends
-                    .push((id.into(), status, error.into(), meter.cost_usd));
-                Ok(true)
-            });
+        runs.expect_finish_run().returning(move |id, end| {
+            let mut seen = s.lock().unwrap();
+            let status = if wanted {
+                end.status
+            } else {
+                RunStatus::Stopped
+            };
+            seen.ends
+                .push((id.into(), status, end.error.clone(), end.meter.cost_usd));
+            if !wanted {
+                return Ok(None);
+            }
+            match &end.then {
+                Then::Nothing => {}
+                Then::Run(line) => {
+                    seen.moved.push(line.clone());
+                    return Ok(claims.lock().unwrap().pop());
+                }
+                Then::MoveAndWait(line, reason) => {
+                    seen.moved.push(line.clone());
+                    seen.states.push((UnitState::Waiting, reason.clone()));
+                }
+                Then::Wait(reason) => seen.states.push((UnitState::Waiting, reason.clone())),
+                Then::Stall(cause) => seen.states.push((UnitState::Stalled, cause.clone())),
+            }
+            Ok(None)
+        });
 
         let mut journal = MockUnitJournal::new();
         let s = seen.clone();
@@ -563,19 +541,6 @@ mod tests {
                 s.lock().unwrap().notes.push((note, text.into()));
                 Ok(None)
             });
-        let s = seen.clone();
-        journal
-            .expect_transition_unit()
-            .returning(move |_, _, state, reason| {
-                s.lock().unwrap().states.push((state, reason.into()));
-                Ok(Move::Missing)
-            });
-        let s = seen.clone();
-        journal.expect_advance_unit().returning(move |_, line, _| {
-            s.lock().unwrap().moved.push(line.into());
-            Ok(Move::Moved(unit()))
-        });
-
         let mut units = MockUnitStore::new();
         units.expect_get_unit().returning(|_| Ok(Some(unit())));
         let mut factories = MockFactoryStore::new();
@@ -607,7 +572,14 @@ mod tests {
 
         let mut sandbox = MockSandbox::new();
         let s = seen.clone();
-        sandbox.expect_create().returning(move |_| {
+        sandbox.expect_create().returning(move |spec| {
+            assert_eq!(
+                spec.agent_homes,
+                agent_home(Agent::Claude, "ana")
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+            assert!(spec.domains.iter().any(|d| d == "api.anthropic.com"));
             s.lock().unwrap().created += 1;
             Ok("box".into())
         });
@@ -677,7 +649,12 @@ mod tests {
 
     async fn ran(world: World) -> Seen {
         let seen = Shared::default();
-        assert!(executor(world, &seen).run_next().await.unwrap());
+        assert!(
+            executor(world, &seen)
+                .run_next(&CancellationToken::new())
+                .await
+                .unwrap()
+        );
         std::mem::take(&mut seen.lock().unwrap())
     }
 
@@ -780,17 +757,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case(vec![line("a", &[])], After::Wait("The last line has finished".into()))]
-    #[case(vec![line("a", &["b"]), line("b", &[])], After::Run("b".into()))]
+    #[case(vec![line("a", &[])], Then::Wait("The last line has finished".into()))]
+    #[case(vec![line("a", &["b"]), line("b", &[])], Then::Run("b".into()))]
     #[case(
         vec![line("a", &["b"]), Line::workflow("b", "Ship")],
-        After::MoveAndWait("b".into(), "The line Ship cannot run yet".into())
+        Then::MoveAndWait("b".into(), "The line Ship cannot run yet".into())
     )]
     #[case(
         vec![line("a", &["b", "c"]), line("b", &[]), line("c", &[])],
-        After::Wait("Several lines follow, which cannot run together yet".into())
+        Then::Wait("Several lines follow, which cannot run together yet".into())
     )]
-    fn where_a_unit_goes_after_a_line(#[case] lines: Vec<Line>, #[case] expected: After) {
+    fn where_a_unit_goes_after_a_line(#[case] lines: Vec<Line>, #[case] expected: Then) {
         assert_eq!(after(&lines, "a"), expected);
     }
 
@@ -810,8 +787,115 @@ mod tests {
         );
     }
 
+    struct Hangs;
+
+    #[async_trait::async_trait]
+    impl Checkout for Hangs {
+        async fn checkout(&self, _: &str, _: &Token) -> Result<Checked, fb_workbench::Error> {
+            std::future::pending().await
+        }
+    }
+
+    #[rstest]
+    #[case(false, Duration::from_millis(20), "the run was cut after 0 minutes")]
+    #[case(true, Duration::from_secs(60), STOPPING)]
     #[tokio::test]
-    async fn a_lost_run_stalls_its_unit_and_loses_its_sandbox() {
+    async fn a_run_that_is_cut_stalls_its_unit_and_loses_its_sandbox(
+        #[case] stopping: bool,
+        #[case] limit: Duration,
+        #[case] cause: &str,
+    ) {
+        let seen = Shared::default();
+        let mut executor = executor(World::default(), &seen);
+        executor.checkout = Arc::new(Hangs);
+        executor.settings.run_limit = limit;
+        let stop = CancellationToken::new();
+        let cancel = stop.clone();
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if stopping {
+                cancel.cancel();
+            }
+        });
+
+        executor.run_next(&stop).await.unwrap();
+        stopper.await.unwrap();
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.states, [(UnitState::Stalled, cause.to_owned())]);
+        assert_eq!(seen.destroyed, 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_github_connection_the_run_fails_and_says_what_to_do() {
+        let seen = Shared::default();
+        let mut executor = executor(World::default(), &seen);
+        let mut connections = MockConnections::new();
+        connections.expect_token().returning(|_, _| Ok(None));
+        executor.connections = Arc::new(connections);
+
+        executor.run_next(&CancellationToken::new()).await.unwrap();
+
+        assert_eq!(
+            seen.lock().unwrap().ends[0].2,
+            "no GitHub connection: connect GitHub in Settings, under GitHub"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_result_is_written_as_one() {
+        let result = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"two files"}]}}"#;
+        let seen = ran(World {
+            output: vec![result, ANSWER],
+            ..World::default()
+        })
+        .await;
+        assert!(
+            seen.notes.contains(&(Note::Result, "two files".to_owned())),
+            "{:?}",
+            seen.notes
+        );
+    }
+
+    #[test]
+    fn a_nul_byte_never_reaches_the_journal() {
+        assert_eq!(bounded("a\0b"), "a\u{fffd}b");
+    }
+
+    #[test]
+    fn the_changes_hold_what_the_agent_committed_staged_and_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = |script: &str| {
+            let out = std::process::Command::new("sh")
+                .args(["-ec", script])
+                .current_dir(dir.path())
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        sh("git init -q && echo a > a && git add a && git commit -qm a");
+        sh(MARK_BASE);
+        sh("echo committed > b && git add b && git commit -qm b");
+        sh("echo staged > c && git add c && echo left > d");
+
+        let changes = sh(CHANGES);
+
+        for word in ["+committed", "+staged", "+left"] {
+            assert!(changes.contains(word), "{changes}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_run_loses_its_sandbox() {
         let seen = Shared::default();
         let mut executor = executor(World::default(), &seen);
         let mut runs = MockUnitRuns::new();
@@ -827,13 +911,6 @@ mod tests {
         executor.recover().await.unwrap();
 
         let seen = seen.lock().unwrap();
-        assert_eq!(
-            seen.states,
-            [(
-                UnitState::Stalled,
-                "the worker running it was lost".to_owned()
-            )]
-        );
         assert_eq!(seen.destroyed, 1);
     }
 }

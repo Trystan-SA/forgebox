@@ -7,7 +7,7 @@
 	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
 	import SessionPanel from '#lib/components/work/SessionPanel.svelte';
 	import UnitRow from '#lib/components/work/UnitRow.svelte';
-	import { connectStep } from '#lib/work/claude';
+	import { connectStep, onceEach } from '#lib/work/claude';
 	import { unitStatus } from '#lib/work/session';
 	import {
 		addTerminal,
@@ -50,10 +50,14 @@
 	});
 
 	const connecting = $derived(page.url.searchParams.get('connect') === 'claude');
-	const tried = new Set<string>();
+	const tried = onceEach();
 
 	$effect(() => {
-		if (!connecting || loading || error) return;
+		if (!connecting) {
+			tried.reset();
+			return;
+		}
+		if (loading || error) return;
 		const unit = selected;
 		const step = connectStep({
 			worker: unit !== null,
@@ -61,11 +65,10 @@
 			status: unitStatus(unit ? (sessionStore.byUnit[unit.id] ?? null) : null),
 			bench: unit ? (sessionStore.terminals[unit.id] ?? null) : null
 		});
-		if (step.do === 'wait' || tried.has(step.do)) return;
-		tried.add(step.do);
+		if (step.do === 'wait' || !tried.take(step.do)) return;
 		untrack(() => {
 			if (step.do === 'create') {
-				tried.add('start');
+				tried.take('start');
 				void open();
 			}
 			else if (!unit) return;

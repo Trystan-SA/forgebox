@@ -60,6 +60,23 @@ pub struct UnitRun {
     pub ended_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Then {
+    Nothing,
+    Run(String),
+    MoveAndWait(String, String),
+    Wait(String),
+    Stall(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunEnd {
+    pub status: RunStatus,
+    pub error: String,
+    pub meter: Meter,
+    pub then: Then,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Progress {
     pub model: String,
@@ -75,13 +92,7 @@ pub trait UnitRuns: Send + Sync {
 
     async fn report_run(&self, id: &str, progress: &Progress) -> Result<bool>;
 
-    async fn end_run(
-        &self,
-        id: &str,
-        status: RunStatus,
-        error: &str,
-        meter: &Meter,
-    ) -> Result<bool>;
+    async fn finish_run(&self, id: &str, finish: &RunEnd) -> Result<Option<UnitRun>>;
 
     async fn lose_runs(&self, unreported_secs: i64, error: &str) -> Result<Vec<UnitRun>>;
 

@@ -1725,14 +1725,12 @@ impl fb_storage::UnitRuns for MemWork {
         Ok(false)
     }
 
-    async fn end_run(
+    async fn finish_run(
         &self,
-        _: &str,
-        _: fb_storage::RunStatus,
-        _: &str,
-        _: &fb_workbench::Meter,
-    ) -> fb_storage::Result<bool> {
-        Ok(false)
+        _id: &str,
+        _finish: &fb_storage::RunEnd,
+    ) -> fb_storage::Result<Option<fb_storage::UnitRun>> {
+        Ok(None)
     }
 
     async fn lose_runs(&self, _: i64, _: &str) -> fb_storage::Result<Vec<fb_storage::UnitRun>> {

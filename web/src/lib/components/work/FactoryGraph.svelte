@@ -154,13 +154,14 @@
 	});
 
 	function travel(id: string, from: string | null, to: string, was: Place | undefined) {
-		const route = routeOf(entries, nodes, from, to);
 		const element = elements[id];
-		if (!element || route.length === 0) return;
+		if (!element) return;
 		if ('flying' in element.dataset) {
 			delete element.dataset.flying;
 			return;
 		}
+		const route = routeOf(entries, nodes, from, to);
+		if (route.length === 0) return;
 		const end = boxSpot(spotOf('line', to), places[id].rank);
 		const start = was ? boxSpot(spotOf('line', was.line), was.rank) : null;
 		const frames = travelFrames(waypoints(route, live, start, end), end);

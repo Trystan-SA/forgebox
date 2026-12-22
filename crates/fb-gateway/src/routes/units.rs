@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::projects;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
-use crate::state::{AppState, Caller};
+use crate::state::{AppState, Caller, SignedIn};
 
 const NOT_FOUND: &str = "unit of work not found";
 const NOT_ON_WORKBENCH: &str = "unit of work is not on your workbench";
@@ -231,7 +231,7 @@ struct Send {
 
 pub(super) async fn send(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -362,7 +362,7 @@ fn received(entry: &Entry, req: Receive) -> Result<Received, ApiError> {
 
 pub(super) async fn receive(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path((factory_id, entry_id)): Path<(String, String)>,
     body: Bytes,
 ) -> ApiResult {

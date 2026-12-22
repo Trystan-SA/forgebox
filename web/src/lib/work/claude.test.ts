@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeNotice, connectStep, usesClaude } from './claude';
+import { claudeNotice, connectStep, onceEach, usesClaude } from './claude';
 
 const factory = (kind: string, harness: string | null) => ({ lines: [{ kind, harness }] }) as never;
 
@@ -25,6 +25,15 @@ describe('connectStep', () => {
 		['no Claude on this workbench', { ...ready, bench: bench(['shell'], ['t1', 'shell']) }, { do: 'none' }]
 	])('with %s', (_, at, step) => {
 		expect(connectStep(at)).toEqual(step);
+	});
+});
+
+describe('onceEach', () => {
+	it('lets each step through once, and again after a reset', () => {
+		const once = onceEach();
+		expect([once.take('open'), once.take('open'), once.take('start')]).toEqual([true, false, true]);
+		once.reset();
+		expect(once.take('open')).toBe(true);
 	});
 });
 

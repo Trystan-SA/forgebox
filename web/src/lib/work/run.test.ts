@@ -5,6 +5,7 @@ import {
 	contextLabel,
 	costLabel,
 	durationLabel,
+	journalMoved,
 	runStatusLabel,
 	runTokens,
 	shouldPoll,
@@ -111,5 +112,19 @@ describe('run', () => {
 		[{ scrollTop: 0, clientHeight: 100, scrollHeight: 200 }, false]
 	])('follows the last record only from the bottom: %o', (box, expected) => {
 		expect(atBottom(box)).toBe(expected);
+	});
+});
+
+describe('journalMoved', () => {
+	const run = { id: 'r1', status: 'running', activity: 'Bash: ls', turns: 1, tool_calls: 1 } as UnitRun;
+
+	it.each([
+		['nothing changed', run, false],
+		['a new action', { ...run, tool_calls: 2 }, true],
+		['another activity', { ...run, activity: 'Read a.txt' }, true],
+		['the run ended', { ...run, status: 'succeeded' as const }, true],
+		['only the time passed', { ...run, output_tokens: 9 }, false]
+	])('when %s', (_, next, moved) => {
+		expect(journalMoved([run], [next])).toBe(moved);
 	});
 });

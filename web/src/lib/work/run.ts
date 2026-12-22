@@ -58,3 +58,9 @@ export function shouldPoll(state: UnitState, runs: UnitRun[]): boolean {
 export function atBottom(box: { scrollTop: number; clientHeight: number; scrollHeight: number }): boolean {
 	return box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_WITHIN;
 }
+
+export function journalMoved(before: UnitRun[], after: UnitRun[]): boolean {
+	const mark = (runs: UnitRun[]) =>
+		runs.map((r) => [r.id, r.status, r.activity, r.turns, r.tool_calls].join('|')).join();
+	return mark(before) !== mark(after);
+}

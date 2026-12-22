@@ -40,3 +40,15 @@ export function connectStep({ worker, loaded, status, bench }: Connecting): Conn
 	if (open) return { do: 'show', terminal: open.id };
 	return { do: bench.kinds.some((k) => k.kind === 'claude') ? 'open' : 'none' };
 }
+
+export function onceEach() {
+	const taken = new Set<string>();
+	return {
+		take(step: string): boolean {
+			if (taken.has(step)) return false;
+			taken.add(step);
+			return true;
+		},
+		reset: () => taken.clear()
+	};
+}

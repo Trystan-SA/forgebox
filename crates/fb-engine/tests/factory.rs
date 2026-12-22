@@ -163,7 +163,7 @@ async fn a_due_unit_is_run_journaled_and_left_waiting_in_postgres() {
 
     assert!(
         executor(&store, agent(), checkout())
-            .run_next()
+            .run_next(&tokio_util::sync::CancellationToken::new())
             .await
             .unwrap()
     );

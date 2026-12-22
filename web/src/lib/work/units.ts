@@ -20,6 +20,10 @@ export function canTake(unit: Unit): boolean {
 	return unit.place === 'factory' && TAKEABLE.includes(unit.state);
 }
 
+export function canRelaunch(unit: Unit): boolean {
+	return unit.place === 'factory' && unit.state === 'stalled';
+}
+
 export function canReject(unit: Unit): boolean {
 	return unit.place === 'factory' && unit.state === 'in_progress';
 }

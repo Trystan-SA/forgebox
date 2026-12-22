@@ -337,6 +337,29 @@ async fn take_is_refused_while_the_line_holds_the_unit(#[case] state: UnitState)
 }
 
 #[tokio::test]
+async fn a_stalled_unit_is_relaunched_once_on_its_line() {
+    let s = store().await;
+    let person = id("person");
+    let factory = factory(&s, &["Review"]).await;
+    let unit = sent(&s, &person, &factory).await;
+    line_reports(&s, &unit.id, UnitState::Stalled, "", "boom").await;
+
+    let relaunched = moved(s.relaunch_unit(&unit.id, &person).await.unwrap());
+
+    assert_eq!(relaunched.state, Some(UnitState::InProgress));
+    assert_eq!(relaunched.reason, "");
+    assert_eq!(relaunched.line_id, unit.line_id);
+    let last = s.list_journal(&unit.id).await.unwrap().pop().unwrap();
+    assert_eq!(last.actor, person);
+    assert_eq!(last.from_state, Some(UnitState::Stalled));
+    assert_eq!(last.to_state, Some(UnitState::InProgress));
+    assert_eq!(
+        s.relaunch_unit(&unit.id, &person).await.unwrap(),
+        Move::Refused(relaunched)
+    );
+}
+
+#[tokio::test]
 async fn take_of_a_unit_on_a_workbench_or_of_no_unit_moves_nothing() {
     let s = store().await;
     let holder = id("holder");

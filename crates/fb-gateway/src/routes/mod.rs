@@ -107,6 +107,7 @@ pub fn api() -> Router<AppState> {
         )
         .route("/api/v1/units/{id}/take", post(units::take))
         .route("/api/v1/units/{id}/send", post(units::send))
+        .route("/api/v1/units/{id}/relaunch", post(units::relaunch))
         .route("/api/v1/units/{id}/reject", post(units::reject))
         .route("/api/v1/units/{id}/journal", get(units::journal))
         .route("/api/v1/units/{id}/runs", get(units::runs))

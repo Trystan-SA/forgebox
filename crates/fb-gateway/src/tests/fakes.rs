@@ -486,6 +486,18 @@ impl UnitStore for MemWork {
         outcome
     }
 
+    async fn relaunch_unit(&self, id: &str, _user_id: &str) -> fb_storage::Result<Move> {
+        self.change(
+            id,
+            |unit, _| unit.place == Place::Factory && unit.state == Some(UnitState::Stalled),
+            |unit| {
+                unit.state = Some(UnitState::InProgress);
+                unit.reason.clear();
+                None
+            },
+        )
+    }
+
     async fn send_unit(
         &self,
         id: &str,

@@ -42,7 +42,8 @@ import {
 	withLineUnlinked,
 	withoutEntry,
 	withoutLine,
-	withRouterMode
+	withRouterMode,
+	namedByPerson,
 } from './draft';
 
 const factory: Factory = {
@@ -942,5 +943,17 @@ describe('rebased', () => {
 	it('leaves the draft alone when the counts differ', () => {
 		const other = make([], [], []);
 		expect(rebased(sent, sent, other)).toEqual(sent);
+	});
+});
+
+describe('namedByPerson', () => {
+	it.each([
+		['agent', true],
+		['script', true],
+		['entry', true],
+		['exit', true],
+		['workflow', false]
+	])('a new %s is named at once: %s', (kind, expected) => {
+		expect(namedByPerson(kind)).toBe(expected);
 	});
 });

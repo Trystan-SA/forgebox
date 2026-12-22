@@ -398,6 +398,10 @@ export async function takeUnit(id: string): Promise<Unit> {
 	return request(`/units/${id}/take`, { method: 'POST' });
 }
 
+export async function relaunchUnit(id: string): Promise<Unit> {
+	return request(`/units/${id}/relaunch`, { method: 'POST' });
+}
+
 export async function sendUnit(id: string, req: SendUnitRequest): Promise<Unit> {
 	return request(`/units/${id}/send`, {
 		method: 'POST',

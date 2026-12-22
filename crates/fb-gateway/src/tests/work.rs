@@ -2049,6 +2049,7 @@ async fn only_a_signed_in_person_changes_what_a_factory_runs() {
         (Method::PUT, "/api/v1/units/u1"),
         (Method::DELETE, "/api/v1/units/u1"),
         (Method::POST, "/api/v1/units/u1/take"),
+        (Method::POST, "/api/v1/units/u1/relaunch"),
         (Method::POST, "/api/v1/units/u1/reject"),
         (Method::POST, "/api/v1/units/u1/session"),
         (Method::DELETE, "/api/v1/units/u1/session"),
@@ -2072,4 +2073,18 @@ async fn the_runs_of_a_unit_on_someone_elses_workbench_are_not_found() {
     app.work.lock().units = vec![on_workbench("u9", "someone-else")];
     let reply = get(&app, "/api/v1/units/u9/runs").await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn only_a_stalled_unit_of_a_factory_is_relaunched() {
+    let app = TestApp::new();
+    let mut stalled = on_workbench("u9", "");
+    stalled.place = Place::Factory;
+    stalled.state = Some(UnitState::Stalled);
+    app.work.lock().units = vec![stalled];
+    let reply = call(&app, Method::POST, "/api/v1/units/u9/relaunch", None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["state"], "in_progress");
+    let again = call(&app, Method::POST, "/api/v1/units/u9/relaunch", None).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
 }

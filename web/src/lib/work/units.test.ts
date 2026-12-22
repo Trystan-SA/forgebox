@@ -4,7 +4,7 @@ import type { Station } from './units';
 import {
 	attention,
 	onFloor,
-	canReject,
+	canRelaunch, canReject,
 	canTake,
 	isWorking,
 	stateLabel,
@@ -206,5 +206,17 @@ describe('isWorking', () => {
 		['a workflow with a unit in progress', 'workflow', [unit({})], false]
 	] as const)('is %s: %s', (_name, kind, units, expected) => {
 		expect(isWorking(station(kind, [...units]))).toBe(expected);
+	});
+});
+
+describe('canRelaunch', () => {
+	it.each([
+		['factory', 'stalled', true],
+		['factory', 'waiting', false],
+		['factory', 'rejected', false],
+		['factory', 'in_progress', false],
+		['workbench', '', false]
+	])('a %s unit in state %s: %s', (place, state, expected) => {
+		expect(canRelaunch({ place, state } as never)).toBe(expected);
 	});
 });

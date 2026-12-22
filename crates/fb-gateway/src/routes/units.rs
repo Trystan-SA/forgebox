@@ -16,6 +16,7 @@ use crate::state::{AppState, Caller, SignedIn};
 const NOT_FOUND: &str = "unit of work not found";
 const NOT_ON_WORKBENCH: &str = "unit of work is not on your workbench";
 const NOT_TAKEABLE: &str = "unit of work is not stalled, rejected or waiting";
+const NOT_STALLED: &str = "unit of work is not stalled";
 const NOT_IN_PROGRESS: &str = "unit of work is not in progress";
 
 fn settle(outcome: Move, caller: &Caller, refusal: &'static str) -> ApiResult {
@@ -219,6 +220,20 @@ pub(super) async fn take(
         .await
         .map_err(|err| ApiError::internal("failed to take unit of work", &err))?;
     settle(outcome, &caller, NOT_TAKEABLE)
+}
+
+pub(super) async fn relaunch(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let outcome = state
+        .deps
+        .work
+        .relaunch_unit(&id, &caller.user_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to relaunch unit of work", &err))?;
+    settle(outcome, &caller, NOT_STALLED)
 }
 
 #[derive(Debug, Default, Deserialize)]

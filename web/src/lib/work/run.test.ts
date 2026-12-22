@@ -4,6 +4,8 @@ import {
 	atBottom,
 	contextLabel,
 	costLabel,
+	headline,
+	runError,
 	durationLabel,
 	journalMoved,
 	runStatusLabel,
@@ -70,7 +72,7 @@ describe('run', () => {
 		[{ cost_usd: 12 }, '$12.00'],
 		[{ cost_usd: 0.001 }, '< $0.01'],
 		[{ cost_usd: 0 }, '$0.00'],
-		[{ cost_usd: null }, 'At the end'],
+		[{ cost_usd: null }, null],
 		[{ cost_usd: null, status: 'stopped' as const }, 'Unknown']
 	])('never shows an unknown cost as zero: %o', (patch, label) => {
 		expect(costLabel(run(patch))).toBe(label);
@@ -126,5 +128,35 @@ describe('journalMoved', () => {
 		['only the time passed', { ...run, output_tokens: 9 }, false]
 	])('when %s', (_, next, moved) => {
 		expect(journalMoved([run], [next])).toBe(moved);
+	});
+});
+
+describe('the status line of a unit', () => {
+	it.each([
+		['in_progress', 'running', 'Running', 'running'],
+		['in_progress', 'succeeded', 'In progress', 'neutral'],
+		['in_progress', null, 'In progress', 'neutral'],
+		['stalled', 'failed', 'Stalled', 'warning'],
+		['rejected', 'running', 'Rejected', 'error'],
+		['done', 'succeeded', 'Done', 'success'],
+		['waiting', null, 'Waiting for a person', 'warning']
+	] as const)('reads %s with a %s run as %s', (state, status, label, tone) => {
+		const unit = { state, line_id: 'a' };
+		expect(headline(unit, status ? run({ status }) : null)).toMatchObject({ label, tone });
+	});
+
+	it.each([
+		['a', 'opus', 'opus'],
+		['b', 'opus', '']
+	])('names the model only of a run on the line %s', (line_id, model, expected) => {
+		expect(headline({ state: 'in_progress', line_id }, run({ model })).model).toBe(expected);
+	});
+
+	it.each([
+		['boom', '', 'boom'],
+		['boom', 'boom', ''],
+		['', '', '']
+	])('shows the run error %j beside the reason %j as %j', (error, reason, shown) => {
+		expect(runError(run({ error }), reason)).toBe(shown);
 	});
 });

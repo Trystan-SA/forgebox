@@ -14,6 +14,7 @@
 		rejectUnit,
 		setLineSkills,
 		shareSkill,
+		relaunchUnit,
 		takeUnit
 	} from '#lib/api/client';
 	import UnitJournal from '#lib/components/work/UnitJournal.svelte';
@@ -55,7 +56,8 @@
 		withEntryForm,
 		withExitAgent,
 		removable,
-		type Draft
+		type Draft,
+		namedByPerson
 	} from '#lib/work/draft';
 	import { poll } from '#lib/work/live';
 	import { flowOf, type Edge, type Status } from '#lib/work/flow';
@@ -83,7 +85,7 @@
 	import { shownFactory } from '#lib/work/nav';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
-	import { canReject, canTake, attention, lineName, onFloor, stateLabel, stations } from '#lib/work/units';
+	import { canRelaunch, canReject, canTake, attention, lineName, onFloor, stateLabel, stations } from '#lib/work/units';
 	import { failureMessage } from '#lib/work/errors';
 
 	const factories = $derived(factoryStore.factories);
@@ -123,6 +125,7 @@
 	let selection = $state<Pick[]>([]);
 	const picked = $derived(selection.length === 1 ? selection[0] : null);
 	let removing = $state<Pick[] | null>(null);
+	let naming = $state<string | null>(null);
 	let nodeMenu = $state<{ at: Spot; items: MenuItem[]; label: string } | null>(null);
 	const spots = $derived(
 		shown ? layoutOf(shown.entries ?? [], shown.exits ?? [], shown.lines ?? []) : {}
@@ -317,6 +320,7 @@
 			return withLine(d, addition.automation);
 		});
 		const added = lastAdded(addition.kind);
+		naming = added && namedByPerson(addition.kind) ? added.id : null;
 		selection = added ? [added] : [];
 		if (origin && added) await settle(origin, added);
 		else if (spot && added) change((d) => withMoved(d, added, spot));
@@ -641,6 +645,18 @@
 		}
 	}
 
+	async function relaunch(unit: Unit) {
+		busy = true;
+		try {
+			const relaunched = await relaunchUnit(unit.id);
+			units = units.map((u) => (u.id === relaunched.id ? relaunched : u));
+		} catch (err) {
+			pushToast(failureMessage('Not relaunched', err), 'error', 5000);
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function reject(event: SubmitEvent, unit: Unit) {
 		event.preventDefault();
 		busy = true;
@@ -784,6 +800,8 @@
 						lineOf={(unit) => lineName(factories, unit.factory_id, unit.line_id)}
 						selected={selected?.id ?? null}
 						onselect={select}
+							{busy}
+							onrelaunch={relaunch}
 					/>
 					{#if !launching && !selected}
 						<button type="button" class="launch-button" bind:this={launchButton} onclick={() => (launching = true)}>
@@ -801,9 +819,21 @@
 						{/if}
 					</div>
 					{#if canTake(selected)}
-						<button type="button" class="btn-primary" disabled={busy} onclick={() => take(selected)}>
-							Take to workbench
-						</button>
+						<div class="factory__actions">
+							{#if canRelaunch(selected)}
+								<button type="button" class="btn-primary" disabled={busy} onclick={() => relaunch(selected)}>
+									Relaunch
+								</button>
+							{/if}
+							<button
+								type="button"
+								class={canRelaunch(selected) ? 'btn-secondary' : 'btn-primary'}
+								disabled={busy}
+								onclick={() => take(selected)}
+							>
+								Take to workbench
+							</button>
+						</div>
 					{:else if canReject(selected)}
 						<form class="factory__reject" onsubmit={(event) => reject(event, selected)}>
 							<label for="reject-reason">Reason</label>
@@ -828,6 +858,8 @@
 				{#if target}
 					<NodePanel
 						{target}
+						{naming}
+						onnamed={() => (naming = null)}
 						{skills}
 						status={pickedStatus}
 						onrename={rename}
@@ -1077,6 +1109,12 @@
 		&__where { color: $neutral-500; }
 
 		&__journal { flex: 1 1 100%; min-width: 0; }
+
+		&__actions {
+			display: flex;
+			flex-wrap: wrap;
+			gap: $space-2;
+		}
 
 		&__reject {
 			display: flex;

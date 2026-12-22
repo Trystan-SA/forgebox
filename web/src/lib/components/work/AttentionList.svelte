@@ -1,16 +1,18 @@
 <script lang="ts">
 	import type { Unit } from '#lib/api/types';
 	import { flying } from '#lib/work/flight';
-	import { stateLabel } from '#lib/work/units';
+	import { canRelaunch, stateLabel } from '#lib/work/units';
 
 	interface Props {
 		units: Unit[];
 		lineOf: (unit: Unit) => string;
 		selected: string | null;
 		onselect: (id: string) => void;
+		busy: boolean;
+		onrelaunch: (unit: Unit) => void;
 	}
 
-	let { units, lineOf, selected, onselect }: Props = $props();
+	let { units, lineOf, selected, onselect, busy, onrelaunch }: Props = $props();
 </script>
 
 {#if units.length > 0}
@@ -34,6 +36,17 @@
 							<span class="row__reason">{unit.reason}</span>
 						{/if}
 					</button>
+					{#if canRelaunch(unit)}
+						<button
+							type="button"
+							class="btn-secondary attention__relaunch"
+							disabled={busy}
+							aria-label="Relaunch {unit.title}"
+							onclick={() => onrelaunch(unit)}
+						>
+							Relaunch
+						</button>
+					{/if}
 				</li>
 			{/each}
 		</ul>
@@ -69,6 +82,14 @@
 			padding: $space-2;
 			overflow-y: auto;
 			list-style: none;
+		}
+
+		&__relaunch {
+			width: 100%;
+			justify-content: center;
+			margin-top: $space-1;
+			padding-block: $space-1;
+			font-size: $text-xs;
 		}
 	}
 

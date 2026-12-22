@@ -382,6 +382,7 @@ pub const MIGRATIONS: &[&str] = &[
 			at TIMESTAMPTZ NOT NULL
 		)",
     "CREATE INDEX IF NOT EXISTS idx_unit_attachments_unit ON unit_attachments(unit_id)",
+    "ALTER TABLE unit_attachments ADD COLUMN IF NOT EXISTS seq BIGSERIAL",
     "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS line_id TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS x INTEGER",
     "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS y INTEGER",
@@ -650,6 +651,8 @@ mod tests {
                         .starts_with("ALTER TABLE factory_entries ADD COLUMN IF NOT EXISTS")
                     || statement.starts_with("ALTER TABLE factory_lines ADD COLUMN IF NOT EXISTS")
                     || statement.starts_with("ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS")
+                    || statement
+                        .starts_with("ALTER TABLE unit_attachments ADD COLUMN IF NOT EXISTS")
                     || statement.contains("ALTER TABLE factory_lines ADD COLUMN next")
                     || statement.contains("ALTER TABLE factory_exits ADD COLUMN line_ids")
                     || statement.contains("ALTER TABLE factories ADD COLUMN project_id")

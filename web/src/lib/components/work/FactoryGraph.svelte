@@ -1,5 +1,19 @@
 <script lang="ts">
 	import { isWorking, stateLabel, type Station } from '#lib/work/units';
+	import { prefersReducedMotion } from '#lib/work/motion';
+	import { flying } from '#lib/work/flight';
+	import {
+		BOX,
+		boxSpot,
+		movesOf,
+		nodeHeight,
+		placesOf,
+		routeOf,
+		travelFrames,
+		travelMs,
+		waypoints,
+		type Place
+	} from '#lib/work/travel';
 	import { count } from '#lib/skills/line';
 	import type { FactoryEntry, FactoryExit, HarnessInfo, HarnessKind } from '#lib/api/types';
 	import { agentOf } from '#lib/work/agent';
@@ -8,6 +22,7 @@
 	import { GRID, canLink, categoriesFor, samePick, snapToGrid, type Origin, type Pick, type Side } from '#lib/work/canvas';
 	import { edgesOf, flowOf, reasonLabel, type Edge } from '#lib/work/flow';
 	import { relinkable, removesLink, type LinkEnd } from '#lib/work/draft';
+	import { untrack } from 'svelte';
 	import {
 		SIZE,
 		clampSpot,
@@ -22,6 +37,7 @@
 	} from '#lib/work/layout';
 
 	interface Props {
+		factoryId: string;
 		entries: FactoryEntry[];
 		exits: FactoryExit[];
 		stations: Station[];
@@ -41,6 +57,7 @@
 	}
 
 	let {
+		factoryId,
 		entries,
 		exits,
 		stations,
@@ -108,6 +125,50 @@
 	const flow = $derived(flowOf(entries, exits, nodes));
 	const live = $derived(drag ? { ...spots, [drag.key]: drag.spot } : spots);
 	const size = $derived(extent(live));
+	const places = $derived(placesOf(stations));
+	const boxes = $derived(
+		stations
+			.flatMap((s) => s.units)
+			.sort((a, b) => a.id.localeCompare(b.id))
+			.map((unit) => ({ unit, at: boxSpot(spotOf('line', places[unit.id].line), places[unit.id].rank) }))
+	);
+
+	const elements: Record<string, HTMLElement> = {};
+	let pictured: { factory: string; places: Record<string, Place> } | null = null;
+
+	function tracked(element: HTMLElement, id: string) {
+		elements[id] = element;
+		flying(element, id);
+		return { destroy: () => delete elements[id] };
+	}
+
+	$effect(() => {
+		const factory = factoryId;
+		const after = places;
+		untrack(() => {
+			const before = pictured?.factory === factory ? pictured.places : null;
+			pictured = { factory, places: after };
+			if (prefersReducedMotion()) return;
+			for (const move of movesOf(before, after)) travel(move.id, move.from, move.to, before?.[move.id]);
+		});
+	});
+
+	function travel(id: string, from: string | null, to: string, was: Place | undefined) {
+		const route = routeOf(entries, nodes, from, to);
+		const element = elements[id];
+		if (!element || route.length === 0) return;
+		if ('flying' in element.dataset) {
+			delete element.dataset.flying;
+			return;
+		}
+		const end = boxSpot(spotOf('line', to), places[id].rank);
+		const start = was ? boxSpot(spotOf('line', was.line), was.rank) : null;
+		const frames = travelFrames(waypoints(route, live, start, end), end);
+		element.animate(
+			frames.map((frame) => ({ ...frame, zIndex: 4 })),
+			{ duration: travelMs(route.length), easing: 'ease-in-out' }
+		);
+	}
 
 	function spotOf(kind: NodeKind, id: string): Spot {
 		return live[keyOf(kind, id)] ?? { x: 0, y: 0 };
@@ -455,6 +516,7 @@
 			<button
 				type="button"
 				class="node node--line"
+				style="height: {nodeHeight(station.units.length)}px"
 				class:node--idle={!flow.lines[station.id].active}
 				class:node--on={chosen({ kind: 'line', id: station.id })}
 				class:node--drag={drag?.key === keyOf('line', station.id)}
@@ -535,26 +597,23 @@
 					onclick={(event) => event.stopPropagation()}
 				></span>
 			{/if}
-
-			{#if station.units.length > 0}
-				<ul class="units">
-					{#each station.units as unit (unit.id)}
-						<li>
-							<button
-								type="button"
-								class="chip chip--{unit.state}"
-								class:chip--on={unit.id === selected}
-								aria-pressed={unit.id === selected}
-								onclick={() => onselect(unit.id)}
-							>
-								<span class="chip__title">{unit.title}</span>
-								<span class="chip__state">{stateLabel(unit.state)}</span>
-							</button>
-						</li>
-					{/each}
-				</ul>
-			{/if}
 		</div>
+	{/each}
+
+	{#each boxes as { unit, at } (unit.id)}
+		<button
+			type="button"
+			use:tracked={unit.id}
+			class="box box--{unit.state}"
+			class:box--on={unit.id === selected}
+			style="left: {at.x}px; top: {at.y}px; width: {BOX.w}px; height: {BOX.h}px"
+			title={unit.title}
+			aria-pressed={unit.id === selected}
+			onclick={() => onselect(unit.id)}
+		>
+			<span class="box__title">{unit.title}</span>
+			<span class="box__state">{stateLabel(unit.state)}</span>
+		</button>
 	{/each}
 
 	{#each exits as exit (exit.id)}
@@ -817,15 +876,6 @@
 		&--ready { background: $primary-50; }
 	}
 
-	.units {
-		display: flex;
-		flex-direction: column;
-		gap: $space-2;
-		margin: $space-3 0 0;
-		padding: 0;
-		list-style: none;
-	}
-
 	.node {
 		@include card;
 		position: relative;
@@ -923,17 +973,20 @@
 		box-shadow: 0 6px 18px color-mix(in srgb, #{$neutral-900} 18%, transparent);
 	}
 
-	.chip {
+	.box {
 		--tone: #{$neutral-600};
+		position: absolute;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
-		width: 100%;
-		padding: $space-2 $space-3;
+		justify-content: center;
+		padding: 0 $space-2;
+		line-height: 1.25;
 		text-align: left;
 		background: $neutral-0;
 		border: 1px solid var(--tone);
-		border-radius: $radius-lg;
+		border-bottom-width: 3px;
+		border-radius: $radius-md;
+		box-shadow: $shadow-sm;
 		cursor: pointer;
 		transition: box-shadow $transition-fast;
 
@@ -943,7 +996,10 @@
 		&--rejected { --tone: #{$error-700}; }
 		&--done { --tone: #{$success-700}; }
 
-		&--on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 30%, transparent); }
+		&:hover { box-shadow: $shadow-md; }
+
+		&--on,
+		&--on:hover { box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 30%, transparent); }
 
 		&:focus-visible {
 			outline: 2px solid $primary-500;
@@ -951,15 +1007,16 @@
 		}
 
 		&__title {
-			font-size: $text-sm;
+			font-size: $text-xs;
 			font-weight: $font-medium;
 			color: $neutral-900;
+			@include truncate;
 		}
 
 		&__state {
-			font-family: $font-mono;
 			font-size: $text-xs;
 			color: var(--tone);
+			@include truncate;
 		}
 	}
 </style>

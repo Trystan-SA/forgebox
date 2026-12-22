@@ -41,6 +41,7 @@ import type {
 	GitHubConnection,
 	HarnessInfo,
 	UnitRecord,
+	UnitRun,
 	ProjectCommand,
 	ProjectCommandRequest,
 	WorkbenchAgent,
@@ -335,6 +336,14 @@ export async function createUnit(req: CreateUnitRequest): Promise<Unit> {
 
 export async function listJournal(id: string): Promise<UnitRecord[]> {
 	return (await request<UnitRecord[] | null>(`/units/${id}/journal`)) ?? [];
+}
+
+export async function getClaudeSignIn(): Promise<{ signed_in: boolean }> {
+	return request<{ signed_in: boolean }>('/workbench/claude/sign-in');
+}
+
+export async function listRuns(id: string): Promise<UnitRun[]> {
+	return (await request<UnitRun[] | null>(`/units/${id}/runs`)) ?? [];
 }
 
 export async function receiveRequest(

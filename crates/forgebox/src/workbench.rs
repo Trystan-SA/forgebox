@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::Context;
 use async_trait::async_trait;
 use fb_crypto::SecretBox;
+use fb_engine::factory::{self, Executor};
 use fb_engine::terminals::Terminals;
 use fb_engine::workbench::{Records, Service, Settings, Workbench};
 use fb_storage::{GitHubConnectionStore, PgStore};
@@ -105,6 +106,79 @@ fn agents_of(names: &[String]) -> anyhow::Result<Vec<Agent>> {
         }
     }
     Ok(agents)
+}
+
+const RUNS_AT_ONCE: usize = 2;
+const IDLE: Duration = Duration::from_secs(2);
+const RECOVER_EVERY: Duration = Duration::from_secs(15);
+
+pub fn executor(
+    store: &Arc<PgStore>,
+    secret: Arc<SecretBox>,
+    config: &fb_config::Workbench,
+) -> Arc<Executor> {
+    Arc::new(Executor {
+        runs: store.clone(),
+        journal: store.clone(),
+        units: store.clone(),
+        factories: store.clone(),
+        projects: store.clone(),
+        sandbox: Arc::new(Container::default()),
+        checkout: Arc::new(GitCheckout::default()),
+        connections: Arc::new(GitHubConnections::new(store.clone(), secret)),
+        settings: factory::Settings {
+            image: config.image.clone(),
+            allowed_domains: config.allowed_domains.clone(),
+            run_limit: Duration::from_secs(30 * 60),
+            report_every: Duration::from_secs(5),
+            lost_after: Duration::from_secs(60),
+        },
+    })
+}
+
+pub async fn run_lines(executor: Arc<Executor>, shutdown: CancellationToken) {
+    let mut loops = tokio::task::JoinSet::new();
+    for _ in 0..RUNS_AT_ONCE {
+        loops.spawn(run_loop(executor.clone(), shutdown.clone()));
+    }
+    loops.spawn(recover_loop(executor, shutdown));
+    while let Some(joined) = loops.join_next().await {
+        if let Err(err) = joined {
+            tracing::error!(error = %err, "factory: a loop ended");
+        }
+    }
+}
+
+async fn run_loop(executor: Arc<Executor>, shutdown: CancellationToken) {
+    loop {
+        let ran = tokio::select! {
+            () = shutdown.cancelled() => return,
+            ran = executor.run_next() => ran,
+        };
+        match ran {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(err) => tracing::error!(error = %err, "factory: store failed"),
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep(IDLE) => {}
+        }
+    }
+}
+
+async fn recover_loop(executor: Arc<Executor>, shutdown: CancellationToken) {
+    let mut tick = tokio::time::interval(RECOVER_EVERY);
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            _ = tick.tick() => {
+                if let Err(err) = executor.recover().await {
+                    tracing::warn!(error = %err, "factory: lost runs not recovered");
+                }
+            }
+        }
+    }
 }
 
 pub async fn reconcile_loop(service: Arc<Service>, shutdown: CancellationToken) {

@@ -1,0 +1,258 @@
+#![cfg(feature = "integration")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use chrono::{SubsecRound, Utc};
+use fb_storage::{
+    Factory, FactoryStore, Harness, Line, LineKind, Note, PgStore, Place, Progress, Project,
+    ProjectStore, RecordKind, RunStatus, Unit, UnitJournal, UnitRun, UnitRuns, UnitState,
+    UnitStore,
+};
+use fb_workbench::Meter;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+static CLAIMS: Mutex<()> = Mutex::const_new(());
+
+async fn store() -> PgStore {
+    let dsn = std::env::var("FORGEBOX_TEST_DATABASE_URL")
+        .expect("FORGEBOX_TEST_DATABASE_URL must point at a PostgreSQL with pgvector");
+    PgStore::connect(&dsn).await.expect("connect and migrate")
+}
+
+fn id(prefix: &str) -> String {
+    format!("{prefix}-{}", Uuid::new_v4())
+}
+
+async fn arrived(s: &PgStore, harness: Harness) -> Unit {
+    let now = Utc::now().trunc_subsecs(6);
+    let project_id = id("project");
+    s.create_project(&Project {
+        name: "shop".into(),
+        repository: format!("https://git.example.com/acme/{project_id}.git"),
+        id: project_id.clone(),
+        created_by: "ana".into(),
+        created_at: now,
+        updated_at: now,
+    })
+    .await
+    .unwrap();
+    let line = id("line");
+    let factory = Factory {
+        id: id("factory"),
+        project_id: project_id.clone(),
+        name: "F".into(),
+        entries: vec![],
+        exits: vec![],
+        lines: vec![Line {
+            kind: LineKind::Agent,
+            body: "Do it".into(),
+            harness: Some(harness),
+            model: "claude-haiku-5-5".into(),
+            ..Line::workflow(&line, "Coder")
+        }],
+        created_by: "ana".into(),
+        created_at: now,
+        updated_at: now,
+    };
+    s.create_factory(&factory).await.unwrap();
+    let unit = Unit {
+        id: id("unit"),
+        project_id,
+        title: "T".into(),
+        request: "R".into(),
+        branch: String::new(),
+        place: Place::Factory,
+        holder: String::new(),
+        factory_id: factory.id.clone(),
+        line_id: line,
+        node_id: String::new(),
+        state: Some(UnitState::InProgress),
+        reason: String::new(),
+        created_by: "ana".into(),
+        created_at: now,
+        updated_at: now,
+    };
+    s.receive_request(&unit, "Manual (manual)", "R", &[])
+        .await
+        .unwrap();
+    unit
+}
+
+async fn claim(s: &PgStore, unit: &Unit) -> Option<UnitRun> {
+    s.claim_run(Some(&unit.id)).await.unwrap()
+}
+
+#[tokio::test]
+async fn an_arrival_on_a_claude_line_is_claimed_once() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+
+    let run = claim(&s, &unit).await.unwrap();
+
+    assert_eq!(run.status, RunStatus::Running);
+    assert_eq!(
+        (run.line_name.as_str(), run.model.as_str()),
+        ("Coder", "claude-haiku-5-5")
+    );
+    assert_eq!(run.meter, Meter::default());
+    assert_eq!(claim(&s, &unit).await, None);
+    assert!(
+        s.end_run(&run.id, RunStatus::Failed, "boom", &run.meter)
+            .await
+            .unwrap()
+    );
+    assert_eq!(claim(&s, &unit).await, None);
+}
+
+#[tokio::test]
+async fn a_unit_back_to_work_is_a_new_arrival() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    s.end_run(&run.id, RunStatus::Failed, "boom", &run.meter)
+        .await
+        .unwrap();
+    s.transition_unit(&unit.id, "Coder", UnitState::Stalled, "boom")
+        .await
+        .unwrap();
+    assert_eq!(claim(&s, &unit).await, None);
+    s.transition_unit(&unit.id, "ana", UnitState::InProgress, "")
+        .await
+        .unwrap();
+
+    assert!(claim(&s, &unit).await.is_some());
+    assert_eq!(s.list_runs(&unit.id).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_line_of_another_harness_is_not_due() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::Codex).await;
+    assert_eq!(claim(&s, &unit).await, None);
+}
+
+#[tokio::test]
+async fn two_workers_never_both_claim_a_unit() {
+    let _claims = CLAIMS.lock().await;
+    let s = Arc::new(store().await);
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let tries: Vec<_> = (0..8)
+        .map(|_| {
+            let (s, id) = (s.clone(), unit.id.clone());
+            tokio::spawn(async move { s.claim_run(Some(&id)).await.unwrap() })
+        })
+        .collect();
+    let mut claimed = 0;
+    for one in tries {
+        claimed += usize::from(one.await.unwrap().is_some());
+    }
+    assert_eq!(claimed, 1);
+}
+
+#[tokio::test]
+async fn a_report_keeps_the_figures_and_says_whether_the_run_is_still_wanted() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    let progress = Progress {
+        model: "claude-haiku-5-5".into(),
+        activity: "Bash: ls".into(),
+        sandbox_id: "fb-wb-1".into(),
+        meter: Meter {
+            turns: 2,
+            tool_calls: 1,
+            input_tokens: 3,
+            cache_read_tokens: 4,
+            cache_write_tokens: 5,
+            output_tokens: 6,
+            context_tokens: 12,
+            context_window: 200_000,
+            cost_usd: Some(0.5),
+        },
+    };
+
+    assert!(s.report_run(&run.id, &progress).await.unwrap());
+    let kept = s.list_runs(&unit.id).await.unwrap().remove(0);
+    assert_eq!(kept.meter, progress.meter);
+    assert_eq!(kept.activity, "Bash: ls");
+
+    s.reject_unit(&unit.id, "ana", "no").await.unwrap();
+    assert!(!s.report_run(&run.id, &progress).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_ended_run_is_dated_and_cannot_end_twice() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+
+    assert!(
+        s.end_run(&run.id, RunStatus::Succeeded, "", &run.meter)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.end_run(&run.id, RunStatus::Failed, "late", &run.meter)
+            .await
+            .unwrap()
+    );
+
+    let kept = s.list_runs(&unit.id).await.unwrap().remove(0);
+    assert_eq!(kept.status, RunStatus::Succeeded);
+    assert_eq!((kept.activity.as_str(), kept.error.as_str()), ("", ""));
+    assert!(kept.ended_at.is_some());
+}
+
+#[tokio::test]
+async fn a_run_not_reported_has_lost_its_worker() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    let dsn = std::env::var("FORGEBOX_TEST_DATABASE_URL").unwrap();
+    let pool = sqlx::PgPool::connect(&dsn).await.unwrap();
+    sqlx::query("UPDATE unit_runs SET reported_at = NOW() - INTERVAL '2 hours' WHERE id = $1")
+        .bind(&run.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let lost = s
+        .lose_runs(3600, "the worker running it was lost")
+        .await
+        .unwrap();
+
+    let mine = lost.iter().find(|one| one.id == run.id).unwrap();
+    assert_eq!(mine.status, RunStatus::Failed);
+    assert_eq!(mine.error, "the worker running it was lost");
+}
+
+#[tokio::test]
+async fn actions_and_results_are_written_in_the_journal() {
+    let s = store().await;
+    let unit = arrived(&s, Harness::Codex).await;
+    s.note_unit(&unit.id, "Coder", Note::Action, "Bash: ls")
+        .await
+        .unwrap();
+    s.note_unit(&unit.id, "Coder", Note::Result, "a.txt")
+        .await
+        .unwrap();
+    let kinds: Vec<_> = s
+        .list_journal(&unit.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|record| record.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [RecordKind::Received, RecordKind::Action, RecordKind::Result]
+    );
+}

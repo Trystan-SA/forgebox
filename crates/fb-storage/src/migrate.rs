@@ -501,6 +501,33 @@ pub const MIGRATIONS: &[&str] = &[
 			updated_at TIMESTAMPTZ NOT NULL
 		)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_commands_name ON project_commands(project_id, name)",
+    "CREATE TABLE IF NOT EXISTS unit_runs (
+			id TEXT PRIMARY KEY,
+			unit_id TEXT NOT NULL REFERENCES units_of_work(id) ON DELETE CASCADE,
+			factory_id TEXT NOT NULL,
+			line_id TEXT NOT NULL,
+			line_name TEXT NOT NULL,
+			model TEXT NOT NULL DEFAULT '',
+			arrival BIGINT NOT NULL,
+			status TEXT NOT NULL,
+			activity TEXT NOT NULL DEFAULT '',
+			sandbox_id TEXT NOT NULL DEFAULT '',
+			turns BIGINT NOT NULL DEFAULT 0,
+			tool_calls BIGINT NOT NULL DEFAULT 0,
+			input_tokens BIGINT NOT NULL DEFAULT 0,
+			cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+			cache_write_tokens BIGINT NOT NULL DEFAULT 0,
+			output_tokens BIGINT NOT NULL DEFAULT 0,
+			context_tokens BIGINT NOT NULL DEFAULT 0,
+			context_window BIGINT NOT NULL DEFAULT 0,
+			cost_usd DOUBLE PRECISION,
+			error TEXT NOT NULL DEFAULT '',
+			started_at TIMESTAMPTZ NOT NULL,
+			ended_at TIMESTAMPTZ,
+			reported_at TIMESTAMPTZ NOT NULL,
+			UNIQUE (unit_id, arrival)
+		)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_unit_runs_running ON unit_runs(unit_id) WHERE status = 'running'",
 ];
 
 pub(crate) async fn run(pool: &PgPool) -> Result<()> {
@@ -624,6 +651,7 @@ mod tests {
             "factory_exits",
             "unit_disabled_skills",
             "project_commands",
+            "unit_runs",
         ];
         for table in tables {
             let needle = format!("CREATE TABLE IF NOT EXISTS {table} (");

@@ -79,3 +79,18 @@ describe('journal', () => {
 		expect(elapsed(from, to)).toBe(label);
 	});
 });
+
+describe('what an agent does', () => {
+	it('does not repeat the line that is also the actor', () => {
+		expect(detail(record({ kind: 'action', actor: 'Code' }), factories)).toBe('');
+		expect(detail(record({ kind: 'received', actor: 'Manual (manual)' }), factories)).toBe('Code');
+	});
+
+	it.each([
+		['action', 'Action', true],
+		['result', 'Result', true]
+	] as const)('names %s and keeps it as written', (kind, label, raw) => {
+		expect(kindLabel(kind)).toBe(label);
+		expect(isRaw(kind)).toBe(raw);
+	});
+});

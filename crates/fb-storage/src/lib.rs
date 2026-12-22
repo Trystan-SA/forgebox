@@ -22,6 +22,8 @@ mod skill_pg;
 mod store;
 mod unit_journal;
 mod unit_journal_pg;
+mod unit_run;
+mod unit_run_pg;
 mod work;
 mod work_pg;
 pub mod workbench;
@@ -68,6 +70,9 @@ pub use unit_journal::{
     AttachmentInfo, Kind as RecordKind, MAX_TEXT as MAX_RECORD_TEXT, Note, Record as UnitRecord,
     TextError, UnitJournal, check_text as check_record_text,
 };
+#[cfg(feature = "mocks")]
+pub use unit_run::MockUnitRuns;
+pub use unit_run::{Progress, RunStatus, UnitRun, UnitRuns};
 pub use work::{
     Direction, Edit, Entry, EntryError, EntryKind, Exit, ExitError, ExitKind, Factory,
     FactoryStore, FeedError, Handoff, Harness, HarnessInfo, Line, LineError, LineKind, Model, Move,

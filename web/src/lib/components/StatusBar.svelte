@@ -1,10 +1,15 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { currentUser, userRole } from '#lib/stores/auth';
 	import { signOut } from '#lib/stores/session';
 	import { GITHUB_NOT_LOADED, githubStore, refreshGitHub } from '#lib/stores/github.svelte';
 	import { githubNotice } from '#lib/work/githubStatus';
+	import { CLAUDE_NOT_CHECKED, claudeStore, refreshClaude } from '#lib/stores/claude.svelte';
+	import { CLAUDE_EVERY, claudeNotice, usesClaude } from '#lib/work/claude';
+	import { poll } from '#lib/work/live';
+	import { factoryStore } from '#lib/stores/factories.svelte';
 	import { accountName } from '#lib/work/account';
 	import { PROVIDERS_NOT_LOADED, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
 	import { socketStore } from '#lib/stores/socket.svelte';
@@ -38,6 +43,15 @@
 			connections: githubStore.connections.length
 		})
 	);
+
+	const needsClaude = $derived(usesClaude(factoryStore.factories));
+	const claude = $derived(claudeNotice(needsClaude, claudeStore));
+
+	$effect(() => {
+		if (!needsClaude) return;
+		untrack(() => void refreshClaude());
+		return poll({ every: CLAUDE_EVERY, load: refreshClaude, onFailure: () => {} });
+	});
 
 	const hasProviders = $derived(!providersStore.loaded || providersStore.providers.length > 0);
 </script>
@@ -107,6 +121,19 @@
 			<span class="statusbar__problem" role="status">
 				<span class="statusbar__problem-text">GitHub not connected</span>
 				<a class="statusbar__retry" href="/settings?tab=github">Connect</a>
+			</span>
+		{/if}
+		{#if claude === 'not-checked'}
+			<span class="statusbar__problem" role="alert">
+				<span class="statusbar__problem-text" title={claudeStore.error}>{CLAUDE_NOT_CHECKED}</span>
+				<button type="button" class="statusbar__retry" disabled={claudeStore.loading} onclick={() => refreshClaude()}>
+					Retry
+				</button>
+			</span>
+		{:else if claude === 'connect'}
+			<span class="statusbar__problem" role="status">
+				<span class="statusbar__problem-text">Claude not signed in</span>
+				<a class="statusbar__retry" href="/workbench?connect=claude">Connect</a>
 			</span>
 		{/if}
 		<span class="statusbar__pulse" class:statusbar__pulse--off={!socketStore.connected}></span>

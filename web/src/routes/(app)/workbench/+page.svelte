@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Unit } from '#lib/api/types';
@@ -7,7 +7,10 @@
 	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
 	import SessionPanel from '#lib/components/work/SessionPanel.svelte';
 	import UnitRow from '#lib/components/work/UnitRow.svelte';
+	import { connectStep } from '#lib/work/claude';
+	import { unitStatus } from '#lib/work/session';
 	import {
+		addTerminal,
 		forgetSessions,
 		loadSession,
 		removeWorker,
@@ -46,6 +49,33 @@
 		}
 	});
 
+	const connecting = $derived(page.url.searchParams.get('connect') === 'claude');
+	const tried = new Set<string>();
+
+	$effect(() => {
+		if (!connecting || loading || error) return;
+		const unit = selected;
+		const step = connectStep({
+			worker: unit !== null,
+			loaded: unit !== null && unit.id in sessionStore.byUnit,
+			status: unitStatus(unit ? (sessionStore.byUnit[unit.id] ?? null) : null),
+			bench: unit ? (sessionStore.terminals[unit.id] ?? null) : null
+		});
+		if (step.do === 'wait' || tried.has(step.do)) return;
+		tried.add(step.do);
+		untrack(() => {
+			if (step.do === 'create') {
+				tried.add('start');
+				void open();
+			}
+			else if (!unit) return;
+			else if (step.do === 'start') void startSession(unit.id);
+			else if (step.do === 'open') void addTerminal(unit.id, 'claude');
+			else if (step.do === 'show') void goto(`/workbench?unit=${unit.id}&terminal=${step.terminal}`, { replace: true });
+			else pushToast('Claude is not offered on this workbench', 'error', 5000);
+		});
+	});
+
 	async function confirmDelete() {
 		const unit = pendingDelete;
 		if (!unit) return;
@@ -67,7 +97,7 @@
 				title: nextWorkerName(units)
 			});
 			units = [unit, ...units];
-			await goto(`/workbench?unit=${unit.id}`);
+			await goto(`/workbench?unit=${unit.id}${connecting ? '&connect=claude' : ''}`);
 			await loadSession(unit.id);
 			await startSession(unit.id);
 		} catch (err) {

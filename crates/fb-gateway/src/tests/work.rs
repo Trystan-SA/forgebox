@@ -1481,6 +1481,56 @@ async fn the_journal_of_an_unknown_unit_is_404_and_a_store_failure_is_500() {
     );
 }
 
+#[tokio::test]
+async fn the_runs_of_a_unit_are_given_oldest_first_with_their_meter() {
+    let app = seeded(vec![in_factory("u1", FACTORY, UnitState::InProgress)]);
+    app.work.lock().runs.push(fb_storage::UnitRun {
+        id: "r1".into(),
+        unit_id: "u1".into(),
+        factory_id: FACTORY.into(),
+        line_id: LINE.into(),
+        line_name: "Coder".into(),
+        model: "claude-haiku-5-5".into(),
+        status: fb_storage::RunStatus::Running,
+        activity: "Thinking".into(),
+        sandbox_id: "secret-box".into(),
+        meter: fb_workbench::Meter {
+            turns: 3,
+            ..fb_workbench::Meter::default()
+        },
+        error: String::new(),
+        started_at: chrono::Utc::now(),
+        ended_at: None,
+    });
+
+    let got = get(&app, "/api/v1/units/u1/runs").await;
+
+    assert_eq!(got.status, StatusCode::OK);
+    let run = got.json()[0].clone();
+    assert_eq!(run["status"], "running");
+    assert_eq!(run["turns"], 3);
+    assert_eq!(run["cost_usd"], Value::Null);
+    assert_eq!(run["ended_at"], Value::Null);
+    assert!(run.get("sandbox_id").is_none());
+}
+
+#[tokio::test]
+async fn the_runs_of_an_unknown_unit_are_404_and_a_store_failure_is_500() {
+    let app = seeded(vec![in_factory("u1", FACTORY, UnitState::InProgress)]);
+    assert_eq!(
+        get(&app, "/api/v1/units/nope/runs").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(get(&app, "/api/v1/units/u1/runs").await.json(), json!([]));
+    app.work
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        get(&app, "/api/v1/units/u1/runs").await.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
 fn routing(lines: Vec<Value>) -> Value {
     json!({"name": "Routed", "lines": lines})
 }

@@ -237,6 +237,15 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
     );
 
     let mut jobs = tokio::task::JoinSet::new();
+    if crate::workbench::enabled(role, &base.cfg.workbench) {
+        let executor =
+            crate::workbench::executor(&base.store, secret_box.clone(), &base.cfg.workbench);
+        let shutdown = shutdown.clone();
+        jobs.spawn(async move {
+            crate::workbench::run_lines(executor, shutdown).await;
+            Ok(())
+        });
+    }
     if role.runs_worker() {
         let worker = worker.clone();
         let shutdown = shutdown.clone();

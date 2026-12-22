@@ -5,6 +5,7 @@ mod engine;
 mod engine_tests;
 mod error;
 mod events;
+pub mod factory;
 mod journal;
 mod ports;
 pub mod skills;

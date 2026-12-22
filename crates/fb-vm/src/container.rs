@@ -5,9 +5,10 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use fb_workbench::{AgentHome, Error, Exec, Sandbox, SandboxSpec, Terminal, TerminalSize};
+use fb_workbench::{AgentHome, Error, Exec, Lines, Sandbox, SandboxSpec, Terminal, TerminalSize};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Split};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
+use tokio::process::{Child, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -102,6 +103,36 @@ pub fn run_args(name: &str, image: &str, limits: &Container, homes: &[AgentHome]
         "infinity",
     ]));
     args
+}
+
+#[must_use]
+pub fn probe_args(image: &str, home: &AgentHome, file: &str) -> Vec<String> {
+    strings(&[
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "-u",
+        USER,
+        "-v",
+        &format!("{}:{}:ro", home.volume, home.path),
+        image,
+        "test",
+        "-s",
+        file,
+    ])
+}
+
+fn probe_answer(code: Option<i32>) -> Option<bool> {
+    match code {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 #[must_use]
@@ -329,6 +360,51 @@ impl Container {
     }
 }
 
+struct Streamed {
+    child: Child,
+    stdout: Split<BufReader<ChildStdout>>,
+    errors: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
+    feeding: Option<JoinHandle<std::io::Result<()>>>,
+}
+
+#[async_trait]
+impl Lines for Streamed {
+    async fn next_line(&mut self) -> Result<Option<String>, Error> {
+        let line = self
+            .stdout
+            .next_segment()
+            .await
+            .map_err(|err| Error::Backend(format!("read the output of the command: {err}")))?;
+        Ok(line.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    async fn finish(&mut self) -> Result<Exec, Error> {
+        let waiting = |err: String| Error::Backend(format!("wait for the command to end: {err}"));
+        let status = self
+            .child
+            .wait()
+            .await
+            .map_err(|e| waiting(e.to_string()))?;
+        let mut output = String::new();
+        if let Some(errors) = self.errors.take() {
+            let bytes = errors
+                .await
+                .map_err(|e| waiting(e.to_string()))?
+                .map_err(|e| waiting(e.to_string()))?;
+            output = String::from_utf8_lossy(&bytes).into_owned();
+        }
+        if let Some(feeding) = self.feeding.take()
+            && let Err(err) = feeding.await.map_err(|e| waiting(e.to_string()))?
+        {
+            output.push_str(&format!("the input was not all read: {err}\n"));
+        }
+        Ok(Exec {
+            success: status.success(),
+            output,
+        })
+    }
+}
+
 #[async_trait]
 impl Sandbox for Container {
     async fn create(&self, spec: &SandboxSpec) -> Result<String, Error> {
@@ -380,6 +456,46 @@ impl Sandbox for Container {
         self.docker_ok(&exec_args(id, USER, command, true))
             .await
             .map(drop)
+    }
+
+    async fn holds(&self, image: &str, home: &AgentHome, file: &str) -> Result<bool, Error> {
+        let args = probe_args(image, home, file);
+        let out = self.docker(&args).await?;
+        probe_answer(out.status.code()).ok_or_else(|| failed(&self.docker, &args, &out))
+    }
+
+    async fn stream(&self, id: &str, command: &str, input: &str) -> Result<Box<dyn Lines>, Error> {
+        let args = strings(&[
+            "exec", "-i", "-u", USER, "-w", WORKDIR, id, "sh", "-lc", command,
+        ]);
+        let failed = |what: &str, err: std::io::Error| {
+            Error::Backend(format!("{} exec {what}: {err}", self.docker))
+        };
+        let mut child = Command::new(&self.docker)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|err| failed("did not start", err))?;
+        let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(Error::Backend(format!("{} exec has no pipes", self.docker)));
+        };
+        let input = input.to_owned();
+        let feeding = tokio::spawn(async move { stdin.write_all(input.as_bytes()).await });
+        let errors = tokio::spawn(async move {
+            let mut text = Vec::new();
+            stderr.read_to_end(&mut text).await.map(|_| text)
+        });
+        Ok(Box::new(Streamed {
+            child,
+            stdout: BufReader::new(stdout).split(b'\n'),
+            errors: Some(errors),
+            feeding: Some(feeding),
+        }))
     }
 
     async fn port_open(&self, id: &str, port: u16) -> Result<bool, Error> {
@@ -523,6 +639,30 @@ mod tests {
                 .iter()
                 .all(|a| a != "-v")
         );
+    }
+
+    #[test]
+    fn a_volume_is_read_by_a_container_with_no_network_and_no_right() {
+        let home = AgentHome {
+            volume: "forgebox-claude-abc".into(),
+            path: "/home/forge/.claude".into(),
+        };
+        let args = probe_args("img:1", &home, "/home/forge/.claude/.credentials.json");
+        assert_eq!(
+            args.join(" "),
+            "run --rm --network none --cap-drop ALL --security-opt no-new-privileges -u forge \
+             -v forgebox-claude-abc:/home/forge/.claude:ro img:1 \
+             test -s /home/forge/.claude/.credentials.json"
+        );
+    }
+
+    #[rstest]
+    #[case(Some(0), Some(true))]
+    #[case(Some(1), Some(false))]
+    #[case(Some(125), None)]
+    #[case(None, None)]
+    fn only_the_answer_of_test_is_an_answer(#[case] code: Option<i32>, #[case] held: Option<bool>) {
+        assert_eq!(probe_answer(code), held);
     }
 
     #[test]
@@ -873,6 +1013,49 @@ mod tests {
         for fragment in expected {
             assert!(err.contains(fragment), "{fragment:?} in {err:?}");
         }
+    }
+
+    fn scripted_docker(dir: &std::path::Path, script: &str) -> Container {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("docker");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\n[ \"$1\" = probe ] && exit 0\n{script}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::executable(&path);
+        Container {
+            docker: path.to_str().unwrap().to_owned(),
+            ..Container::default()
+        }
+    }
+
+    #[rstest]
+    #[case(0, true)]
+    #[case(3, false)]
+    #[tokio::test]
+    async fn a_stream_gives_the_input_to_the_command_and_its_lines_back(
+        #[case] code: i32,
+        #[case] success: bool,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!("echo \"$1 $2 $3 $4\"; cat; echo; echo oops >&2; exit {code}");
+        let container = scripted_docker(dir.path(), &script);
+
+        let mut lines = container
+            .stream("box", "agent", "first\nsecond")
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            got.push(line);
+        }
+        let end = lines.finish().await.unwrap();
+
+        assert_eq!(got, ["exec -i -u forge", "first", "second"]);
+        assert_eq!(end.success, success);
+        assert_eq!(end.output, "oops\n");
     }
 
     #[tokio::test]

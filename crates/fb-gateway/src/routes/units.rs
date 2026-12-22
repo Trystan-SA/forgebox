@@ -301,6 +301,18 @@ pub(super) async fn journal(
     }
 }
 
+pub(super) async fn runs(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> ApiResult {
+    visible_unit(&state, &caller, &id).await?;
+    match state.deps.work.list_runs(&id).await {
+        Ok(runs) => Ok(json_response(StatusCode::OK, &runs)),
+        Err(err) => Err(ApiError::internal("failed to list runs", &err)),
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Receive {
     #[serde(default, deserialize_with = "nullable")]

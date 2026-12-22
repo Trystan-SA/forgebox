@@ -4,6 +4,7 @@
 	import { sizeLabel } from '#lib/work/form';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import { failureMessage } from '#lib/work/errors';
+	import { atBottom } from '#lib/work/run';
 	import { detail, elapsed, formatAt, isRaw, kindLabel } from '#lib/work/journal';
 
 	interface Props {
@@ -14,12 +15,21 @@
 
 	let { unitId, version, factories }: Props = $props();
 
+	const opened = $derived(unitId);
 	let records = $state<UnitRecord[] | null>(null);
 	let error = $state('');
 	let loaded = '';
 	let attachments = $state<UnitAttachment[]>([]);
 	let shots = $state<Record<string, string>>({});
 	let shotError = $state('');
+
+	let list = $state<HTMLOListElement>();
+	let following = true;
+
+	$effect(() => {
+		records;
+		if (list && following) list.scrollTop = list.scrollHeight;
+	});
 
 	async function load() {
 		const wanted = `${unitId}:${version}`;
@@ -66,8 +76,9 @@
 	});
 
 	$effect(() => {
-		unitId;
+		opened;
 		records = null;
+		following = true;
 		attachments = [];
 		shots = {};
 		shotError = '';
@@ -83,7 +94,11 @@
 	{:else if records.length === 0}
 		<p class="journal__note">Nothing was recorded for this unit.</p>
 	{:else}
-		<ol class="journal__list">
+		<ol
+			class="journal__list"
+			bind:this={list}
+			onscroll={() => (following = list ? atBottom(list) : true)}
+		>
 			{#each records as record, index (record.id)}
 				<li class="record record--{record.kind}">
 					<div class="record__head">
@@ -100,7 +115,12 @@
 						{/if}
 					</div>
 					{#if record.text}
-						{#if isRaw(record.kind)}
+						{#if record.kind === 'result'}
+							<details class="record__more">
+								<summary>{record.text.split('\n')[0]}</summary>
+								<pre class="record__text record__text--raw">{record.text}</pre>
+							</details>
+						{:else if isRaw(record.kind)}
 							<pre class="record__text record__text--raw">{record.text}</pre>
 						{:else}
 							<p class="record__text">{record.text}</p>
@@ -160,7 +180,7 @@
 		&__list {
 			display: flex;
 			flex-direction: column;
-			max-height: 16rem;
+			max-height: 20rem;
 			margin: 0;
 			padding: 0;
 			overflow-y: auto;
@@ -180,7 +200,18 @@
 		& + & { border-top: 1px solid $neutral-100; }
 
 		&--failed { border-left-color: $error-600; background: $error-50; }
-		&--thought { border-left-color: $info-500; }
+		&--thought { border-left-color: $info-500; background: $info-50; }
+		&--action { border-left-color: $neutral-600; }
+
+		&__more summary {
+			@include truncate;
+			cursor: pointer;
+			font-family: $font-mono;
+			font-size: $text-xs;
+			color: $neutral-600;
+
+			&:focus-visible { outline: 2px solid $primary-500; }
+		}
 		&--output { border-left-color: $success-600; }
 		&--state, &--moved { border-left-color: $primary-500; }
 

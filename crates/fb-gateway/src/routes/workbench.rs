@@ -16,7 +16,7 @@ use super::units::visible_unit;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
 use crate::ports::WorkbenchApi;
 use crate::preview;
-use crate::state::{AppState, Caller};
+use crate::state::{AppState, Caller, SignedIn};
 
 const UNAVAILABLE: &str = "workbench is not available";
 const NO_SESSION: &str = "no session on this unit of work";
@@ -84,6 +84,24 @@ fn render(
         log,
     };
     json_response(status, &body)
+}
+
+#[derive(Serialize)]
+struct SignIn {
+    signed_in: bool,
+}
+
+pub(super) async fn claude_sign_in(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+) -> ApiResult {
+    match workbench(&state)?.claude_signed_in(&caller.user_id).await {
+        Ok(signed_in) => Ok(json_response(StatusCode::OK, &SignIn { signed_in })),
+        Err(err) => Err(ApiError::internal(
+            "failed to read the Claude sign-in",
+            &err,
+        )),
+    }
 }
 
 pub(super) async fn start(

@@ -52,6 +52,19 @@ export function stations(factory: Factory, units: Unit[]): Station[] {
 	return lines;
 }
 
+const NEEDS_PERSON: UnitState[] = ['waiting', 'stalled'];
+
+export function onFloor(all: Station[]): Station[] {
+	return all.map((s) => ({ ...s, units: s.units.filter((u) => !NEEDS_PERSON.includes(u.state)) }));
+}
+
+export function attention(all: Station[]): Unit[] {
+	return all
+		.flatMap((s) => s.units)
+		.filter((u) => NEEDS_PERSON.includes(u.state))
+		.sort((a, b) => a.updated_at.localeCompare(b.updated_at));
+}
+
 export function isWorking(station: Station): boolean {
 	return station.kind === 'agent' && station.units.some((u) => u.state === 'in_progress');
 }

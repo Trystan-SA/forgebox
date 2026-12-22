@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import type { Factory, Unit, UnitState } from '#lib/api/types';
 import type { Station } from './units';
 import {
-	canReject,
+	attention,
+	onFloor,
+	canRelaunch, canReject,
 	canTake,
 	isWorking,
 	stateLabel,
@@ -89,6 +91,25 @@ describe('stateLabel', () => {
 		['done', 'Done']
 	])('%s -> %s', (state, expected) => {
 		expect(stateLabel(state)).toBe(expected);
+	});
+});
+
+describe('units that need a person', () => {
+	const units = [
+		unit({ id: 'run', line_id: 'a1', state: 'in_progress', updated_at: '1' }),
+		unit({ id: 'late', line_id: 'a1', state: 'stalled', updated_at: '3' }),
+		unit({ id: 'early', line_id: 'a2', state: 'waiting', updated_at: '2' }),
+		unit({ id: 'no', line_id: 'a2', state: 'rejected', updated_at: '1' }),
+		unit({ id: 'end', line_id: 'a2', state: 'done', updated_at: '1' })
+	];
+	const floor = [{ id: 'a1', units: units.slice(0, 2) }, { id: 'a2', units: units.slice(2) }] as Station[];
+
+	it('leave their line', () => {
+		expect(onFloor(floor).map((s) => s.units.map((u) => u.id))).toEqual([['run'], ['no', 'end']]);
+	});
+
+	it('are listed, the longest waiting first', () => {
+		expect(attention(floor).map((u) => u.id)).toEqual(['early', 'late']);
 	});
 });
 
@@ -185,5 +206,17 @@ describe('isWorking', () => {
 		['a workflow with a unit in progress', 'workflow', [unit({})], false]
 	] as const)('is %s: %s', (_name, kind, units, expected) => {
 		expect(isWorking(station(kind, [...units]))).toBe(expected);
+	});
+});
+
+describe('canRelaunch', () => {
+	it.each([
+		['factory', 'stalled', true],
+		['factory', 'waiting', false],
+		['factory', 'rejected', false],
+		['factory', 'in_progress', false],
+		['workbench', '', false]
+	])('a %s unit in state %s: %s', (place, state, expected) => {
+		expect(canRelaunch({ place, state } as never)).toBe(expected);
 	});
 });

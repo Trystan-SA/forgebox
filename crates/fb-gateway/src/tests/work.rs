@@ -1481,6 +1481,56 @@ async fn the_journal_of_an_unknown_unit_is_404_and_a_store_failure_is_500() {
     );
 }
 
+#[tokio::test]
+async fn the_runs_of_a_unit_are_given_oldest_first_with_their_meter() {
+    let app = seeded(vec![in_factory("u1", FACTORY, UnitState::InProgress)]);
+    app.work.lock().runs.push(fb_storage::UnitRun {
+        id: "r1".into(),
+        unit_id: "u1".into(),
+        factory_id: FACTORY.into(),
+        line_id: LINE.into(),
+        line_name: "Coder".into(),
+        model: "claude-haiku-5-5".into(),
+        status: fb_storage::RunStatus::Running,
+        activity: "Thinking".into(),
+        sandbox_id: "secret-box".into(),
+        meter: fb_workbench::Meter {
+            turns: 3,
+            ..fb_workbench::Meter::default()
+        },
+        error: String::new(),
+        started_at: chrono::Utc::now(),
+        ended_at: None,
+    });
+
+    let got = get(&app, "/api/v1/units/u1/runs").await;
+
+    assert_eq!(got.status, StatusCode::OK);
+    let run = got.json()[0].clone();
+    assert_eq!(run["status"], "running");
+    assert_eq!(run["turns"], 3);
+    assert_eq!(run["cost_usd"], Value::Null);
+    assert_eq!(run["ended_at"], Value::Null);
+    assert!(run.get("sandbox_id").is_none());
+}
+
+#[tokio::test]
+async fn the_runs_of_an_unknown_unit_are_404_and_a_store_failure_is_500() {
+    let app = seeded(vec![in_factory("u1", FACTORY, UnitState::InProgress)]);
+    assert_eq!(
+        get(&app, "/api/v1/units/nope/runs").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(get(&app, "/api/v1/units/u1/runs").await.json(), json!([]));
+    app.work
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        get(&app, "/api/v1/units/u1/runs").await.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
 fn routing(lines: Vec<Value>) -> Value {
     json!({"name": "Routed", "lines": lines})
 }
@@ -1983,4 +2033,58 @@ async fn a_link_to_a_new_line_follows_the_id_the_server_gives() {
     assert_eq!(lines[0]["next"], json!([lint, fix]));
     assert_eq!(lines[1]["next"], json!([fix]));
     assert_eq!(lines[2]["next"], json!([]));
+}
+
+#[tokio::test]
+async fn only_a_signed_in_person_changes_what_a_factory_runs() {
+    let app = TestApp::new();
+    for (method, path) in [
+        (Method::POST, "/api/v1/factories"),
+        (Method::PUT, "/api/v1/factories/f1"),
+        (Method::DELETE, "/api/v1/factories/f1"),
+        (Method::POST, "/api/v1/units/u1/send"),
+        (Method::POST, "/api/v1/factories/f1/entries/e1/requests"),
+        (Method::PUT, "/api/v1/factories/f1/lines/l1/skills"),
+        (Method::POST, "/api/v1/units"),
+        (Method::PUT, "/api/v1/units/u1"),
+        (Method::DELETE, "/api/v1/units/u1"),
+        (Method::POST, "/api/v1/units/u1/take"),
+        (Method::POST, "/api/v1/units/u1/relaunch"),
+        (Method::POST, "/api/v1/units/u1/reject"),
+        (Method::POST, "/api/v1/units/u1/session"),
+        (Method::DELETE, "/api/v1/units/u1/session"),
+        (Method::POST, "/api/v1/units/u1/session/terminals"),
+        (Method::DELETE, "/api/v1/units/u1/session/terminals/t1"),
+        (Method::PUT, "/api/v1/units/u1/skills"),
+        (Method::POST, "/api/v1/skills"),
+        (Method::PUT, "/api/v1/skills/s1"),
+        (Method::DELETE, "/api/v1/skills/s1"),
+        (Method::POST, "/api/v1/skills/s1/share"),
+        (Method::POST, "/api/v1/skills/s1/unshare"),
+    ] {
+        let reply = app.request(method.clone(), path, None, Some("{}")).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn the_runs_of_a_unit_on_someone_elses_workbench_are_not_found() {
+    let app = TestApp::new();
+    app.work.lock().units = vec![on_workbench("u9", "someone-else")];
+    let reply = get(&app, "/api/v1/units/u9/runs").await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn only_a_stalled_unit_of_a_factory_is_relaunched() {
+    let app = TestApp::new();
+    let mut stalled = on_workbench("u9", "");
+    stalled.place = Place::Factory;
+    stalled.state = Some(UnitState::Stalled);
+    app.work.lock().units = vec![stalled];
+    let reply = call(&app, Method::POST, "/api/v1/units/u9/relaunch", None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["state"], "in_progress");
+    let again = call(&app, Method::POST, "/api/v1/units/u9/relaunch", None).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
 }

@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use super::projects;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
-use crate::state::{AppState, Caller};
+use crate::state::{AppState, Caller, SignedIn};
 
 const NOT_FOUND: &str = "unit of work not found";
 const NOT_ON_WORKBENCH: &str = "unit of work is not on your workbench";
 const NOT_TAKEABLE: &str = "unit of work is not stalled, rejected or waiting";
+const NOT_STALLED: &str = "unit of work is not stalled";
 const NOT_IN_PROGRESS: &str = "unit of work is not in progress";
 
 fn settle(outcome: Move, caller: &Caller, refusal: &'static str) -> ApiResult {
@@ -115,7 +116,7 @@ struct Open {
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     body: Bytes,
 ) -> ApiResult {
     let req: Open = decode_body(&body)?;
@@ -181,7 +182,7 @@ struct Update {
 
 pub(super) async fn update(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -209,7 +210,7 @@ pub(super) async fn update(
 
 pub(super) async fn take(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
 ) -> ApiResult {
     let outcome = state
@@ -219,6 +220,20 @@ pub(super) async fn take(
         .await
         .map_err(|err| ApiError::internal("failed to take unit of work", &err))?;
     settle(outcome, &caller, NOT_TAKEABLE)
+}
+
+pub(super) async fn relaunch(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let outcome = state
+        .deps
+        .work
+        .relaunch_unit(&id, &caller.user_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to relaunch unit of work", &err))?;
+    settle(outcome, &caller, NOT_STALLED)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -231,7 +246,7 @@ struct Send {
 
 pub(super) async fn send(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -272,7 +287,7 @@ struct Reject {
 
 pub(super) async fn reject(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -298,6 +313,18 @@ pub(super) async fn journal(
     match state.deps.work.list_journal(&id).await {
         Ok(records) => Ok(json_response(StatusCode::OK, &records)),
         Err(err) => Err(ApiError::internal("failed to list journal", &err)),
+    }
+}
+
+pub(super) async fn runs(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> ApiResult {
+    visible_unit(&state, &caller, &id).await?;
+    match state.deps.work.list_runs(&id).await {
+        Ok(runs) => Ok(json_response(StatusCode::OK, &runs)),
+        Err(err) => Err(ApiError::internal("failed to list runs", &err)),
     }
 }
 
@@ -350,7 +377,7 @@ fn received(entry: &Entry, req: Receive) -> Result<Received, ApiError> {
 
 pub(super) async fn receive(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path((factory_id, entry_id)): Path<(String, String)>,
     body: Bytes,
 ) -> ApiResult {

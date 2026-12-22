@@ -110,12 +110,26 @@ pub trait Terminal: Send {
 
 #[cfg_attr(feature = "mocks", mockall::automock)]
 #[async_trait]
+pub trait Lines: Send {
+    async fn next_line(&mut self) -> Result<Option<String>, Error>;
+    async fn finish(&mut self) -> Result<Exec, Error>;
+}
+
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
 pub trait Sandbox: Send + Sync {
     async fn create(&self, spec: &SandboxSpec) -> Result<String, Error>;
     async fn allow(&self, id: &str, domains: &[String]) -> Result<(), Error>;
     async fn copy_in(&self, id: &str, from: &Path) -> Result<(), Error>;
     async fn exec(&self, id: &str, command: &str) -> Result<Exec, Error>;
     async fn spawn(&self, id: &str, command: &str) -> Result<(), Error>;
+    async fn stream(
+        &self,
+        id: &str,
+        command: &str,
+        input: &str,
+        env: &[(String, String)],
+    ) -> Result<Box<dyn Lines>, Error>;
     async fn port_open(&self, id: &str, port: u16) -> Result<bool, Error>;
     async fn address(&self, id: &str, port: u16) -> Result<SocketAddr, Error>;
     async fn open_terminal(

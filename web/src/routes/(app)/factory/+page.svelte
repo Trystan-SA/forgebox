@@ -14,9 +14,12 @@
 		rejectUnit,
 		setLineSkills,
 		shareSkill,
+		relaunchUnit,
 		takeUnit
 	} from '#lib/api/client';
 	import UnitJournal from '#lib/components/work/UnitJournal.svelte';
+	import AttentionList from '#lib/components/work/AttentionList.svelte';
+	import RunMonitor from '#lib/components/work/RunMonitor.svelte';
 	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
 	import ContextMenu, { type MenuItem } from '#lib/components/work/ContextMenu.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
@@ -53,7 +56,8 @@
 		withEntryForm,
 		withExitAgent,
 		removable,
-		type Draft
+		type Draft,
+		namedByPerson
 	} from '#lib/work/draft';
 	import { poll } from '#lib/work/live';
 	import { flowOf, type Edge, type Status } from '#lib/work/flow';
@@ -74,12 +78,14 @@
 	import { testEntries, type Body } from '#lib/work/replay';
 	import FactoryGraph from '#lib/components/work/FactoryGraph.svelte';
 	import NodePanel, { type Target } from '#lib/components/work/NodePanel.svelte';
+	import { depart } from '#lib/work/flight';
+	import { nodeHeight } from '#lib/work/travel';
 	import { snapToGrid, toggled, type Addition, type Origin, type Pick } from '#lib/work/canvas';
 	import { factoryStore, loadFactories, openNewFactory } from '#lib/stores/factories.svelte';
 	import { shownFactory } from '#lib/work/nav';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
-	import { canReject, canTake, lineName, stateLabel, stations } from '#lib/work/units';
+	import { canRelaunch, canReject, canTake, attention, lineName, onFloor, stateLabel, stations } from '#lib/work/units';
 	import { failureMessage } from '#lib/work/errors';
 
 	const factories = $derived(factoryStore.factories);
@@ -89,6 +95,7 @@
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let selectedId = $state<string | null>(null);
+	let refreshed = $state(0);
 	let reason = $state('');
 	let busy = $state(false);
 	let skills = $state<Skill[]>([]);
@@ -114,9 +121,11 @@
 	);
 	const blank = $derived(shown ? isBlank(shown) : false);
 	const graph = $derived(shown && !blank ? stations(shown, units) : []);
+	const floor = $derived(onFloor(graph));
 	let selection = $state<Pick[]>([]);
 	const picked = $derived(selection.length === 1 ? selection[0] : null);
 	let removing = $state<Pick[] | null>(null);
+	let naming = $state<string | null>(null);
 	let nodeMenu = $state<{ at: Spot; items: MenuItem[]; label: string } | null>(null);
 	const spots = $derived(
 		shown ? layoutOf(shown.entries ?? [], shown.exits ?? [], shown.lines ?? []) : {}
@@ -128,7 +137,10 @@
 			const [kind, ...rest] = key.split(':');
 			const id = rest.join(':');
 			return {
-				rect: rectOf(kind as NodeKind, spot),
+				rect:
+					kind === 'line'
+						? { ...rectOf(kind, spot), h: nodeHeight(floor.find((s) => s.id === id)?.units.length ?? 0) }
+						: rectOf(kind as NodeKind, spot),
 				key,
 				on: selection.some((p) => p.kind === kind && p.id === id)
 			};
@@ -222,7 +234,9 @@
 		return poll({
 			every: LIVE_EVERY,
 			load: async () => {
-				units = await listUnits(projectId, 'factory');
+				const reloaded = await listUnits(projectId, 'factory');
+				depart();
+				units = reloaded;
 			},
 			onFailure: (err) => pushToast(failureMessage('Units not refreshed', err), 'error', 5000)
 		});
@@ -306,6 +320,7 @@
 			return withLine(d, addition.automation);
 		});
 		const added = lastAdded(addition.kind);
+		naming = added && namedByPerson(addition.kind) ? added.id : null;
 		selection = added ? [added] : [];
 		if (origin && added) await settle(origin, added);
 		else if (spot && added) change((d) => withMoved(d, added, spot));
@@ -630,6 +645,18 @@
 		}
 	}
 
+	async function relaunch(unit: Unit) {
+		busy = true;
+		try {
+			const relaunched = await relaunchUnit(unit.id);
+			units = units.map((u) => (u.id === relaunched.id ? relaunched : u));
+		} catch (err) {
+			pushToast(failureMessage('Not relaunched', err), 'error', 5000);
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function reject(event: SubmitEvent, unit: Unit) {
 		event.preventDefault();
 		busy = true;
@@ -751,7 +778,8 @@
 						<FactoryGraph
 							entries={shown?.entries ?? []}
 							exits={shown?.exits ?? []}
-							stations={graph}
+							factoryId={factory.id}
+							stations={floor}
 							{harnesses}
 							{spots}
 							onmove={moveNode}
@@ -767,7 +795,15 @@
 							onselect={select}
 						/>
 					</FactoryCanvas>
-					{#if !launching}
+					<AttentionList
+						units={attention(graph)}
+						lineOf={(unit) => lineName(factories, unit.factory_id, unit.line_id)}
+						selected={selected?.id ?? null}
+						onselect={select}
+							{busy}
+							onrelaunch={relaunch}
+					/>
+					{#if !launching && !selected}
 						<button type="button" class="launch-button" bind:this={launchButton} onclick={() => (launching = true)}>
 							<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
 							Launch
@@ -783,9 +819,21 @@
 						{/if}
 					</div>
 					{#if canTake(selected)}
-						<button type="button" class="btn-primary" disabled={busy} onclick={() => take(selected)}>
-							Take to workbench
-						</button>
+						<div class="factory__actions">
+							{#if canRelaunch(selected)}
+								<button type="button" class="btn-primary" disabled={busy} onclick={() => relaunch(selected)}>
+									Relaunch
+								</button>
+							{/if}
+							<button
+								type="button"
+								class={canRelaunch(selected) ? 'btn-secondary' : 'btn-primary'}
+								disabled={busy}
+								onclick={() => take(selected)}
+							>
+								Take to workbench
+							</button>
+						</div>
 					{:else if canReject(selected)}
 						<form class="factory__reject" onsubmit={(event) => reject(event, selected)}>
 							<label for="reject-reason">Reason</label>
@@ -793,8 +841,16 @@
 							<button type="submit" class="btn-secondary" disabled={busy || !reason.trim()}>Reject</button>
 						</form>
 					{/if}
+					<button type="button" class="factory__close" aria-label="Close unit" onclick={() => (selectedId = null)}>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+							<path d="M6 6l12 12M18 6L6 18" />
+						</svg>
+					</button>
 					<div class="factory__journal">
-						<UnitJournal unitId={selected.id} version={selected.updated_at} {factories} />
+						<RunMonitor unit={selected} onrefresh={() => (refreshed += 1)} />
+					</div>
+					<div class="factory__journal">
+						<UnitJournal unitId={selected.id} version={`${selected.updated_at}:${refreshed}`} {factories} />
 					</div>
 				</section>
 			{/if}
@@ -802,6 +858,8 @@
 				{#if target}
 					<NodePanel
 						{target}
+						{naming}
+						onnamed={() => (naming = null)}
 						{skills}
 						status={pickedStatus}
 						onrename={rename}
@@ -1011,6 +1069,28 @@
 			padding: $space-6;
 		}
 
+		&__close {
+			position: absolute;
+			top: $space-2;
+			right: $space-2;
+			display: inline-flex;
+			width: 1.75rem;
+			height: 1.75rem;
+			align-items: center;
+			justify-content: center;
+			padding: 0;
+			color: $neutral-600;
+			background: transparent;
+			border: none;
+			border-radius: $radius-md;
+			cursor: pointer;
+
+			svg { width: 1rem; height: 1rem; }
+
+			&:hover { background: $neutral-100; }
+			&:focus-visible { outline: 2px solid $primary-500; }
+		}
+
 		&__unit-text {
 			display: flex;
 			flex-direction: column;
@@ -1029,6 +1109,12 @@
 		&__where { color: $neutral-500; }
 
 		&__journal { flex: 1 1 100%; min-width: 0; }
+
+		&__actions {
+			display: flex;
+			flex-wrap: wrap;
+			gap: $space-2;
+		}
 
 		&__reject {
 			display: flex;

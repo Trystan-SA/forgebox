@@ -1,10 +1,12 @@
 mod approvals;
 pub mod bootlog;
+pub mod claude;
 mod engine;
 #[cfg(test)]
 mod engine_tests;
 mod error;
 mod events;
+pub mod factory;
 mod journal;
 mod ports;
 pub mod skills;

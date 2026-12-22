@@ -5,6 +5,7 @@
 	import Gate from '#lib/components/Gate.svelte';
 	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
 	import Sidebar from '#lib/components/Sidebar.svelte';
+	import ClaudeConnect from '#lib/components/work/ClaudeConnect.svelte';
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import ProjectSwitcher from '#lib/components/work/ProjectSwitcher.svelte';
 	import TopBar from '#lib/components/TopBar.svelte';
@@ -140,6 +141,7 @@
 			</div>
 		</div>
 		<StatusBar />
+		<ClaudeConnect />
 	{/if}
 </div>
 

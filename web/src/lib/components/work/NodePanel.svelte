@@ -53,6 +53,8 @@
 
 	interface Props {
 		target: Target;
+		naming: string | null;
+		onnamed: () => void;
 		skills: Skill[];
 		harnesses: HarnessInfo[];
 		status: Status;
@@ -74,6 +76,8 @@
 
 	let {
 		target,
+		naming,
+		onnamed,
 		skills,
 		harnesses,
 		onreceive,
@@ -181,8 +185,11 @@
 	const identity = $derived(pickOf().id);
 
 	$effect(() => {
-		identity;
-		renaming = false;
+		const opened = identity;
+		untrack(() => {
+			renaming = renamable && naming === opened;
+			if (renaming) onnamed();
+		});
 	});
 
 	function finishRename() {

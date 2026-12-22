@@ -590,3 +590,7 @@ export function rebased(current: Draft, sent: Draft, saved: Draft): Draft {
 		}))
 	};
 }
+
+export function namedByPerson(kind: string): boolean {
+	return kind !== 'workflow';
+}

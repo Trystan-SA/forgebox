@@ -2,6 +2,7 @@ mod agents;
 mod apps;
 mod auth;
 mod automations;
+mod claude;
 mod commands;
 mod factories;
 mod github;
@@ -85,6 +86,18 @@ pub fn api() -> Router<AppState> {
             "/api/v1/projects/{id}/commands/{command}",
             put(commands::revise).delete(commands::remove),
         )
+        .route(
+            "/api/v1/workbench/claude/sign-in",
+            get(claude::status).post(claude::start),
+        )
+        .route(
+            "/api/v1/workbench/claude/sign-in/code",
+            post(claude::finish),
+        )
+        .route(
+            "/api/v1/workbench/claude/token",
+            put(claude::paste).delete(claude::disconnect),
+        )
         .route("/api/v1/units", get(units::list).post(units::create))
         .route(
             "/api/v1/units/{id}",
@@ -94,8 +107,10 @@ pub fn api() -> Router<AppState> {
         )
         .route("/api/v1/units/{id}/take", post(units::take))
         .route("/api/v1/units/{id}/send", post(units::send))
+        .route("/api/v1/units/{id}/relaunch", post(units::relaunch))
         .route("/api/v1/units/{id}/reject", post(units::reject))
         .route("/api/v1/units/{id}/journal", get(units::journal))
+        .route("/api/v1/units/{id}/runs", get(units::runs))
         .route("/api/v1/units/{id}/attachments", get(units::attachments))
         .route(
             "/api/v1/units/{id}/attachments/{attachment_id}",

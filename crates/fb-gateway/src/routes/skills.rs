@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{projects, status_body, units};
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
-use crate::state::{AppState, Caller};
+use crate::state::{AppState, Caller, SignedIn};
 
 const NOT_FOUND: &str = "skill not found";
 const NAME_USED: &str = "skill name already used";
@@ -109,7 +109,7 @@ struct Create {
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     body: Bytes,
 ) -> ApiResult {
     let req: Create = decode_body(&body)?;
@@ -169,7 +169,7 @@ struct Update {
 
 pub(super) async fn update(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -196,7 +196,7 @@ pub(super) async fn update(
 
 pub(super) async fn remove(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
 ) -> ApiResult {
     match state.deps.work.delete_skill(&id, &caller.user_id).await {
@@ -220,7 +220,7 @@ fn shifted(outcome: Shift, refusal: &'static str) -> ApiResult {
 
 pub(super) async fn share(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
 ) -> ApiResult {
     let outcome = state
@@ -234,7 +234,7 @@ pub(super) async fn share(
 
 pub(super) async fn unshare(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
 ) -> ApiResult {
     let outcome = state
@@ -322,7 +322,7 @@ struct Disable {
 
 pub(super) async fn set_unit_skills(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -353,7 +353,7 @@ struct SetLine {
 
 pub(super) async fn set_line_skills(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path((factory_id, automation_id)): Path<(String, String)>,
     body: Bytes,
 ) -> ApiResult {

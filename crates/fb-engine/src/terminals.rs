@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use fb_storage::workbench::Session;
 use fb_workbench::{
-    Activity, Agent, Connections, Kind, Sandbox, State, Terminal, TerminalSize, sign_in_file,
+    Activity, Agent, CLAUDE_TOKEN_VARIABLE, ClaudeTokens, Connections, Kind, Sandbox, State,
+    Terminal, TerminalSize, sign_in_file,
 };
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::time::Instant;
@@ -100,6 +101,7 @@ type Live = Arc<Mutex<HashMap<String, Vec<Entry>>>>;
 pub struct Terminals {
     sandbox: Arc<dyn Sandbox>,
     connections: Arc<dyn Connections>,
+    claude: Option<Arc<dyn ClaudeTokens>>,
     live: Live,
     boot_log: Arc<BootLog>,
     agents: Vec<Agent>,
@@ -112,6 +114,7 @@ impl Terminals {
         Self {
             sandbox,
             connections,
+            claude: None,
             live: Live::default(),
             boot_log: Arc::new(BootLog::new()),
             agents: vec![Agent::Copilot],
@@ -144,6 +147,16 @@ impl Terminals {
         agent: Agent,
         user: &str,
     ) -> Result<Vec<(String, String)>, AttachError> {
+        if agent == Agent::Claude
+            && let Some(claude) = &self.claude
+        {
+            return Ok(claude
+                .token(user)
+                .await?
+                .map(|token| (CLAUDE_TOKEN_VARIABLE.to_owned(), token.expose().to_owned()))
+                .into_iter()
+                .collect());
+        }
         let Some(variable) = agent.token_variable() else {
             return Ok(Vec::new());
         };
@@ -160,7 +173,13 @@ impl Terminals {
         if self.signed_in.lock().await.contains_key(&key) {
             return Ok(true);
         }
-        let connected = match sign_in_file(agent) {
+        let held = match &self.claude {
+            Some(claude) if agent == Agent::Claude => {
+                claude.token(&session.created_by).await?.is_some()
+            }
+            _ => false,
+        };
+        let connected = match sign_in_file(agent).filter(|_| !held) {
             Some(file) => match self
                 .sandbox
                 .exec(&session.sandbox_id, &format!("test -s {file}"))
@@ -177,16 +196,24 @@ impl Terminals {
                     false
                 }
             },
-            None => self
-                .connections
-                .token(agent, &session.created_by)
-                .await?
-                .is_some(),
+            None => {
+                held || self
+                    .connections
+                    .token(agent, &session.created_by)
+                    .await?
+                    .is_some()
+            }
         };
         if connected {
             self.signed_in.lock().await.insert(key, ());
         }
         Ok(connected)
+    }
+
+    #[must_use]
+    pub fn with_claude(mut self, claude: Arc<dyn ClaudeTokens>) -> Self {
+        self.claude = Some(claude);
+        self
     }
 
     #[must_use]
@@ -1045,5 +1072,29 @@ mod tests {
             terminals.open(&session(State::Ready, "box-1"), AGENT).await,
             Err(AttachError::NoConnection)
         ));
+    }
+
+    #[rstest::rstest]
+    #[case::held(Some("sk-ant-oat01-a"), 1)]
+    #[case::not_held(None, 0)]
+    #[tokio::test]
+    async fn a_claude_terminal_gets_the_token_of_its_person_when_there_is_one(
+        #[case] held: Option<&'static str>,
+        #[case] variables: usize,
+    ) {
+        let mut claude = fb_workbench::MockClaudeTokens::new();
+        claude
+            .expect_token()
+            .returning(move |_| Ok(held.map(fb_workbench::Token::new)));
+        let terminals = Terminals::new(
+            Arc::new(MockSandbox::new()),
+            Arc::new(MockConnections::new()),
+        )
+        .with_claude(Arc::new(claude));
+
+        let env = terminals.token_env(Agent::Claude, "ana").await.unwrap();
+
+        assert_eq!(env.len(), variables);
+        assert!(env.iter().all(|(name, _)| name == CLAUDE_TOKEN_VARIABLE));
     }
 }

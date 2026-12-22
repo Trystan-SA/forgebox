@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::http::cause;
-use crate::state::{ANONYMOUS, AppState, Caller};
+use crate::state::{AppState, Caller, PEOPLE_ONLY, SIGN_IN_AGAIN};
 use crate::ws::{CLOSE_AUTH_ERROR, CLOSE_INTERNAL, close, first_token, send, write};
 
 const CLOSE_NORMAL: u16 = 1000;
@@ -50,6 +50,16 @@ async fn user_of(state: &AppState, socket: &mut WebSocket) -> Result<String, Ref
     if token.is_empty() {
         return Err(Refused::new(CLOSE_AUTH_ERROR, "the auth token is empty"));
     }
+    if token.starts_with(fb_tasktoken::PREFIX) {
+        return Err(Refused::new(CLOSE_AUTH_ERROR, PEOPLE_ONLY));
+    }
+    state
+        .deps
+        .accounts
+        .role(&token)
+        .await
+        .map_err(|err| Refused::internal("failed to check the caller", &*err))?
+        .ok_or_else(|| Refused::new(CLOSE_AUTH_ERROR, SIGN_IN_AGAIN))?;
     let caller = Caller::resolve(
         Some(&format!("Bearer {token}")),
         state.deps.task_tokens.as_ref(),
@@ -63,9 +73,6 @@ async fn user_of(state: &AppState, socket: &mut WebSocket) -> Result<String, Ref
         };
         Refused::new(code, err.message)
     })?;
-    if caller.user_id == ANONYMOUS {
-        return Err(Refused::new(CLOSE_AUTH_ERROR, "the caller is anonymous"));
-    }
     Ok(caller.user_id)
 }
 

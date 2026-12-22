@@ -16,7 +16,7 @@ use super::units::visible_unit;
 use crate::http::{ApiError, ApiResult, decode_body, json_response, nullable};
 use crate::ports::WorkbenchApi;
 use crate::preview;
-use crate::state::{AppState, Caller};
+use crate::state::{AppState, Caller, SignedIn};
 
 const UNAVAILABLE: &str = "workbench is not available";
 const NO_SESSION: &str = "no session on this unit of work";
@@ -37,7 +37,7 @@ struct Body<'a> {
     log: String,
 }
 
-fn workbench(state: &AppState) -> Result<&Arc<dyn WorkbenchApi>, ApiError> {
+pub(super) fn workbench(state: &AppState) -> Result<&Arc<dyn WorkbenchApi>, ApiError> {
     state
         .deps
         .workbench
@@ -88,7 +88,7 @@ fn render(
 
 pub(super) async fn start(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(unit_id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -149,7 +149,7 @@ pub(super) async fn get_one(
 
 pub(super) async fn stop(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(unit_id): Path<String>,
 ) -> ApiResult {
     let api = workbench(&state)?;
@@ -170,7 +170,7 @@ pub(super) async fn stop(
 
 pub(super) async fn delete(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(unit_id): Path<String>,
 ) -> ApiResult {
     let api = workbench(&state)?;
@@ -244,7 +244,7 @@ pub(super) async fn terminals(
 
 pub(super) async fn open_terminal(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(unit_id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -281,7 +281,7 @@ pub(super) async fn open_terminal(
 
 pub(super) async fn close_terminal(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path((unit_id, terminal_id)): Path<(String, String)>,
 ) -> ApiResult {
     let (api, _, session) = ready_session(&state, &caller, &unit_id).await?;

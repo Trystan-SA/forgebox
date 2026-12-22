@@ -4,11 +4,13 @@ use std::time::Duration;
 use anyhow::Context;
 use async_trait::async_trait;
 use fb_crypto::SecretBox;
+use fb_engine::claude::ClaudeConnect;
+use fb_engine::factory::{self, Executor};
 use fb_engine::terminals::Terminals;
 use fb_engine::workbench::{Records, Service, Settings, Workbench};
-use fb_storage::{GitHubConnectionStore, PgStore};
+use fb_storage::{ClaudeTokenStore, GitHubConnectionStore, PgStore};
 use fb_vm::{Container, GitCheckout};
-use fb_workbench::{Agent, Connections, Error, Sandbox, Token};
+use fb_workbench::{Agent, ClaudeTokens, Connections, Error, Sandbox, Token};
 use tokio_util::sync::CancellationToken;
 
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
@@ -54,6 +56,56 @@ impl Connections for GitHubConnections {
     }
 }
 
+pub struct SealedClaudeTokens {
+    store: Arc<dyn ClaudeTokenStore>,
+    secret: Arc<SecretBox>,
+}
+
+#[async_trait]
+impl ClaudeTokens for SealedClaudeTokens {
+    async fn token(&self, user_id: &str) -> Result<Option<Token>, Error> {
+        let Some(sealed) = self
+            .store
+            .claude_token(user_id)
+            .await
+            .map_err(|err| Error::Backend(format!("read the Claude token: {err}")))?
+        else {
+            return Ok(None);
+        };
+        let plain = self
+            .secret
+            .decrypt(&sealed)
+            .map_err(|err| Error::Backend(format!("the Claude token cannot be opened: {err}")))?;
+        String::from_utf8(plain)
+            .map(|token| Some(Token::new(token)))
+            .map_err(|err| {
+                Error::Backend(format!(
+                    "the Claude token is not text: {}",
+                    err.utf8_error()
+                ))
+            })
+    }
+
+    async fn save(&self, user_id: &str, token: &Token) -> Result<(), Error> {
+        let sealed = self
+            .secret
+            .encrypt(token.expose().as_bytes())
+            .map_err(|err| Error::Backend(format!("seal the Claude token: {err}")))?;
+        self.store
+            .save_claude_token(user_id, &sealed)
+            .await
+            .map_err(|err| Error::Backend(format!("keep the Claude token: {err}")))
+    }
+
+    async fn forget(&self, user_id: &str) -> Result<(), Error> {
+        self.store
+            .delete_claude_token(user_id)
+            .await
+            .map(drop)
+            .map_err(|err| Error::Backend(format!("remove the Claude token: {err}")))
+    }
+}
+
 pub fn enabled(role: crate::cli::Role, config: &fb_config::Workbench) -> bool {
     role.runs_worker() && config.backend == fb_config::WorkbenchBackend::Container
 }
@@ -65,7 +117,12 @@ pub fn service(
 ) -> anyhow::Result<Arc<Service>> {
     let agents = agents_of(&config.agents)?;
     let sandbox: Arc<dyn Sandbox> = Arc::new(Container::default());
+    let claude: Arc<dyn ClaudeTokens> = Arc::new(SealedClaudeTokens {
+        store: store.clone(),
+        secret: secret.clone(),
+    });
     let connections: Arc<dyn Connections> = Arc::new(GitHubConnections::new(store.clone(), secret));
+    let connect = ClaudeConnect::new(sandbox.clone(), claude.clone(), config.image.clone());
     let workbench = Arc::new(Workbench::new(
         store.clone(),
         Records {
@@ -86,7 +143,9 @@ pub fn service(
     let boot_log = workbench.log();
     Ok(Arc::new(Service {
         workbench,
+        claude: connect,
         terminals: Terminals::new(sandbox.clone(), connections)
+            .with_claude(claude)
             .with_boot_log(boot_log)
             .with_agents(agents),
         store: store.clone(),
@@ -105,6 +164,82 @@ fn agents_of(names: &[String]) -> anyhow::Result<Vec<Agent>> {
         }
     }
     Ok(agents)
+}
+
+const RUNS_AT_ONCE: usize = 2;
+const IDLE: Duration = Duration::from_secs(2);
+const RECOVER_EVERY: Duration = Duration::from_secs(15);
+
+pub fn executor(
+    store: &Arc<PgStore>,
+    secret: Arc<SecretBox>,
+    config: &fb_config::Workbench,
+) -> Arc<Executor> {
+    Arc::new(Executor {
+        runs: store.clone(),
+        journal: store.clone(),
+        units: store.clone(),
+        factories: store.clone(),
+        projects: store.clone(),
+        sandbox: Arc::new(Container::default()),
+        checkout: Arc::new(GitCheckout::default()),
+        connections: Arc::new(GitHubConnections::new(store.clone(), secret.clone())),
+        claude: Arc::new(SealedClaudeTokens {
+            store: store.clone(),
+            secret,
+        }),
+        settings: factory::Settings {
+            image: config.image.clone(),
+            allowed_domains: config.allowed_domains.clone(),
+            run_limit: Duration::from_secs(30 * 60),
+            report_every: Duration::from_secs(5),
+            lost_after: Duration::from_secs(60),
+        },
+    })
+}
+
+pub async fn run_lines(executor: Arc<Executor>, shutdown: CancellationToken) {
+    let mut loops = tokio::task::JoinSet::new();
+    for _ in 0..RUNS_AT_ONCE {
+        loops.spawn(run_loop(executor.clone(), shutdown.clone()));
+    }
+    loops.spawn(recover_loop(executor, shutdown));
+    while let Some(joined) = loops.join_next().await {
+        if let Err(err) = joined {
+            tracing::error!(error = %err, "factory: a loop ended");
+        }
+    }
+}
+
+async fn run_loop(executor: Arc<Executor>, shutdown: CancellationToken) {
+    loop {
+        if shutdown.is_cancelled() {
+            return;
+        }
+        match executor.run_next(&shutdown).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(err) => tracing::error!(error = %err, "factory: store failed"),
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep(IDLE) => {}
+        }
+    }
+}
+
+async fn recover_loop(executor: Arc<Executor>, shutdown: CancellationToken) {
+    let mut tick = tokio::time::interval(RECOVER_EVERY);
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            _ = tick.tick() => {
+                if let Err(err) = executor.recover().await {
+                    tracing::warn!(error = %err, "factory: lost runs not recovered");
+                }
+            }
+        }
+    }
 }
 
 pub async fn reconcile_loop(service: Arc<Service>, shutdown: CancellationToken) {
@@ -173,6 +308,38 @@ mod tests {
 
     fn secret() -> Arc<SecretBox> {
         Arc::new(SecretBox::new(&[3u8; 32]).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_claude_token_is_kept_sealed_and_read_back() {
+        let kept = Arc::new(std::sync::Mutex::new(String::new()));
+        let mut store = fb_storage::MockClaudeTokenStore::new();
+        let written = kept.clone();
+        store
+            .expect_save_claude_token()
+            .returning(move |_, sealed| {
+                *written.lock().unwrap() = sealed.to_owned();
+                Ok(())
+            });
+        let read = kept.clone();
+        store
+            .expect_claude_token()
+            .returning(move |_| Ok(Some(read.lock().unwrap().clone())));
+        let tokens = SealedClaudeTokens {
+            store: Arc::new(store),
+            secret: secret(),
+        };
+
+        tokens
+            .save("ana", &Token::new("sk-ant-oat01-abc"))
+            .await
+            .unwrap();
+
+        assert!(!kept.lock().unwrap().contains("sk-ant"));
+        assert_eq!(
+            tokens.token("ana").await.unwrap().unwrap().expose(),
+            "sk-ant-oat01-abc"
+        );
     }
 
     fn connection(secret: &SecretBox, id: &str, token: &str, at: i64) -> GitHubConnection {
@@ -263,5 +430,39 @@ mod tests {
             err.to_string().starts_with("list the GitHub connections: "),
             "{err}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lines_are_run_and_recovered_until_shutdown() {
+        let mut runs = fb_storage::MockUnitRuns::new();
+        runs.expect_claim_run()
+            .times(RUNS_AT_ONCE..)
+            .returning(|_| Ok(None));
+        runs.expect_lose_runs()
+            .times(1..)
+            .returning(|_, _| Ok(Vec::new()));
+        let executor = Arc::new(Executor {
+            runs: Arc::new(runs),
+            journal: Arc::new(fb_storage::MockUnitJournal::new()),
+            units: Arc::new(fb_storage::MockUnitStore::new()),
+            factories: Arc::new(fb_storage::MockFactoryStore::new()),
+            projects: Arc::new(fb_storage::MockProjectStore::new()),
+            sandbox: Arc::new(fb_workbench::MockSandbox::new()),
+            checkout: Arc::new(fb_workbench::MockCheckout::new()),
+            connections: Arc::new(fb_workbench::MockConnections::new()),
+            claude: Arc::new(fb_workbench::MockClaudeTokens::new()),
+            settings: factory::Settings {
+                image: "img".into(),
+                allowed_domains: Vec::new(),
+                run_limit: Duration::from_secs(60),
+                report_every: Duration::from_secs(5),
+                lost_after: Duration::from_secs(60),
+            },
+        });
+        let shutdown = CancellationToken::new();
+        let running = tokio::spawn(run_lines(executor, shutdown.clone()));
+        tokio::time::sleep(IDLE).await;
+        shutdown.cancel();
+        running.await.unwrap();
     }
 }

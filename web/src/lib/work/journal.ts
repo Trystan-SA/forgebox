@@ -10,10 +10,12 @@ const KIND_LABELS: Record<RecordKind, string> = {
 	state: 'State',
 	thought: 'Thinking',
 	output: 'Output',
+	action: 'Action',
+	result: 'Result',
 	failed: 'Failed'
 };
 
-const RAW: RecordKind[] = ['thought', 'output', 'failed'];
+const RAW: RecordKind[] = ['thought', 'output', 'failed', 'action', 'result'];
 
 export function kindLabel(kind: RecordKind): string {
 	return KIND_LABELS[kind];
@@ -38,7 +40,7 @@ export function detail(record: UnitRecord, factories: Factory[]): string {
 			return from && to ? `${from} → ${to}` : from || to;
 		}
 		default:
-			return line;
+			return line === record.actor ? '' : line;
 	}
 }
 

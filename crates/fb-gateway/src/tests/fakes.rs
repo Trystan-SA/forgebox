@@ -1,3 +1,4 @@
+use fb_engine::claude::ConnectError;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -346,6 +347,7 @@ pub struct WorkState {
     pub units: Vec<Unit>,
     pub handoffs: Vec<Handoff>,
     pub records: Vec<UnitRecord>,
+    pub runs: Vec<fb_storage::UnitRun>,
     pub attachments: Vec<(String, Attachment)>,
     pub factories: Vec<Factory>,
     pub skills: Vec<Skill>,
@@ -482,6 +484,18 @@ impl UnitStore for MemWork {
             self.lock().records.push(record);
         }
         outcome
+    }
+
+    async fn relaunch_unit(&self, id: &str, _user_id: &str) -> fb_storage::Result<Move> {
+        self.change(
+            id,
+            |unit, _| unit.place == Place::Factory && unit.state == Some(UnitState::Stalled),
+            |unit| {
+                unit.state = Some(UnitState::InProgress);
+                unit.reason.clear();
+                None
+            },
+        )
     }
 
     async fn send_unit(
@@ -1334,6 +1348,7 @@ pub struct Options {
 }
 
 pub struct FakeWorkbench {
+    pub claude: Mutex<Option<bool>>,
     pub sessions: Mutex<Vec<fb_storage::workbench::Session>>,
     pub start_error: Mutex<Option<fb_engine::workbench::StartError>>,
     pub started: Mutex<Vec<(String, String, fb_workbench::Agent)>>,
@@ -1354,6 +1369,7 @@ pub struct FakeWorkbench {
 impl Default for FakeWorkbench {
     fn default() -> Self {
         Self {
+            claude: Mutex::default(),
             sessions: Mutex::default(),
             start_error: Mutex::default(),
             started: Mutex::default(),
@@ -1396,6 +1412,35 @@ impl FakeWorkbench {
 
 #[async_trait]
 impl WorkbenchApi for FakeWorkbench {
+    async fn claude_start(&self, _user_id: &str) -> Result<String, ConnectError> {
+        Ok("https://claude.ai/oauth/authorize".into())
+    }
+
+    async fn claude_finish(&self, _user_id: &str, code: &str) -> Result<(), ConnectError> {
+        match code {
+            "" => Err(ConnectError::NoCode),
+            "late" => Err(ConnectError::NoAttempt),
+            _ => Ok(()),
+        }
+    }
+
+    async fn claude_paste(&self, _user_id: &str, token: &str) -> Result<(), ConnectError> {
+        fb_workbench::claude_token(token)
+            .map(drop)
+            .ok_or(ConnectError::NotAToken)
+    }
+
+    async fn claude_disconnect(&self, _user_id: &str) -> Result<(), fb_workbench::Error> {
+        Ok(())
+    }
+
+    async fn claude_signed_in(&self, _user_id: &str) -> Result<bool, fb_workbench::Error> {
+        self.claude
+            .lock()
+            .unwrap()
+            .ok_or_else(|| fb_workbench::Error::Backend("docker is away".into()))
+    }
+
     async fn start(
         &self,
         unit_id: &str,
@@ -1699,6 +1744,43 @@ impl TestApp {
 impl Drop for TestApp {
     fn drop(&mut self) {
         self.shutdown.cancel();
+    }
+}
+
+#[async_trait]
+impl fb_storage::UnitRuns for MemWork {
+    async fn claim_run<'a>(
+        &self,
+        _: Option<&'a str>,
+    ) -> fb_storage::Result<Option<fb_storage::UnitRun>> {
+        Ok(None)
+    }
+
+    async fn report_run(&self, _: &str, _: &fb_storage::Progress) -> fb_storage::Result<bool> {
+        Ok(false)
+    }
+
+    async fn finish_run(
+        &self,
+        _id: &str,
+        _finish: &fb_storage::RunEnd,
+    ) -> fb_storage::Result<Option<fb_storage::UnitRun>> {
+        Ok(None)
+    }
+
+    async fn lose_runs(&self, _: i64, _: &str) -> fb_storage::Result<Vec<fb_storage::UnitRun>> {
+        Ok(Vec::new())
+    }
+
+    async fn list_runs(&self, unit_id: &str) -> fb_storage::Result<Vec<fb_storage::UnitRun>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .runs
+            .iter()
+            .filter(|run| run.unit_id == unit_id)
+            .cloned()
+            .collect())
     }
 }
 

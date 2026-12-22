@@ -1,0 +1,278 @@
+use async_trait::async_trait;
+use fb_workbench::Meter;
+use sqlx::PgConnection;
+use sqlx::postgres::PgRow;
+use uuid::Uuid;
+
+use crate::error::{Error, Result};
+use crate::rows::{get, opt_time, trusted};
+use crate::store::PgStore;
+use crate::unit_journal_pg::{advance_on, transition_on};
+use crate::unit_run::{Progress, RunEnd, RunStatus, Then, UnitRun, UnitRuns};
+use crate::work::UnitState;
+
+const RUN_COLUMNS: &str = "id, unit_id, factory_id, line_id, line_name, model, status, activity, \
+    sandbox_id, turns, tool_calls, input_tokens, cache_read_tokens, cache_write_tokens, \
+    output_tokens, context_tokens, context_window, cost_usd, error, started_at, ended_at";
+
+fn run(row: &PgRow) -> Result<UnitRun> {
+    const C: &str = "scan run";
+    Ok(UnitRun {
+        id: get(row, "id", C)?,
+        unit_id: get(row, "unit_id", C)?,
+        factory_id: get(row, "factory_id", C)?,
+        line_id: get(row, "line_id", C)?,
+        line_name: get(row, "line_name", C)?,
+        model: get(row, "model", C)?,
+        status: RunStatus::parse(&get::<String>(row, "status", C)?)?,
+        activity: get(row, "activity", C)?,
+        sandbox_id: get(row, "sandbox_id", C)?,
+        meter: Meter {
+            turns: get(row, "turns", C)?,
+            tool_calls: get(row, "tool_calls", C)?,
+            input_tokens: get(row, "input_tokens", C)?,
+            cache_read_tokens: get(row, "cache_read_tokens", C)?,
+            cache_write_tokens: get(row, "cache_write_tokens", C)?,
+            output_tokens: get(row, "output_tokens", C)?,
+            context_tokens: get(row, "context_tokens", C)?,
+            context_window: get(row, "context_window", C)?,
+            cost_usd: get(row, "cost_usd", C)?,
+        },
+        error: get(row, "error", C)?,
+        started_at: get(row, "started_at", C)?,
+        ended_at: opt_time(row, "ended_at", C)?,
+    })
+}
+
+const ARRIVAL: &str = "SELECT COALESCE(MAX(j.seq), 0) AS arrival FROM unit_journal j
+     WHERE j.unit_id = u.id
+       AND (j.kind IN ('received', 'sent', 'moved')
+            OR (j.kind = 'state' AND j.to_state = 'in_progress'))";
+
+async fn claim_on(conn: &mut PgConnection, unit_id: Option<&str>) -> Result<Option<UnitRun>> {
+    let sql = format!(
+        "INSERT INTO unit_runs (id, unit_id, factory_id, line_id, line_name, model, arrival,
+                                status, started_at, reported_at)
+         SELECT $1, u.id, u.factory_id, u.line_id, l.name, l.model, a.arrival,
+                'running', NOW(), NOW()
+         FROM units_of_work u
+         JOIN factory_lines l
+           ON l.factory_id = u.factory_id AND l.automation_id = u.line_id
+         CROSS JOIN LATERAL (
+             {ARRIVAL}
+         ) a
+         WHERE u.place = 'factory' AND u.state = 'in_progress'
+           AND l.kind = 'agent' AND l.harness = 'claude_code'
+           AND ($2::text IS NULL OR u.id = $2)
+           AND NOT EXISTS (SELECT 1 FROM unit_runs r WHERE r.unit_id = u.id
+                           AND (r.arrival = a.arrival OR r.status = 'running'))
+         ORDER BY u.updated_at
+         LIMIT 1
+         ON CONFLICT DO NOTHING
+         RETURNING {RUN_COLUMNS}"
+    );
+    let row = sqlx::query(trusted(&sql))
+        .bind(Uuid::new_v4().to_string())
+        .bind(unit_id)
+        .fetch_optional(conn)
+        .await
+        .map_err(Error::query("claim a run"))?;
+    row.as_ref().map(run).transpose()
+}
+
+struct Held {
+    unit_id: String,
+    actor: String,
+    wanted: bool,
+}
+
+async fn holder(conn: &mut PgConnection, run_id: &str) -> Result<Option<Held>> {
+    const C: &str = "read the unit of a run";
+    let locked = sqlx::query(
+        "SELECT u.id FROM units_of_work u JOIN unit_runs r ON r.unit_id = u.id
+         WHERE r.id = $1 AND r.status = 'running' FOR UPDATE OF u",
+    )
+    .bind(run_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(Error::query(C))?;
+    if locked.is_none() {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT u.id AS unit_id, r.line_name,
+                (u.place = 'factory' AND u.state = 'in_progress' AND u.line_id = r.line_id
+                 AND r.arrival = ({ARRIVAL})) AS wanted
+         FROM unit_runs r JOIN units_of_work u ON u.id = r.unit_id
+         WHERE r.id = $1"
+    );
+    let row = sqlx::query(trusted(&sql))
+        .bind(run_id)
+        .fetch_one(conn)
+        .await
+        .map_err(Error::query(C))?;
+    Ok(Some(Held {
+        unit_id: get(&row, "unit_id", C)?,
+        actor: get(&row, "line_name", C)?,
+        wanted: get(&row, "wanted", C)?,
+    }))
+}
+
+async fn follow_on(conn: &mut PgConnection, held: &Held, then: &Then) -> Result<Option<UnitRun>> {
+    let (id, actor) = (held.unit_id.as_str(), held.actor.as_str());
+    match then {
+        Then::Nothing => {}
+        Then::Run(line) => {
+            if advance_on(conn, id, line, actor).await?.is_some() {
+                return claim_on(conn, Some(id)).await;
+            }
+        }
+        Then::MoveAndWait(line, reason) => {
+            if advance_on(conn, id, line, actor).await?.is_some() {
+                transition_on(conn, id, actor, UnitState::Waiting, reason).await?;
+            }
+        }
+        Then::Wait(reason) => {
+            transition_on(conn, id, actor, UnitState::Waiting, reason).await?;
+        }
+        Then::Stall(cause) => {
+            transition_on(conn, id, actor, UnitState::Stalled, cause).await?;
+        }
+    }
+    Ok(None)
+}
+
+#[async_trait]
+impl UnitRuns for PgStore {
+    async fn claim_run<'a>(&self, unit_id: Option<&'a str>) -> Result<Option<UnitRun>> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(Error::query("claim a run"))?;
+        claim_on(&mut conn, unit_id).await
+    }
+
+    async fn report_run(&self, id: &str, progress: &Progress) -> Result<bool> {
+        let meter = &progress.meter;
+        let sql = format!(
+            "UPDATE unit_runs r SET
+                 model = CASE WHEN $2 = '' THEN r.model ELSE $2 END,
+                 activity = $3, sandbox_id = $4, turns = $5, tool_calls = $6,
+                 input_tokens = $7, cache_read_tokens = $8, cache_write_tokens = $9,
+                 output_tokens = $10, context_tokens = $11, context_window = $12,
+                 cost_usd = $13, reported_at = NOW()
+             FROM units_of_work u
+             WHERE r.id = $1 AND r.status = 'running' AND u.id = r.unit_id
+               AND u.place = 'factory' AND u.state = 'in_progress' AND u.line_id = r.line_id
+               AND r.arrival = ({ARRIVAL})"
+        );
+        let done = sqlx::query(trusted(&sql))
+            .bind(id)
+            .bind(&progress.model)
+            .bind(&progress.activity)
+            .bind(&progress.sandbox_id)
+            .bind(meter.turns)
+            .bind(meter.tool_calls)
+            .bind(meter.input_tokens)
+            .bind(meter.cache_read_tokens)
+            .bind(meter.cache_write_tokens)
+            .bind(meter.output_tokens)
+            .bind(meter.context_tokens)
+            .bind(meter.context_window)
+            .bind(meter.cost_usd)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::query("report a run"))?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn finish_run(&self, id: &str, finish: &RunEnd) -> Result<Option<UnitRun>> {
+        const C: &str = "finish a run";
+        let mut tx = self.pool.begin().await.map_err(Error::query(C))?;
+        let held = holder(&mut tx, id).await?;
+        let status = match &held {
+            Some(held) if held.wanted => finish.status,
+            _ => RunStatus::Stopped,
+        };
+        let meter = &finish.meter;
+        let done = sqlx::query(
+            "UPDATE unit_runs SET
+                 status = $2, error = $3, activity = '', turns = $4, tool_calls = $5,
+                 input_tokens = $6, cache_read_tokens = $7, cache_write_tokens = $8,
+                 output_tokens = $9, context_tokens = $10, context_window = $11,
+                 cost_usd = $12, ended_at = NOW()
+             WHERE id = $1 AND status = 'running'",
+        )
+        .bind(id)
+        .bind(status.as_str())
+        .bind(&finish.error)
+        .bind(meter.turns)
+        .bind(meter.tool_calls)
+        .bind(meter.input_tokens)
+        .bind(meter.cache_read_tokens)
+        .bind(meter.cache_write_tokens)
+        .bind(meter.output_tokens)
+        .bind(meter.context_tokens)
+        .bind(meter.context_window)
+        .bind(meter.cost_usd)
+        .execute(&mut *tx)
+        .await
+        .map_err(Error::query(C))?;
+        let next = match held {
+            Some(held) if held.wanted && done.rows_affected() == 1 => {
+                follow_on(&mut tx, &held, &finish.then).await?
+            }
+            _ => None,
+        };
+        tx.commit().await.map_err(Error::query(C))?;
+        Ok(next)
+    }
+
+    async fn lose_runs(&self, unreported_secs: i64, error: &str) -> Result<Vec<UnitRun>> {
+        const C: &str = "find lost runs";
+        let stale = "status = 'running'
+               AND reported_at < NOW() - make_interval(secs => $1::double precision)";
+        let find = format!("SELECT id FROM unit_runs WHERE {stale}");
+        let ids: Vec<String> = sqlx::query_scalar(trusted(&find))
+            .bind(unreported_secs)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::query(C))?;
+        let lose = format!(
+            "UPDATE unit_runs SET status = 'failed', error = $3, activity = '', ended_at = NOW()
+             WHERE {stale} AND id = $2 RETURNING {RUN_COLUMNS}"
+        );
+        let mut lost = Vec::new();
+        for id in ids {
+            let mut tx = self.pool.begin().await.map_err(Error::query(C))?;
+            let held = holder(&mut tx, &id).await?;
+            let row = sqlx::query(trusted(&lose))
+                .bind(unreported_secs)
+                .bind(&id)
+                .bind(error)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(Error::query(C))?;
+            let Some(row) = row else { continue };
+            lost.push(run(&row)?);
+            if let Some(held) = held.filter(|held| held.wanted) {
+                follow_on(&mut tx, &held, &Then::Stall(error.to_owned())).await?;
+            }
+            tx.commit().await.map_err(Error::query(C))?;
+        }
+        Ok(lost)
+    }
+
+    async fn list_runs(&self, unit_id: &str) -> Result<Vec<UnitRun>> {
+        let sql = format!(
+            "SELECT {RUN_COLUMNS} FROM unit_runs WHERE unit_id = $1 ORDER BY arrival, started_at"
+        );
+        let rows = sqlx::query(trusted(&sql))
+            .bind(unit_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::query("list runs"))?;
+        rows.iter().map(run).collect()
+    }
+}

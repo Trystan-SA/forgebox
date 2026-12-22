@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Unit } from '#lib/api/types';
@@ -7,7 +7,9 @@
 	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
 	import SessionPanel from '#lib/components/work/SessionPanel.svelte';
 	import UnitRow from '#lib/components/work/UnitRow.svelte';
+	import { unitStatus } from '#lib/work/session';
 	import {
+		addTerminal,
 		forgetSessions,
 		loadSession,
 		removeWorker,

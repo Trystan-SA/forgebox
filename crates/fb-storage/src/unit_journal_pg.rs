@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use sqlx::PgConnection;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
@@ -117,36 +118,12 @@ impl UnitJournal for PgStore {
     }
 
     async fn advance_unit(&self, id: &str, line_id: &str, actor: &str) -> Result<Move> {
-        let sql = format!(
-            "WITH prev AS (
-                 SELECT id, COALESCE(line_id, '') AS was_line FROM units_of_work
-                 WHERE id = $1 AND place = 'factory' AND state = 'in_progress'
-                   AND COALESCE(line_id, '') <> $2
-                   AND EXISTS (SELECT 1 FROM factory_lines l
-                               WHERE l.factory_id = units_of_work.factory_id
-                                 AND l.automation_id = $2)
-                 FOR UPDATE
-             ), moved AS (
-                 UPDATE units_of_work
-                 SET line_id = $2, node_id = '', updated_at = NOW()
-                 WHERE id IN (SELECT id FROM prev)
-                 RETURNING {UNIT_COLUMNS}
-             ), journal AS (
-                 INSERT INTO unit_journal ({JOURNAL_COLUMNS})
-                 SELECT $4, moved.id, NOW(), 'moved', $3, moved.factory_id, moved.line_id,
-                        moved.node_id, prev.was_line, 'in_progress', 'in_progress', ''
-                 FROM moved JOIN prev ON prev.id = moved.id
-             )
-             SELECT {UNIT_COLUMNS} FROM moved"
-        );
-        let row = sqlx::query(trusted(&sql))
-            .bind(id)
-            .bind(line_id)
-            .bind(actor)
-            .bind(Uuid::new_v4().to_string())
-            .fetch_optional(&self.pool)
+        let mut conn = self
+            .pool
+            .acquire()
             .await
             .map_err(Error::query("advance unit of work"))?;
+        let row = advance_on(&mut conn, id, line_id, actor).await?;
         self.settle(id, row).await
     }
 
@@ -157,39 +134,12 @@ impl UnitJournal for PgStore {
         next: UnitState,
         reason: &str,
     ) -> Result<Move> {
-        let sources: Vec<String> = UnitState::sources_of(next)
-            .into_iter()
-            .map(|state| state.as_str().to_owned())
-            .collect();
-        let sql = format!(
-            "WITH prev AS (
-                 SELECT id, state AS was_state FROM units_of_work
-                 WHERE id = $1 AND place = 'factory' AND state = ANY($2)
-                 FOR UPDATE
-             ), moved AS (
-                 UPDATE units_of_work
-                 SET state = $3, reason = $4, updated_at = NOW()
-                 WHERE id IN (SELECT id FROM prev)
-                 RETURNING {UNIT_COLUMNS}
-             ), journal AS (
-                 INSERT INTO unit_journal ({JOURNAL_COLUMNS})
-                 SELECT $6, moved.id, NOW(), $7, $5, moved.factory_id, moved.line_id,
-                        moved.node_id, '', prev.was_state, moved.state, $4
-                 FROM moved JOIN prev ON prev.id = moved.id
-             )
-             SELECT {UNIT_COLUMNS} FROM moved"
-        );
-        let row = sqlx::query(trusted(&sql))
-            .bind(id)
-            .bind(&sources)
-            .bind(next.as_str())
-            .bind(reason)
-            .bind(actor)
-            .bind(Uuid::new_v4().to_string())
-            .bind(Kind::of_transition(next).as_str())
-            .fetch_optional(&self.pool)
+        let mut conn = self
+            .pool
+            .acquire()
             .await
             .map_err(Error::query("change state of unit of work"))?;
+        let row = transition_on(&mut conn, id, actor, next, reason).await?;
         self.settle(id, row).await
     }
 
@@ -220,4 +170,84 @@ impl UnitJournal for PgStore {
             .map_err(Error::query("write journal note"))?;
         row.as_ref().map(record).transpose()
     }
+}
+
+pub(crate) async fn advance_on(
+    conn: &mut PgConnection,
+    id: &str,
+    line_id: &str,
+    actor: &str,
+) -> Result<Option<PgRow>> {
+    let sql = format!(
+        "WITH prev AS (
+             SELECT id, COALESCE(line_id, '') AS was_line FROM units_of_work
+             WHERE id = $1 AND place = 'factory' AND state = 'in_progress'
+               AND COALESCE(line_id, '') <> $2
+               AND EXISTS (SELECT 1 FROM factory_lines l
+                           WHERE l.factory_id = units_of_work.factory_id
+                             AND l.automation_id = $2)
+             FOR UPDATE
+         ), moved AS (
+             UPDATE units_of_work
+             SET line_id = $2, node_id = '', updated_at = NOW()
+             WHERE id IN (SELECT id FROM prev)
+             RETURNING {UNIT_COLUMNS}
+         ), journal AS (
+             INSERT INTO unit_journal ({JOURNAL_COLUMNS})
+             SELECT $4, moved.id, NOW(), 'moved', $3, moved.factory_id, moved.line_id,
+                    moved.node_id, prev.was_line, 'in_progress', 'in_progress', ''
+             FROM moved JOIN prev ON prev.id = moved.id
+         )
+         SELECT {UNIT_COLUMNS} FROM moved"
+    );
+    sqlx::query(trusted(&sql))
+        .bind(id)
+        .bind(line_id)
+        .bind(actor)
+        .bind(Uuid::new_v4().to_string())
+        .fetch_optional(conn)
+        .await
+        .map_err(Error::query("advance unit of work"))
+}
+
+pub(crate) async fn transition_on(
+    conn: &mut PgConnection,
+    id: &str,
+    actor: &str,
+    next: UnitState,
+    reason: &str,
+) -> Result<Option<PgRow>> {
+    let sources: Vec<String> = UnitState::sources_of(next)
+        .into_iter()
+        .map(|state| state.as_str().to_owned())
+        .collect();
+    let sql = format!(
+        "WITH prev AS (
+             SELECT id, state AS was_state FROM units_of_work
+             WHERE id = $1 AND place = 'factory' AND state = ANY($2)
+             FOR UPDATE
+         ), moved AS (
+             UPDATE units_of_work
+             SET state = $3, reason = $4, updated_at = NOW()
+             WHERE id IN (SELECT id FROM prev)
+             RETURNING {UNIT_COLUMNS}
+         ), journal AS (
+             INSERT INTO unit_journal ({JOURNAL_COLUMNS})
+             SELECT $6, moved.id, NOW(), $7, $5, moved.factory_id, moved.line_id,
+                    moved.node_id, '', prev.was_state, moved.state, $4
+             FROM moved JOIN prev ON prev.id = moved.id
+         )
+         SELECT {UNIT_COLUMNS} FROM moved"
+    );
+    sqlx::query(trusted(&sql))
+        .bind(id)
+        .bind(&sources)
+        .bind(next.as_str())
+        .bind(reason)
+        .bind(actor)
+        .bind(Uuid::new_v4().to_string())
+        .bind(Kind::of_transition(next).as_str())
+        .fetch_optional(conn)
+        .await
+        .map_err(Error::query("change state of unit of work"))
 }

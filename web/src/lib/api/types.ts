@@ -315,7 +315,34 @@ export type RecordKind =
 	| 'state'
 	| 'thought'
 	| 'output'
-	| 'failed';
+	| 'failed'
+	| 'action'
+	| 'result';
+
+export type RunStatus = 'running' | 'succeeded' | 'failed' | 'stopped';
+
+export interface UnitRun {
+	id: string;
+	unit_id: string;
+	factory_id: string;
+	line_id: string;
+	line_name: string;
+	model: string;
+	status: RunStatus;
+	activity: string;
+	turns: number;
+	tool_calls: number;
+	input_tokens: number;
+	cache_read_tokens: number;
+	cache_write_tokens: number;
+	output_tokens: number;
+	context_tokens: number;
+	context_window: number;
+	cost_usd: number | null;
+	error: string;
+	started_at: string;
+	ended_at: string | null;
+}
 
 export interface UnitRecord {
 	id: string;

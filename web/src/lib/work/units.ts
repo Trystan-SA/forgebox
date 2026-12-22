@@ -20,6 +20,10 @@ export function canTake(unit: Unit): boolean {
 	return unit.place === 'factory' && TAKEABLE.includes(unit.state);
 }
 
+export function canRelaunch(unit: Unit): boolean {
+	return unit.place === 'factory' && unit.state === 'stalled';
+}
+
 export function canReject(unit: Unit): boolean {
 	return unit.place === 'factory' && unit.state === 'in_progress';
 }
@@ -50,6 +54,19 @@ export function stations(factory: Factory, units: Unit[]): Station[] {
 		units: inFactory.filter((u) => u.line_id === line.automation_id)
 	}));
 	return lines;
+}
+
+const NEEDS_PERSON: UnitState[] = ['waiting', 'stalled'];
+
+export function onFloor(all: Station[]): Station[] {
+	return all.map((s) => ({ ...s, units: s.units.filter((u) => !NEEDS_PERSON.includes(u.state)) }));
+}
+
+export function attention(all: Station[]): Unit[] {
+	return all
+		.flatMap((s) => s.units)
+		.filter((u) => NEEDS_PERSON.includes(u.state))
+		.sort((a, b) => a.updated_at.localeCompare(b.updated_at));
 }
 
 export function isWorking(station: Station): boolean {

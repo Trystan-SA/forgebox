@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Factory, RecordKind, UnitRecord } from '#lib/api/types';
-import { detail, elapsed, formatAt, isRaw, kindLabel } from './journal';
+import { detail, elapsed, formatAt, isLarge, isRaw, kindLabel, preview, rows } from './journal';
 
 const factories = [
 	{
@@ -77,5 +77,94 @@ describe('journal', () => {
 		['2026-12-07T16:00:05Z', '2026-12-07T16:00:00Z', '+0 ms']
 	])('measures the time from %s to %s as %s', (from, to, label) => {
 		expect(elapsed(from, to)).toBe(label);
+	});
+});
+
+describe('what an agent does', () => {
+	it('does not repeat the line that is also the actor', () => {
+		expect(detail(record({ kind: 'action', actor: 'Code' }), factories)).toBe('');
+		expect(detail(record({ kind: 'received', actor: 'Manual (manual)' }), factories)).toBe('Code');
+	});
+
+	it.each([
+		['action', 'Action', true],
+		['result', 'Result', true]
+	] as const)('names %s and keeps it as written', (kind, label, raw) => {
+		expect(kindLabel(kind)).toBe(label);
+		expect(isRaw(kind)).toBe(raw);
+	});
+});
+
+describe('rows of the journal', () => {
+	const list = (...items: [RecordKind, string, string?][]) =>
+		rows(
+			items.map(([kind, text, at], i) =>
+				record({ id: `r${i}`, kind, text, actor: 'Code', ...(at ? { at } : {}) })
+			),
+			factories,
+			'UTC'
+		);
+
+	it('joins a result to the action it directly follows', () => {
+		const [row, ...others] = list(['action', 'Bash: ls -la\nwc'], ['result', 'a\nb']);
+		expect(others).toEqual([]);
+		expect(row.action).toEqual({
+			tool: 'Bash',
+			target: 'ls -la\nwc',
+			result: 'a\nb',
+			outcome: '2 lines',
+			failed: false
+		});
+	});
+
+	it.each([
+		['Error: no such file', 'Failed', true],
+		['ok', '1 line', false]
+	])('reads the result %j as %s', (text, outcome, failed) => {
+		expect(list(['action', 'Read: a'], ['result', text])[0].action).toMatchObject({ outcome, failed });
+	});
+
+	it('gives an unanswered action no outcome', () => {
+		expect(list(['action', 'Read: a'])[0].action).toMatchObject({ result: null, outcome: '' });
+	});
+
+	it('does not guess which of two waiting actions a result answers', () => {
+		const out = list(['action', 'Read: a'], ['action', 'Read: b'], ['result', '1'], ['result', '2']);
+		expect(out.map((r) => r.record.kind)).toEqual(['action', 'action', 'result', 'result']);
+		expect(out.map((r) => r.action?.result ?? null)).toEqual([null, null, null, null]);
+	});
+
+	it('joins again once the agent has spoken', () => {
+		const out = list(['action', 'Task: x'], ['thought', 't'], ['action', 'Read: a'], ['result', '1']);
+		expect(out).toHaveLength(3);
+		expect(out[2].action?.result).toBe('1');
+	});
+
+	it('writes a date once a day', () => {
+		const out = list(
+			['output', 'a', '2026-12-07T16:00:00Z'],
+			['output', 'b', '2026-12-07T17:00:00Z'],
+			['output', 'c', '2026-12-08T09:00:00Z']
+		);
+		expect(out.map((r) => r.day)).toEqual(['2026-12-07', '', '2026-12-08']);
+		expect(out.map((r) => r.time)).toEqual(['16:00:00', '17:00:00', '09:00:00']);
+	});
+
+	it('writes the line and actor of an agent only when they change', () => {
+		const out = list(['thought', 'a'], ['output', 'b'], ['state', '']);
+		expect(out.map((r) => r.who)).toEqual(['Code', '', 'Code']);
+	});
+
+	it.each([
+		['short', false],
+		['1\n2\n3\n4\n5\n6', false],
+		['1\n2\n3\n4\n5\n6\n7', true],
+		['x'.repeat(401), true]
+	])('knows a large text: %j', (text, large) => {
+		expect(isLarge(text)).toBe(large);
+	});
+
+	it('previews the first line with words', () => {
+		expect(preview('\n  \ndiff --git a b\nx')).toBe('diff --git a b');
 	});
 });

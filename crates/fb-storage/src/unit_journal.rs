@@ -18,6 +18,8 @@ pub enum Kind {
     Moved,
     State,
     Thought,
+    Action,
+    Result,
     Output,
     Failed,
 }
@@ -33,6 +35,8 @@ impl Kind {
             Self::Moved => "moved",
             Self::State => "state",
             Self::Thought => "thought",
+            Self::Action => "action",
+            Self::Result => "result",
             Self::Output => "output",
             Self::Failed => "failed",
         }
@@ -47,6 +51,8 @@ impl Kind {
             "moved" => Self::Moved,
             "state" => Self::State,
             "thought" => Self::Thought,
+            "action" => Self::Action,
+            "result" => Self::Result,
             "output" => Self::Output,
             "failed" => Self::Failed,
             other => {
@@ -71,6 +77,8 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Note {
     Thought,
+    Action,
+    Result,
     Output,
 }
 
@@ -79,6 +87,8 @@ impl Note {
     pub fn kind(self) -> Kind {
         match self {
             Self::Thought => Kind::Thought,
+            Self::Action => Kind::Action,
+            Self::Result => Kind::Result,
             Self::Output => Kind::Output,
         }
     }
@@ -208,6 +218,8 @@ mod tests {
     #[case(Kind::State, "state")]
     #[case(Kind::Thought, "thought")]
     #[case(Kind::Output, "output")]
+    #[case(Kind::Action, "action")]
+    #[case(Kind::Result, "result")]
     #[case(Kind::Failed, "failed")]
     fn a_kind_round_trips_its_name(#[case] kind: Kind, #[case] name: &str) {
         assert_eq!(kind.as_str(), name);
@@ -232,6 +244,8 @@ mod tests {
 
     #[rstest]
     #[case(Note::Thought, Kind::Thought)]
+    #[case(Note::Action, Kind::Action)]
+    #[case(Note::Result, Kind::Result)]
     #[case(Note::Output, Kind::Output)]
     fn a_note_is_written_as_its_kind(#[case] note: Note, #[case] kind: Kind) {
         assert_eq!(note.kind(), kind);

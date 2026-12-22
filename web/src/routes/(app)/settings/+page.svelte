@@ -7,7 +7,9 @@
 	import { userRole } from '#lib/stores/auth';
 	import GitHubAccount from '#lib/components/work/GitHubAccount.svelte';
 	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
-	import { deleteProvider } from '#lib/api/client';
+	import { deleteProvider, disconnectClaude } from '#lib/api/client';
+	import { claudeDialog, claudeStore, refreshClaude } from '#lib/stores/claude.svelte';
+	import { connectionText } from '#lib/work/claude';
 	import type { Provider } from '#lib/api/types';
 	import { providerLabel } from '#lib/utils/providerLabels';
 	import { forgetProvider, providersStore, refreshProviders } from '#lib/stores/providers.svelte';
@@ -35,7 +37,22 @@
 	let busyProviderId = $state<string | null>(null);
 	let pendingDelete = $state<Provider | null>(null);
 
+	let disconnecting = $state(false);
+
+	async function disconnect() {
+		disconnecting = true;
+		try {
+			await disconnectClaude();
+			await refreshClaude();
+		} catch (err) {
+			pushToast(failureMessage('Claude not disconnected', err), 'error', 8000);
+		} finally {
+			disconnecting = false;
+		}
+	}
+
 	onMount(() => {
+		void refreshClaude();
 		void refreshProviders();
 	});
 
@@ -141,6 +158,19 @@
 				<div class="settings-row">
 					<span class="settings-row__label">Notifications</span>
 					<span class="settings-row__value">Enabled</span>
+				</div>
+				<div class="settings-row">
+					<span class="settings-row__label">Claude</span>
+					<span class="settings-row__account">
+						<span class="settings-row__value">{connectionText(claudeStore)}</span>
+						{#if claudeStore.error}
+							<button type="button" class="btn-secondary" onclick={() => refreshClaude()}>Retry</button>
+						{:else if claudeStore.signedIn}
+							<button type="button" class="btn-ghost" disabled={disconnecting} onclick={disconnect}>Disconnect</button>
+						{:else if claudeStore.signedIn === false}
+							<button type="button" class="btn-secondary" onclick={() => (claudeDialog.open = true)}>Connect</button>
+						{/if}
+					</span>
 				</div>
 			</div>
 		</div>
@@ -365,6 +395,12 @@
 			font-size: $text-sm;
 			color: $neutral-500;
 		}
+	}
+
+	.settings-row__account {
+		display: flex;
+		align-items: center;
+		gap: $space-3;
 	}
 
 	.settings-card { @include card; }

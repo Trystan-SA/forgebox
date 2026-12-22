@@ -67,7 +67,10 @@ fn unit(holder: &str) -> Unit {
     }
 }
 
-fn app_of(workbench: Option<Arc<FakeWorkbench>>, commands: Vec<ProjectCommand>) -> TestApp {
+pub(super) fn app_of(
+    workbench: Option<Arc<FakeWorkbench>>,
+    commands: Vec<ProjectCommand>,
+) -> TestApp {
     let app = TestApp::with(Options {
         workbench: workbench.map(|w| w as Arc<dyn crate::ports::WorkbenchApi>),
         ..Options::default()
@@ -81,7 +84,7 @@ fn app_of(workbench: Option<Arc<FakeWorkbench>>, commands: Vec<ProjectCommand>) 
     app
 }
 
-fn worker(state: State) -> Arc<FakeWorkbench> {
+pub(super) fn worker(state: State) -> Arc<FakeWorkbench> {
     let mut session = Session::starting("s1", "u1", Agent::Copilot, ME, Utc::now());
     session.state = state;
     session.step = state.step();
@@ -424,4 +427,40 @@ async fn without_a_workbench_commands_are_kept_but_not_run() {
     assert_eq!(listed.status, StatusCode::OK);
     let reply = call(&app, Method::POST, RUN, None).await;
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+const SIGN_IN: &str = "/api/v1/workbench/claude/sign-in";
+
+#[rstest]
+#[case(true)]
+#[case(false)]
+#[tokio::test]
+async fn a_person_reads_whether_they_are_signed_in_to_claude(#[case] held: bool) {
+    let fake = worker(State::Ready);
+    *fake.claude.lock().unwrap() = Some(held);
+    let app = app_of(Some(fake), Vec::new());
+    let reply = call(&app, Method::GET, SIGN_IN, None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json(), serde_json::json!({ "signed_in": held }));
+}
+
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_read_is_an_error() {
+    let app = app_of(Some(worker(State::Ready)), Vec::new());
+    let reply = call(&app, Method::GET, SIGN_IN, None).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn without_a_workbench_there_is_no_sign_in_to_read() {
+    let app = app_of(None, Vec::new());
+    let reply = call(&app, Method::GET, SIGN_IN, None).await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn an_anonymous_caller_reads_no_sign_in() {
+    let app = app_of(Some(worker(State::Ready)), Vec::new());
+    let reply = app.get(SIGN_IN).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }

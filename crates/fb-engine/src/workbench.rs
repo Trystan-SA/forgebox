@@ -12,6 +12,7 @@ use fb_workbench::{
 use uuid::Uuid;
 
 use crate::bootlog::BootLog;
+use crate::claude::ClaudeConnect;
 use crate::skills;
 
 const PORT_POLL: Duration = Duration::from_millis(500);
@@ -78,6 +79,7 @@ pub enum StopError {
 }
 
 pub struct Service {
+    pub claude: ClaudeConnect,
     pub workbench: Arc<Workbench>,
     pub terminals: crate::terminals::Terminals,
     pub store: Arc<dyn fb_storage::workbench::Store>,
@@ -1299,6 +1301,15 @@ mod tests {
         async fn spawn(&self, _: &str, _: &str) -> Result<(), WbError> {
             Ok(())
         }
+        async fn stream(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[(String, String)],
+        ) -> Result<Box<dyn fb_workbench::Lines>, WbError> {
+            Err(WbError::Backend("unused".into()))
+        }
         async fn port_open(&self, _: &str, _: u16) -> Result<bool, WbError> {
             Ok(false)
         }
@@ -1916,6 +1927,11 @@ mod tests {
             settings(),
         );
         Service {
+            claude: ClaudeConnect::new(
+                Arc::clone(&sandbox),
+                Arc::new(fb_workbench::MockClaudeTokens::new()),
+                "img".into(),
+            ),
             workbench: Arc::new(workbench),
             terminals: Terminals::new(Arc::clone(&sandbox), Arc::new(connected())),
             store,

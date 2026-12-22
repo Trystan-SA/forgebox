@@ -1,5 +1,6 @@
 mod approvals;
 pub mod bootlog;
+pub mod claude;
 mod engine;
 #[cfg(test)]
 mod engine_tests;

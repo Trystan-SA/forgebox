@@ -419,6 +419,11 @@ pub const MIGRATIONS: &[&str] = &[
 			created_by TEXT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL
 		)",
+    "CREATE TABLE IF NOT EXISTS claude_tokens (
+			user_id TEXT PRIMARY KEY,
+			token_sealed TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL
+		)",
     "CREATE TABLE IF NOT EXISTS workbench_sessions (
 			id TEXT PRIMARY KEY,
 			unit_id TEXT NOT NULL REFERENCES units_of_work(id),
@@ -652,6 +657,7 @@ mod tests {
             "unit_disabled_skills",
             "project_commands",
             "unit_runs",
+            "claude_tokens",
         ];
         for table in tables {
             let needle = format!("CREATE TABLE IF NOT EXISTS {table} (");

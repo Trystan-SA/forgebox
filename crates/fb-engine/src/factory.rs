@@ -6,8 +6,8 @@ use fb_storage::{
     RunStatus, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
 };
 use fb_workbench::{
-    Agent, Checked, Checkout, Connections, Entry, Plan, Sandbox, SandboxSpec, Token, Transcript,
-    Verdict, agent_home, headless_command, reason,
+    Agent, CLAUDE_TOKEN_VARIABLE, Checked, Checkout, ClaudeTokens, Connections, Entry, Plan,
+    Sandbox, SandboxSpec, Token, Transcript, Verdict, headless_command, reason,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -30,9 +30,14 @@ pub struct Executor {
     pub sandbox: Arc<dyn Sandbox>,
     pub checkout: Arc<dyn Checkout>,
     pub connections: Arc<dyn Connections>,
+    pub claude: Arc<dyn ClaudeTokens>,
     pub settings: Settings,
 }
 
+const RECONNECT: &str = "Connect Claude again, then take this unit and send it again";
+const NO_CLAUDE: &str =
+    "Claude is not connected: connect Claude, then take this unit and send it again";
+const REDACTED: &str = "[Claude token]";
 const LOST: &str = "the worker running it was lost";
 const LAST_LINE: &str = "The last line has finished";
 const SEVERAL: &str = "Several lines follow, which cannot run together yet";
@@ -87,16 +92,15 @@ fn prompt(line: &Line, unit: &Unit, previous: &str) -> String {
 }
 
 fn explained(why: String) -> String {
-    if why.starts_with("Not logged in") {
-        format!(
-            "{why}. Sign in to Claude in a workbench terminal, then take this unit and send it again"
-        )
+    if why.starts_with("Not logged in") || why.contains("authentication_error") {
+        format!("{why}. {RECONNECT}")
     } else {
         why
     }
 }
 
 struct Job {
+    claude: Token,
     unit: Unit,
     line: Line,
     lines: Vec<Line>,
@@ -230,7 +234,7 @@ impl Executor {
             .await
             .map_err(|err| format!("reading the GitHub connection failed: {err}"))?
             .ok_or("no GitHub connection: connect GitHub in Settings, under GitHub")?;
-        let secrets = [token.expose()];
+        let secrets = [token.expose(), job.claude.expose()];
         let clean = |text: String| reason(&text, &secrets);
         let sandbox = match &chain.sandbox {
             Some(sandbox) => sandbox.clone(),
@@ -280,7 +284,18 @@ impl Executor {
             .find(|line| line.automation_id == run.line_id)
             .cloned()
             .ok_or("line not found")?;
-        Ok(Job { unit, line, lines })
+        let claude = self
+            .claude
+            .token(&unit.created_by)
+            .await
+            .map_err(|err| format!("reading the Claude token failed: {err}"))?
+            .ok_or(NO_CLAUDE)?;
+        Ok(Job {
+            claude,
+            unit,
+            line,
+            lines,
+        })
     }
 
     async fn prepare(
@@ -307,9 +322,7 @@ impl Executor {
                 .map(|domain| (*domain).to_owned())
                 .chain(self.settings.allowed_domains.iter().cloned())
                 .collect(),
-            agent_homes: agent_home(Agent::Claude, &job.unit.created_by)
-                .into_iter()
-                .collect(),
+            agent_homes: Vec::new(),
         };
         let sandbox = self.sandbox.create(&spec).await.map_err(text)?;
         chain.sandbox = Some(sandbox.clone());
@@ -358,6 +371,10 @@ impl Executor {
                 sandbox,
                 &headless_command(&job.line.model),
                 &prompt(&job.line, &job.unit, previous),
+                &[(
+                    CLAUDE_TOKEN_VARIABLE.to_owned(),
+                    job.claude.expose().to_owned(),
+                )],
             )
             .await
             .map_err(text)?;
@@ -387,7 +404,9 @@ impl Executor {
         }
         let end = lines.finish().await.map_err(text)?;
         match transcript.verdict {
-            Some(Verdict::Answered(answer)) if end.success => Ok(answer),
+            Some(Verdict::Answered(answer)) if end.success => {
+                Ok(answer.replace(job.claude.expose(), REDACTED))
+            }
             Some(Verdict::Failed(why)) => Err(explained(why)),
             _ => Err(format!(
                 "the agent ended without saying it succeeded: {}",
@@ -397,8 +416,9 @@ impl Executor {
     }
 
     async fn record(&self, job: &Job, note: Note, text: &str) -> Result<(), String> {
+        let text = text.replace(job.claude.expose(), REDACTED);
         self.journal
-            .note_unit(&job.unit.id, &job.line.name, note, &bounded(text))
+            .note_unit(&job.unit.id, &job.line.name, note, &bounded(&text))
             .await
             .map(drop)
             .map_err(said("writing the journal failed"))
@@ -487,6 +507,7 @@ mod tests {
         output: Vec<&'static str>,
         wanted: bool,
         journal_fails: bool,
+        claude: bool,
     }
 
     impl Default for World {
@@ -496,8 +517,17 @@ mod tests {
                 output: vec![THINKING, ANSWER],
                 wanted: true,
                 journal_fails: false,
+                claude: true,
             }
         }
+    }
+
+    fn claude_of(held: bool) -> fb_workbench::MockClaudeTokens {
+        let mut claude = fb_workbench::MockClaudeTokens::new();
+        claude
+            .expect_token()
+            .returning(move |_| Ok(held.then(|| Token::new("sk-ant-oat01-ana"))));
+        claude
     }
 
     fn executor(world: World, seen: &Shared) -> Executor {
@@ -581,12 +611,7 @@ mod tests {
         let mut sandbox = MockSandbox::new();
         let s = seen.clone();
         sandbox.expect_create().returning(move |spec| {
-            assert_eq!(
-                spec.agent_homes,
-                agent_home(Agent::Claude, "ana")
-                    .into_iter()
-                    .collect::<Vec<_>>()
-            );
+            assert!(spec.agent_homes.is_empty());
             assert!(spec.domains.iter().any(|d| d == "api.anthropic.com"));
             s.lock().unwrap().created += 1;
             Ok("box".into())
@@ -601,7 +626,14 @@ mod tests {
         });
         let output = world.output;
         let s = seen.clone();
-        sandbox.expect_stream().returning(move |_, _, input| {
+        sandbox.expect_stream().returning(move |_, _, input, env| {
+            assert_eq!(
+                env,
+                [(
+                    CLAUDE_TOKEN_VARIABLE.to_owned(),
+                    "sk-ant-oat01-ana".to_owned()
+                )]
+            );
             s.lock().unwrap().prompts.push(input.into());
             let mut lines = MockLines::new();
             let mut left: Vec<String> = output.iter().rev().map(|l| (*l).to_owned()).collect();
@@ -644,6 +676,7 @@ mod tests {
             projects: Arc::new(projects),
             sandbox: Arc::new(sandbox),
             checkout: Arc::new(checkout),
+            claude: Arc::new(claude_of(world.claude)),
             connections: Arc::new(connections),
             settings: Settings {
                 image: "img".into(),
@@ -704,7 +737,7 @@ mod tests {
     #[case(vec![r#"{"type":"result","is_error":true,"result":"API Error: overloaded"}"#], "API Error: overloaded")]
     #[case(
         vec![r#"{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}"#],
-        "Not logged in · Please run /login. Sign in to Claude in a workbench terminal, then take this unit and send it again"
+        "Not logged in · Please run /login. Connect Claude again, then take this unit and send it again"
     )]
     #[case(vec![THINKING], "the agent ended without saying it succeeded: stderr words")]
     #[case(vec![r#"{"type":"result","is_error":true,"result":"a\u0000b"}"#], "a\u{fffd}b")]
@@ -722,6 +755,32 @@ mod tests {
         assert_eq!(seen.ends[0].2, cause);
         assert_eq!(seen.states, [(UnitState::Stalled, cause.to_owned())]);
         assert_eq!(seen.destroyed, 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_of_a_person_without_claude_says_where_to_connect() {
+        let seen = ran(World {
+            claude: false,
+            ..World::default()
+        })
+        .await;
+        assert_eq!(seen.ends[0].2, NO_CLAUDE);
+        assert_eq!(seen.created, 0);
+    }
+
+    #[tokio::test]
+    async fn the_claude_token_is_never_recorded() {
+        let seen = ran(World {
+            output: vec![r#"{"type":"result","is_error":false,"result":"it is sk-ant-oat01-ana"}"#],
+            ..World::default()
+        })
+        .await;
+        assert!(
+            !seen
+                .notes
+                .iter()
+                .any(|(_, text)| text.contains("sk-ant-oat01-ana"))
+        );
     }
 
     #[tokio::test]

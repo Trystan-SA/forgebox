@@ -37,7 +37,7 @@ struct Body<'a> {
     log: String,
 }
 
-fn workbench(state: &AppState) -> Result<&Arc<dyn WorkbenchApi>, ApiError> {
+pub(super) fn workbench(state: &AppState) -> Result<&Arc<dyn WorkbenchApi>, ApiError> {
     state
         .deps
         .workbench
@@ -84,24 +84,6 @@ fn render(
         log,
     };
     json_response(status, &body)
-}
-
-#[derive(Serialize)]
-struct SignIn {
-    signed_in: bool,
-}
-
-pub(super) async fn claude_sign_in(
-    State(state): State<AppState>,
-    SignedIn(caller): SignedIn,
-) -> ApiResult {
-    match workbench(&state)?.claude_signed_in(&caller.user_id).await {
-        Ok(signed_in) => Ok(json_response(StatusCode::OK, &SignIn { signed_in })),
-        Err(err) => Err(ApiError::internal(
-            "failed to read the Claude sign-in",
-            &err,
-        )),
-    }
 }
 
 pub(super) async fn start(

@@ -1,4 +1,5 @@
 mod agent;
+mod claude;
 mod command;
 mod error;
 mod home;
@@ -10,6 +11,11 @@ mod state;
 mod transcript;
 
 pub use agent::Agent;
+#[cfg(feature = "mocks")]
+pub use claude::MockClaudeTokens;
+pub use claude::{
+    CLAUDE_TOKEN_VARIABLE, ClaudeTokens, claude_token, plain, printed_token, sign_in_address,
+};
 pub use command::{Command, CommandError};
 pub use error::Error;
 pub use home::{agent_home, sign_in_file};

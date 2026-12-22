@@ -4,12 +4,13 @@ use std::time::Duration;
 use anyhow::Context;
 use async_trait::async_trait;
 use fb_crypto::SecretBox;
+use fb_engine::claude::ClaudeConnect;
 use fb_engine::factory::{self, Executor};
 use fb_engine::terminals::Terminals;
 use fb_engine::workbench::{Records, Service, Settings, Workbench};
-use fb_storage::{GitHubConnectionStore, PgStore};
+use fb_storage::{ClaudeTokenStore, GitHubConnectionStore, PgStore};
 use fb_vm::{Container, GitCheckout};
-use fb_workbench::{Agent, Connections, Error, Sandbox, Token};
+use fb_workbench::{Agent, ClaudeTokens, Connections, Error, Sandbox, Token};
 use tokio_util::sync::CancellationToken;
 
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
@@ -55,6 +56,56 @@ impl Connections for GitHubConnections {
     }
 }
 
+pub struct SealedClaudeTokens {
+    store: Arc<dyn ClaudeTokenStore>,
+    secret: Arc<SecretBox>,
+}
+
+#[async_trait]
+impl ClaudeTokens for SealedClaudeTokens {
+    async fn token(&self, user_id: &str) -> Result<Option<Token>, Error> {
+        let Some(sealed) = self
+            .store
+            .claude_token(user_id)
+            .await
+            .map_err(|err| Error::Backend(format!("read the Claude token: {err}")))?
+        else {
+            return Ok(None);
+        };
+        let plain = self
+            .secret
+            .decrypt(&sealed)
+            .map_err(|err| Error::Backend(format!("the Claude token cannot be opened: {err}")))?;
+        String::from_utf8(plain)
+            .map(|token| Some(Token::new(token)))
+            .map_err(|err| {
+                Error::Backend(format!(
+                    "the Claude token is not text: {}",
+                    err.utf8_error()
+                ))
+            })
+    }
+
+    async fn save(&self, user_id: &str, token: &Token) -> Result<(), Error> {
+        let sealed = self
+            .secret
+            .encrypt(token.expose().as_bytes())
+            .map_err(|err| Error::Backend(format!("seal the Claude token: {err}")))?;
+        self.store
+            .save_claude_token(user_id, &sealed)
+            .await
+            .map_err(|err| Error::Backend(format!("keep the Claude token: {err}")))
+    }
+
+    async fn forget(&self, user_id: &str) -> Result<(), Error> {
+        self.store
+            .delete_claude_token(user_id)
+            .await
+            .map(drop)
+            .map_err(|err| Error::Backend(format!("remove the Claude token: {err}")))
+    }
+}
+
 pub fn enabled(role: crate::cli::Role, config: &fb_config::Workbench) -> bool {
     role.runs_worker() && config.backend == fb_config::WorkbenchBackend::Container
 }
@@ -66,7 +117,12 @@ pub fn service(
 ) -> anyhow::Result<Arc<Service>> {
     let agents = agents_of(&config.agents)?;
     let sandbox: Arc<dyn Sandbox> = Arc::new(Container::default());
+    let claude: Arc<dyn ClaudeTokens> = Arc::new(SealedClaudeTokens {
+        store: store.clone(),
+        secret: secret.clone(),
+    });
     let connections: Arc<dyn Connections> = Arc::new(GitHubConnections::new(store.clone(), secret));
+    let connect = ClaudeConnect::new(sandbox.clone(), claude.clone(), config.image.clone());
     let workbench = Arc::new(Workbench::new(
         store.clone(),
         Records {
@@ -87,7 +143,9 @@ pub fn service(
     let boot_log = workbench.log();
     Ok(Arc::new(Service {
         workbench,
+        claude: connect,
         terminals: Terminals::new(sandbox.clone(), connections)
+            .with_claude(claude)
             .with_boot_log(boot_log)
             .with_agents(agents),
         store: store.clone(),
@@ -125,7 +183,11 @@ pub fn executor(
         projects: store.clone(),
         sandbox: Arc::new(Container::default()),
         checkout: Arc::new(GitCheckout::default()),
-        connections: Arc::new(GitHubConnections::new(store.clone(), secret)),
+        connections: Arc::new(GitHubConnections::new(store.clone(), secret.clone())),
+        claude: Arc::new(SealedClaudeTokens {
+            store: store.clone(),
+            secret,
+        }),
         settings: factory::Settings {
             image: config.image.clone(),
             allowed_domains: config.allowed_domains.clone(),
@@ -248,6 +310,38 @@ mod tests {
         Arc::new(SecretBox::new(&[3u8; 32]).unwrap())
     }
 
+    #[tokio::test]
+    async fn a_claude_token_is_kept_sealed_and_read_back() {
+        let kept = Arc::new(std::sync::Mutex::new(String::new()));
+        let mut store = fb_storage::MockClaudeTokenStore::new();
+        let written = kept.clone();
+        store
+            .expect_save_claude_token()
+            .returning(move |_, sealed| {
+                *written.lock().unwrap() = sealed.to_owned();
+                Ok(())
+            });
+        let read = kept.clone();
+        store
+            .expect_claude_token()
+            .returning(move |_| Ok(Some(read.lock().unwrap().clone())));
+        let tokens = SealedClaudeTokens {
+            store: Arc::new(store),
+            secret: secret(),
+        };
+
+        tokens
+            .save("ana", &Token::new("sk-ant-oat01-abc"))
+            .await
+            .unwrap();
+
+        assert!(!kept.lock().unwrap().contains("sk-ant"));
+        assert_eq!(
+            tokens.token("ana").await.unwrap().unwrap().expose(),
+            "sk-ant-oat01-abc"
+        );
+    }
+
     fn connection(secret: &SecretBox, id: &str, token: &str, at: i64) -> GitHubConnection {
         GitHubConnection {
             id: id.into(),
@@ -356,6 +450,7 @@ mod tests {
             sandbox: Arc::new(fb_workbench::MockSandbox::new()),
             checkout: Arc::new(fb_workbench::MockCheckout::new()),
             connections: Arc::new(fb_workbench::MockConnections::new()),
+            claude: Arc::new(fb_workbench::MockClaudeTokens::new()),
             settings: factory::Settings {
                 image: "img".into(),
                 allowed_domains: Vec::new(),

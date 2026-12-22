@@ -1,4 +1,5 @@
 mod accounts;
+mod claude;
 mod commands;
 mod fakes;
 mod github;

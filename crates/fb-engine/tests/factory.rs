@@ -88,7 +88,12 @@ fn executor(
         .expect_token()
         .returning(|_, _| Ok(Some(Token::new("gho_fake"))));
     let connections: Arc<dyn Connections> = Arc::new(connections);
+    let mut claude = fb_workbench::MockClaudeTokens::new();
+    claude
+        .expect_token()
+        .returning(|_| Ok(Some(Token::new("sk-ant-oat01-fake"))));
     Executor {
+        claude: Arc::new(claude),
         runs: store.clone(),
         journal: store.clone(),
         units: store.clone(),
@@ -136,7 +141,7 @@ fn agent() -> Arc<dyn Sandbox> {
             output: String::new(),
         })
     });
-    sandbox.expect_stream().returning(|_, _, _| {
+    sandbox.expect_stream().returning(|_, _, _, _| {
         let mut left = vec![
             r#"{"type":"result","is_error":false,"result":"Hi","total_cost_usd":0.25}"#,
             r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":3}}}"#,

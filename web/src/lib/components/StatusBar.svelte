@@ -6,7 +6,7 @@
 	import { signOut } from '#lib/stores/session';
 	import { GITHUB_NOT_LOADED, githubStore, refreshGitHub } from '#lib/stores/github.svelte';
 	import { githubNotice } from '#lib/work/githubStatus';
-	import { CLAUDE_NOT_CHECKED, claudeStore, refreshClaude } from '#lib/stores/claude.svelte';
+	import { CLAUDE_NOT_CHECKED, claudeDialog, claudeStore, refreshClaude } from '#lib/stores/claude.svelte';
 	import { CLAUDE_EVERY, claudeNotice, usesClaude } from '#lib/work/claude';
 	import { poll } from '#lib/work/live';
 	import { factoryStore } from '#lib/stores/factories.svelte';
@@ -132,8 +132,8 @@
 			</span>
 		{:else if claude === 'connect'}
 			<span class="statusbar__problem" role="status">
-				<span class="statusbar__problem-text">Claude not signed in</span>
-				<a class="statusbar__retry" href="/workbench?connect=claude">Connect</a>
+				<span class="statusbar__problem-text">Claude not connected</span>
+				<button type="button" class="statusbar__retry" onclick={() => (claudeDialog.open = true)}>Connect</button>
 			</span>
 		{/if}
 		<span class="statusbar__pulse" class:statusbar__pulse--off={!socketStore.connected}></span>

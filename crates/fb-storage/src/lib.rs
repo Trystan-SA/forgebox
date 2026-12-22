@@ -1,3 +1,5 @@
+mod claude;
+mod claude_pg;
 mod codec;
 mod command;
 mod command_pg;
@@ -29,6 +31,9 @@ mod work_pg;
 pub mod workbench;
 mod workbench_pg;
 
+pub use claude::ClaudeTokenStore;
+#[cfg(feature = "mocks")]
+pub use claude::MockClaudeTokenStore;
 #[cfg(feature = "mocks")]
 pub use command::MockCommandStore;
 pub use command::{CommandStore, Kept, ProjectCommand};

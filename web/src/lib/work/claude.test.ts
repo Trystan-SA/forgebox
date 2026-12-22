@@ -1,41 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { claudeNotice, connectStep, onceEach, usesClaude } from './claude';
+import { canConnect, claudeNotice, connectionText, usesClaude } from './claude';
 
 const factory = (kind: string, harness: string | null) => ({ lines: [{ kind, harness }] }) as never;
-
-const bench = (kinds: string[], ...terminals: [string, string][]) =>
-	({
-		kinds: kinds.map((kind) => ({ kind })),
-		terminals: terminals.map(([id, kind]) => ({ id, kind }))
-	}) as never;
-
-describe('connectStep', () => {
-	const ready = { worker: true, loaded: true, status: 'ready' as const, bench: bench(['claude']) };
-
-	it.each([
-		['no worker', { ...ready, worker: false }, { do: 'create' }],
-		['a session not read yet', { ...ready, loaded: false }, { do: 'wait' }],
-		['a stopped session', { ...ready, status: 'idle' as const }, { do: 'start' }],
-		['a failed session', { ...ready, status: 'failed' as const }, { do: 'start' }],
-		['a session starting', { ...ready, status: 'starting' as const }, { do: 'wait' }],
-		['terminals not read yet', { ...ready, bench: null }, { do: 'wait' }],
-		['the first terminal still to come', ready, { do: 'wait' }],
-		['no Claude terminal', { ...ready, bench: bench(['claude'], ['t1', 'shell']) }, { do: 'open' }],
-		['a Claude terminal', { ...ready, bench: bench(['claude'], ['t1', 'shell'], ['t2', 'claude']) }, { do: 'show', terminal: 't2' }],
-		['no Claude on this workbench', { ...ready, bench: bench(['shell'], ['t1', 'shell']) }, { do: 'none' }]
-	])('with %s', (_, at, step) => {
-		expect(connectStep(at)).toEqual(step);
-	});
-});
-
-describe('onceEach', () => {
-	it('lets each step through once, and again after a reset', () => {
-		const once = onceEach();
-		expect([once.take('open'), once.take('open'), once.take('start')]).toEqual([true, false, true]);
-		once.reset();
-		expect(once.take('open')).toBe(true);
-	});
-});
 
 describe('usesClaude', () => {
 	it.each([
@@ -57,5 +23,30 @@ describe('claudeNotice', () => {
 		['no line needs it', false, { signedIn: false, error: 'x' }, null]
 	])('says what to do when %s', (_, needed, state, notice) => {
 		expect(claudeNotice(needed, state)).toBe(notice);
+	});
+});
+
+describe('canConnect', () => {
+	const form = { pasting: false, value: 'code', url: 'https://claude.ai', busy: false };
+
+	it.each([
+		['a code and an address', form, true],
+		['only spaces', { ...form, value: '  ' }, false],
+		['no address yet', { ...form, url: '' }, false],
+		['a pasted token needs no address', { ...form, pasting: true, url: '' }, true],
+		['while busy', { ...form, busy: true }, false]
+	])('%s', (_, value, expected) => {
+		expect(canConnect(value)).toBe(expected);
+	});
+});
+
+describe('connectionText', () => {
+	it.each([
+		[{ signedIn: true, error: null }, 'Connected'],
+		[{ signedIn: false, error: null }, 'Not connected'],
+		[{ signedIn: null, error: null }, 'Loading'],
+		[{ signedIn: true, error: 'Not read: down' }, 'Not read: down']
+	])('%o reads %s', (state, expected) => {
+		expect(connectionText(state)).toBe(expected);
 	});
 });

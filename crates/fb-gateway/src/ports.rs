@@ -4,6 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fb_auth::Role;
+use fb_engine::claude::ConnectError;
 use fb_events::Event;
 use fb_github::{Account, Conversion, Device, Repository, Secret, Sign};
 use fb_sdk::{
@@ -70,6 +71,10 @@ pub trait WorkbenchApi: Send + Sync {
     fn boot_log(&self, session_id: &str) -> String;
 
     async fn claude_signed_in(&self, user_id: &str) -> Result<bool, fb_workbench::Error>;
+    async fn claude_start(&self, user_id: &str) -> Result<String, ConnectError>;
+    async fn claude_finish(&self, user_id: &str, code: &str) -> Result<(), ConnectError>;
+    async fn claude_paste(&self, user_id: &str, token: &str) -> Result<(), ConnectError>;
+    async fn claude_disconnect(&self, user_id: &str) -> Result<(), fb_workbench::Error>;
 
     async fn terminals(&self, session_id: &str) -> Vec<fb_engine::terminals::Info>;
 
@@ -167,7 +172,23 @@ impl WorkbenchApi for fb_engine::workbench::Service {
     }
 
     async fn claude_signed_in(&self, user_id: &str) -> Result<bool, fb_workbench::Error> {
-        self.workbench.claude_signed_in(user_id).await
+        self.claude.connected(user_id).await
+    }
+
+    async fn claude_start(&self, user_id: &str) -> Result<String, ConnectError> {
+        self.claude.start(user_id).await
+    }
+
+    async fn claude_finish(&self, user_id: &str, code: &str) -> Result<(), ConnectError> {
+        self.claude.finish(user_id, code).await
+    }
+
+    async fn claude_paste(&self, user_id: &str, token: &str) -> Result<(), ConnectError> {
+        self.claude.paste(user_id, token).await
+    }
+
+    async fn claude_disconnect(&self, user_id: &str) -> Result<(), fb_workbench::Error> {
+        self.claude.disconnect(user_id).await
     }
 
     async fn open_terminal(

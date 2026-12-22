@@ -106,36 +106,6 @@ pub fn run_args(name: &str, image: &str, limits: &Container, homes: &[AgentHome]
 }
 
 #[must_use]
-pub fn probe_args(image: &str, home: &AgentHome, file: &str) -> Vec<String> {
-    strings(&[
-        "run",
-        "--rm",
-        "--network",
-        "none",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "-u",
-        USER,
-        "-v",
-        &format!("{}:{}:ro", home.volume, home.path),
-        image,
-        "test",
-        "-s",
-        file,
-    ])
-}
-
-fn probe_answer(code: Option<i32>) -> Option<bool> {
-    match code {
-        Some(0) => Some(true),
-        Some(1) => Some(false),
-        _ => None,
-    }
-}
-
-#[must_use]
 pub fn exec_args(name: &str, user: &str, command: &str, detached: bool) -> Vec<String> {
     let mut args = strings(&["exec"]);
     let wrapped = if detached {
@@ -146,6 +116,16 @@ pub fn exec_args(name: &str, user: &str, command: &str, detached: bool) -> Vec<S
     };
     args.extend(strings(&["-u", user, "-w", WORKDIR, name, "sh", "-lc"]));
     args.push(wrapped);
+    args
+}
+
+#[must_use]
+pub fn stream_args(name: &str, command: &str, env: &[String]) -> Vec<String> {
+    let mut args = strings(&["exec", "-i", "-u", USER, "-w", WORKDIR]);
+    for variable in env {
+        args.extend(strings(&["-e", variable]));
+    }
+    args.extend(strings(&[name, "sh", "-lc", command]));
     args
 }
 
@@ -458,21 +438,21 @@ impl Sandbox for Container {
             .map(drop)
     }
 
-    async fn holds(&self, image: &str, home: &AgentHome, file: &str) -> Result<bool, Error> {
-        let args = probe_args(image, home, file);
-        let out = self.docker(&args).await?;
-        probe_answer(out.status.code()).ok_or_else(|| failed(&self.docker, &args, &out))
-    }
-
-    async fn stream(&self, id: &str, command: &str, input: &str) -> Result<Box<dyn Lines>, Error> {
-        let args = strings(&[
-            "exec", "-i", "-u", USER, "-w", WORKDIR, id, "sh", "-lc", command,
-        ]);
+    async fn stream(
+        &self,
+        id: &str,
+        command: &str,
+        input: &str,
+        env: &[(String, String)],
+    ) -> Result<Box<dyn Lines>, Error> {
+        let names: Vec<String> = env.iter().map(|(name, _)| name.clone()).collect();
+        let args = stream_args(id, command, &names);
         let failed = |what: &str, err: std::io::Error| {
             Error::Backend(format!("{} exec {what}: {err}", self.docker))
         };
         let mut child = Command::new(&self.docker)
             .args(&args)
+            .envs(env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -639,30 +619,6 @@ mod tests {
                 .iter()
                 .all(|a| a != "-v")
         );
-    }
-
-    #[test]
-    fn a_volume_is_read_by_a_container_with_no_network_and_no_right() {
-        let home = AgentHome {
-            volume: "forgebox-claude-abc".into(),
-            path: "/home/forge/.claude".into(),
-        };
-        let args = probe_args("img:1", &home, "/home/forge/.claude/.credentials.json");
-        assert_eq!(
-            args.join(" "),
-            "run --rm --network none --cap-drop ALL --security-opt no-new-privileges -u forge \
-             -v forgebox-claude-abc:/home/forge/.claude:ro img:1 \
-             test -s /home/forge/.claude/.credentials.json"
-        );
-    }
-
-    #[rstest]
-    #[case(Some(0), Some(true))]
-    #[case(Some(1), Some(false))]
-    #[case(Some(125), None)]
-    #[case(None, None)]
-    fn only_the_answer_of_test_is_an_answer(#[case] code: Option<i32>, #[case] held: Option<bool>) {
-        assert_eq!(probe_answer(code), held);
     }
 
     #[test]
@@ -1044,7 +1000,7 @@ mod tests {
         let container = scripted_docker(dir.path(), &script);
 
         let mut lines = container
-            .stream("box", "agent", "first\nsecond")
+            .stream("box", "agent", "first\nsecond", &[])
             .await
             .unwrap();
         let mut got = Vec::new();

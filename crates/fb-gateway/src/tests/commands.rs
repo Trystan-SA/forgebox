@@ -67,7 +67,10 @@ fn unit(holder: &str) -> Unit {
     }
 }
 
-fn app_of(workbench: Option<Arc<FakeWorkbench>>, commands: Vec<ProjectCommand>) -> TestApp {
+pub(super) fn app_of(
+    workbench: Option<Arc<FakeWorkbench>>,
+    commands: Vec<ProjectCommand>,
+) -> TestApp {
     let app = TestApp::with(Options {
         workbench: workbench.map(|w| w as Arc<dyn crate::ports::WorkbenchApi>),
         ..Options::default()
@@ -81,7 +84,7 @@ fn app_of(workbench: Option<Arc<FakeWorkbench>>, commands: Vec<ProjectCommand>) 
     app
 }
 
-fn worker(state: State) -> Arc<FakeWorkbench> {
+pub(super) fn worker(state: State) -> Arc<FakeWorkbench> {
     let mut session = Session::starting("s1", "u1", Agent::Copilot, ME, Utc::now());
     session.state = state;
     session.step = state.step();

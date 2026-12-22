@@ -10,6 +10,8 @@ export const claudeStore = $state<ClaudeState & { loading: boolean }>({
 	loading: false
 });
 
+export const claudeDialog = $state({ open: false });
+
 export async function refreshClaude(): Promise<void> {
 	if (claudeStore.loading) return;
 	claudeStore.loading = true;

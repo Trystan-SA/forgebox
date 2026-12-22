@@ -1,3 +1,4 @@
+use fb_engine::claude::ConnectError;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1399,6 +1400,28 @@ impl FakeWorkbench {
 
 #[async_trait]
 impl WorkbenchApi for FakeWorkbench {
+    async fn claude_start(&self, _user_id: &str) -> Result<String, ConnectError> {
+        Ok("https://claude.ai/oauth/authorize".into())
+    }
+
+    async fn claude_finish(&self, _user_id: &str, code: &str) -> Result<(), ConnectError> {
+        match code {
+            "" => Err(ConnectError::NoCode),
+            "late" => Err(ConnectError::NoAttempt),
+            _ => Ok(()),
+        }
+    }
+
+    async fn claude_paste(&self, _user_id: &str, token: &str) -> Result<(), ConnectError> {
+        fb_workbench::claude_token(token)
+            .map(drop)
+            .ok_or(ConnectError::NotAToken)
+    }
+
+    async fn claude_disconnect(&self, _user_id: &str) -> Result<(), fb_workbench::Error> {
+        Ok(())
+    }
+
     async fn claude_signed_in(&self, _user_id: &str) -> Result<bool, fb_workbench::Error> {
         self.claude
             .lock()

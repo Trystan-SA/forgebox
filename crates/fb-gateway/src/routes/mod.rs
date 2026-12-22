@@ -2,6 +2,7 @@ mod agents;
 mod apps;
 mod auth;
 mod automations;
+mod claude;
 mod commands;
 mod factories;
 mod github;
@@ -87,7 +88,15 @@ pub fn api() -> Router<AppState> {
         )
         .route(
             "/api/v1/workbench/claude/sign-in",
-            get(workbench::claude_sign_in),
+            get(claude::status).post(claude::start),
+        )
+        .route(
+            "/api/v1/workbench/claude/sign-in/code",
+            post(claude::finish),
+        )
+        .route(
+            "/api/v1/workbench/claude/token",
+            put(claude::paste).delete(claude::disconnect),
         )
         .route("/api/v1/units", get(units::list).post(units::create))
         .route(

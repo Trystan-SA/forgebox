@@ -7,11 +7,12 @@ use fb_storage::workbench::{Change, Deletion, Outcome, Session, Start};
 use fb_storage::{Loadable, ProjectStore, SkillStore, UnitStore, loadable};
 use fb_workbench::{
     Agent, Checked, Checkout, Connections, Kind, Plan, SANDBOX_STOPPED, Sandbox, SandboxSpec,
-    State, Step, agent_home, reason, sign_in_file,
+    State, Step, agent_home, reason,
 };
 use uuid::Uuid;
 
 use crate::bootlog::BootLog;
+use crate::claude::ClaudeConnect;
 use crate::skills;
 
 const PORT_POLL: Duration = Duration::from_millis(500);
@@ -78,6 +79,7 @@ pub enum StopError {
 }
 
 pub struct Service {
+    pub claude: ClaudeConnect,
     pub workbench: Arc<Workbench>,
     pub terminals: crate::terminals::Terminals,
     pub store: Arc<dyn fb_storage::workbench::Store>,
@@ -159,16 +161,6 @@ impl Workbench {
     #[must_use]
     pub fn log(&self) -> Arc<BootLog> {
         Arc::clone(&self.log)
-    }
-
-    pub async fn claude_signed_in(&self, user_id: &str) -> Result<bool, fb_workbench::Error> {
-        let (Some(home), Some(file)) = (
-            agent_home(Agent::Claude, user_id),
-            sign_in_file(Agent::Claude),
-        ) else {
-            return Ok(false);
-        };
-        self.sandbox.holds(&self.settings.image, &home, file).await
     }
 
     pub async fn begin(
@@ -1290,41 +1282,10 @@ mod tests {
         assert_eq!(got.reason, "npm ERR! 404 ***\nnpm ERR! not found");
     }
 
-    #[rstest::rstest]
-    #[case(true)]
-    #[case(false)]
-    #[tokio::test]
-    async fn the_claude_sign_in_is_read_in_the_volume_of_the_person(#[case] held: bool) {
-        let mut sandbox = MockSandbox::new();
-        sandbox
-            .expect_holds()
-            .withf(|_, home, file| {
-                Some(home.clone()) == agent_home(Agent::Claude, "ana")
-                    && file.ends_with(".credentials.json")
-            })
-            .returning(move |_, _, _| Ok(held));
-        let bench = bench(
-            Arc::new(FakeStore::default()),
-            sandbox,
-            MockCheckout::new(),
-            connected(),
-        );
-
-        assert_eq!(bench.claude_signed_in("ana").await.unwrap(), held);
-    }
-
     struct Hanging;
 
     #[async_trait]
     impl Sandbox for Hanging {
-        async fn holds(
-            &self,
-            _: &str,
-            _: &fb_workbench::AgentHome,
-            _: &str,
-        ) -> Result<bool, WbError> {
-            Ok(false)
-        }
         async fn create(&self, _: &fb_workbench::SandboxSpec) -> Result<String, WbError> {
             Ok("box-1".into())
         }
@@ -1345,6 +1306,7 @@ mod tests {
             _: &str,
             _: &str,
             _: &str,
+            _: &[(String, String)],
         ) -> Result<Box<dyn fb_workbench::Lines>, WbError> {
             Err(WbError::Backend("unused".into()))
         }
@@ -1965,6 +1927,11 @@ mod tests {
             settings(),
         );
         Service {
+            claude: ClaudeConnect::new(
+                Arc::clone(&sandbox),
+                Arc::new(fb_workbench::MockClaudeTokens::new()),
+                "img".into(),
+            ),
             workbench: Arc::new(workbench),
             terminals: Terminals::new(Arc::clone(&sandbox), Arc::new(connected())),
             store,

@@ -342,6 +342,22 @@ export async function getClaudeSignIn(): Promise<{ signed_in: boolean }> {
 	return request<{ signed_in: boolean }>('/workbench/claude/sign-in');
 }
 
+export async function startClaudeSignIn(): Promise<{ url: string }> {
+	return request('/workbench/claude/sign-in', { method: 'POST' });
+}
+
+export async function finishClaudeSignIn(code: string): Promise<void> {
+	await request('/workbench/claude/sign-in/code', { method: 'POST', body: JSON.stringify({ code }) });
+}
+
+export async function saveClaudeToken(token: string): Promise<void> {
+	await request('/workbench/claude/token', { method: 'PUT', body: JSON.stringify({ token }) });
+}
+
+export async function disconnectClaude(): Promise<void> {
+	await request('/workbench/claude/token', { method: 'DELETE' });
+}
+
 export async function listRuns(id: string): Promise<UnitRun[]> {
 	return (await request<UnitRun[] | null>(`/units/${id}/runs`)) ?? [];
 }

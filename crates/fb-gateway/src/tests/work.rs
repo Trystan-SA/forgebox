@@ -2044,6 +2044,22 @@ async fn only_a_signed_in_person_changes_what_a_factory_runs() {
         (Method::DELETE, "/api/v1/factories/f1"),
         (Method::POST, "/api/v1/units/u1/send"),
         (Method::POST, "/api/v1/factories/f1/entries/e1/requests"),
+        (Method::PUT, "/api/v1/factories/f1/lines/l1/skills"),
+        (Method::POST, "/api/v1/units"),
+        (Method::PUT, "/api/v1/units/u1"),
+        (Method::DELETE, "/api/v1/units/u1"),
+        (Method::POST, "/api/v1/units/u1/take"),
+        (Method::POST, "/api/v1/units/u1/reject"),
+        (Method::POST, "/api/v1/units/u1/session"),
+        (Method::DELETE, "/api/v1/units/u1/session"),
+        (Method::POST, "/api/v1/units/u1/session/terminals"),
+        (Method::DELETE, "/api/v1/units/u1/session/terminals/t1"),
+        (Method::PUT, "/api/v1/units/u1/skills"),
+        (Method::POST, "/api/v1/skills"),
+        (Method::PUT, "/api/v1/skills/s1"),
+        (Method::DELETE, "/api/v1/skills/s1"),
+        (Method::POST, "/api/v1/skills/s1/share"),
+        (Method::POST, "/api/v1/skills/s1/unshare"),
     ] {
         let reply = app.request(method.clone(), path, None, Some("{}")).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {path}");

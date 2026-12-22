@@ -115,7 +115,7 @@ struct Open {
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     body: Bytes,
 ) -> ApiResult {
     let req: Open = decode_body(&body)?;
@@ -181,7 +181,7 @@ struct Update {
 
 pub(super) async fn update(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
@@ -209,7 +209,7 @@ pub(super) async fn update(
 
 pub(super) async fn take(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
 ) -> ApiResult {
     let outcome = state
@@ -272,7 +272,7 @@ struct Reject {
 
 pub(super) async fn reject(
     State(state): State<AppState>,
-    caller: Caller,
+    SignedIn(caller): SignedIn,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {

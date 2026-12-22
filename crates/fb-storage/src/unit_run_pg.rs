@@ -231,36 +231,36 @@ impl UnitRuns for PgStore {
 
     async fn lose_runs(&self, unreported_secs: i64, error: &str) -> Result<Vec<UnitRun>> {
         const C: &str = "find lost runs";
-        let mut tx = self.pool.begin().await.map_err(Error::query(C))?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM unit_runs
-             WHERE status = 'running'
-               AND reported_at < NOW() - make_interval(secs => $1::double precision)
-             FOR UPDATE SKIP LOCKED",
-        )
-        .bind(unreported_secs)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(Error::query(C))?;
-        let sql = format!(
-            "UPDATE unit_runs SET status = 'failed', error = $2, activity = '', ended_at = NOW()
-             WHERE id = $1 RETURNING {RUN_COLUMNS}"
+        let stale = "status = 'running'
+               AND reported_at < NOW() - make_interval(secs => $1::double precision)";
+        let find = format!("SELECT id FROM unit_runs WHERE {stale}");
+        let ids: Vec<String> = sqlx::query_scalar(trusted(&find))
+            .bind(unreported_secs)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::query(C))?;
+        let lose = format!(
+            "UPDATE unit_runs SET status = 'failed', error = $3, activity = '', ended_at = NOW()
+             WHERE {stale} AND id = $2 RETURNING {RUN_COLUMNS}"
         );
         let mut lost = Vec::new();
         for id in ids {
+            let mut tx = self.pool.begin().await.map_err(Error::query(C))?;
             let held = holder(&mut tx, &id).await?;
-            let row = sqlx::query(trusted(&sql))
+            let row = sqlx::query(trusted(&lose))
+                .bind(unreported_secs)
                 .bind(&id)
                 .bind(error)
-                .fetch_one(&mut *tx)
+                .fetch_optional(&mut *tx)
                 .await
                 .map_err(Error::query(C))?;
+            let Some(row) = row else { continue };
             lost.push(run(&row)?);
             if let Some(held) = held.filter(|held| held.wanted) {
                 follow_on(&mut tx, &held, &Then::Stall(error.to_owned())).await?;
             }
+            tx.commit().await.map_err(Error::query(C))?;
         }
-        tx.commit().await.map_err(Error::query(C))?;
         Ok(lost)
     }
 

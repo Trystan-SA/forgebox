@@ -1161,6 +1161,22 @@ mod terminal {
     }
 
     #[rstest]
+    #[case::never_signed_in("Bearer-nobody-signed-in-with")]
+    #[case::a_task_token("fbtask_x")]
+    #[tokio::test]
+    async fn a_token_that_is_not_a_person_closes_with_4001(#[case] token: &str) {
+        let (app, _) = ready_app();
+        let mut socket = connect(&app, "s1").await;
+        socket
+            .send(Message::text(
+                json!({"type": "auth", "payload": {"token": token}}).to_string(),
+            ))
+            .await
+            .unwrap();
+        expect_close(&mut socket, 4001).await;
+    }
+
+    #[rstest]
     #[case::unknown_session("nope", State::Ready, ME)]
     #[case::not_ready("s1", State::Installing, ME)]
     #[case::stopped("s1", State::Stopped, ME)]

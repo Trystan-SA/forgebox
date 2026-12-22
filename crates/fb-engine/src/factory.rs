@@ -69,8 +69,12 @@ fn bounded(text: &str) -> String {
     } else if text.len() > MAX_RECORD_TEXT {
         format!("({} bytes: longer than the journal keeps)", text.len())
     } else {
-        text.replace('\0', "\u{fffd}")
+        storable(text)
     }
+}
+
+fn storable(text: &str) -> String {
+    text.replace('\0', "\u{fffd}")
 }
 
 fn prompt(line: &Line, unit: &Unit, previous: &str) -> String {
@@ -179,7 +183,10 @@ impl Executor {
                     (RunStatus::Succeeded, String::new(), then)
                 }
                 End::Unwanted => (RunStatus::Stopped, String::new(), Then::Nothing),
-                End::Failed(cause) => (RunStatus::Failed, cause.clone(), Then::Stall(cause)),
+                End::Failed(cause) => {
+                    let cause = storable(&cause);
+                    (RunStatus::Failed, cause.clone(), Then::Stall(cause))
+                }
             };
             let end = RunEnd {
                 status,
@@ -200,7 +207,8 @@ impl Executor {
                 Ok(()) = seen.changed() => {}
                 () = tokio::time::sleep(self.settings.report_every) => {}
             }
-            let progress = seen.borrow_and_update().clone();
+            let mut progress = seen.borrow_and_update().clone();
+            progress.activity = storable(&progress.activity);
             match self.runs.report_run(id, &progress).await {
                 Ok(true) => {}
                 Ok(false) => return None,
@@ -699,6 +707,7 @@ mod tests {
         "Not logged in · Please run /login. Sign in to Claude in a workbench terminal, then take this unit and send it again"
     )]
     #[case(vec![THINKING], "the agent ended without saying it succeeded: stderr words")]
+    #[case(vec![r#"{"type":"result","is_error":true,"result":"a\u0000b"}"#], "a\u{fffd}b")]
     #[tokio::test]
     async fn a_failed_run_stalls_the_unit_with_the_cause(
         #[case] output: Vec<&'static str>,

@@ -770,7 +770,7 @@
 					{#if !testing}
 						<button type="button" class="test-button" bind:this={testButton} onclick={() => (testing = true)}>
 							<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
-							Test
+							Launch
 						</button>
 					{/if}
 			{#if selected}

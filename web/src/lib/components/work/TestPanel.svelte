@@ -155,9 +155,9 @@
 
 <svelte:window onkeydown={keydown} />
 
-<section class="panel" aria-label="Test" bind:this={panel} transition:slide|global={{ duration: motionMs(PANEL_MS, prefersReducedMotion()) }}>
+<section class="panel" aria-label="Launch" bind:this={panel} transition:slide|global={{ duration: motionMs(PANEL_MS, prefersReducedMotion()) }}>
 	<header class="panel__bar">
-		<h2 class="panel__title">Test</h2>
+		<h2 class="panel__title">Launch</h2>
 		<div class="panel__actions">
 			{#if entry}
 				<button type="button" class="panel__toggle" aria-expanded={replaying} onclick={toggle}>Replay a past request</button>

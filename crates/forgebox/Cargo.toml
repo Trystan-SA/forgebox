@@ -42,5 +42,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 fb-storage = { workspace = true, features = ["mocks"] }
+fb-workbench = { workspace = true, features = ["mocks"] }
 rstest = "0.26"
 tokio.workspace = true

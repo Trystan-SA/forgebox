@@ -337,4 +337,37 @@ mod tests {
             "{err}"
         );
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lines_are_run_and_recovered_until_shutdown() {
+        let mut runs = fb_storage::MockUnitRuns::new();
+        runs.expect_claim_run()
+            .times(RUNS_AT_ONCE..)
+            .returning(|_| Ok(None));
+        runs.expect_lose_runs()
+            .times(1..)
+            .returning(|_, _| Ok(Vec::new()));
+        let executor = Arc::new(Executor {
+            runs: Arc::new(runs),
+            journal: Arc::new(fb_storage::MockUnitJournal::new()),
+            units: Arc::new(fb_storage::MockUnitStore::new()),
+            factories: Arc::new(fb_storage::MockFactoryStore::new()),
+            projects: Arc::new(fb_storage::MockProjectStore::new()),
+            sandbox: Arc::new(fb_workbench::MockSandbox::new()),
+            checkout: Arc::new(fb_workbench::MockCheckout::new()),
+            connections: Arc::new(fb_workbench::MockConnections::new()),
+            settings: factory::Settings {
+                image: "img".into(),
+                allowed_domains: Vec::new(),
+                run_limit: Duration::from_secs(60),
+                report_every: Duration::from_secs(5),
+                lost_after: Duration::from_secs(60),
+            },
+        });
+        let shutdown = CancellationToken::new();
+        let running = tokio::spawn(run_lines(executor, shutdown.clone()));
+        tokio::time::sleep(IDLE).await;
+        shutdown.cancel();
+        running.await.unwrap();
+    }
 }

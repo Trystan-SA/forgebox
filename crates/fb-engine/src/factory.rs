@@ -843,6 +843,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failing_install_fails_the_run_with_its_output() {
+        let seen = Shared::default();
+        let mut executor = executor(World::default(), &seen);
+        let mut checkout = MockCheckout::new();
+        checkout.expect_checkout().returning(|_, _| {
+            Ok(Checked::new(
+                tempfile::tempdir().unwrap(),
+                Root {
+                    files: vec![],
+                    package_json: None,
+                    forgebox_yml: Some("install: make deps".into()),
+                },
+            ))
+        });
+        executor.checkout = Arc::new(checkout);
+        let mut sandbox = MockSandbox::new();
+        sandbox.expect_create().returning(|_| Ok("box".into()));
+        sandbox.expect_copy_in().returning(|_, _| Ok(()));
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        sandbox.expect_destroy().returning(|_| Ok(()));
+        sandbox.expect_exec().returning(|_, command| {
+            Ok(Exec {
+                success: command != "make deps",
+                output: "no rule".into(),
+            })
+        });
+        executor.sandbox = Arc::new(sandbox);
+
+        executor.run_next(&CancellationToken::new()).await.unwrap();
+
+        assert_eq!(seen.lock().unwrap().ends[0].2, "install failed: no rule");
+    }
+
+    #[tokio::test]
     async fn a_tool_result_is_written_as_one() {
         let result = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"two files"}]}}"#;
         let seen = ran(World {

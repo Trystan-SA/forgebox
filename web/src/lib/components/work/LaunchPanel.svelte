@@ -169,7 +169,7 @@
 	</header>
 
 	{#if !entry}
-		<p class="panel__note">Add a manual input to the factory, and save it, to test it.</p>
+		<p class="panel__note">Add a manual input to the factory, and save it, to launch it.</p>
 	{:else}
 		<div class="panel__body">
 			<div class="panel__new">

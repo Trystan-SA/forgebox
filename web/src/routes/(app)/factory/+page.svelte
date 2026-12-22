@@ -70,7 +70,7 @@
 	import { refusalMessage } from '#lib/work/links';
 	import { ids, knowing, lineSkillsOf, withSkill, withoutSkill } from '#lib/skills/line';
 	import FactoryCanvas from '#lib/components/work/FactoryCanvas.svelte';
-	import TestPanel from '#lib/components/work/TestPanel.svelte';
+	import LaunchPanel from '#lib/components/work/LaunchPanel.svelte';
 	import { testEntries, type Body } from '#lib/work/replay';
 	import FactoryGraph from '#lib/components/work/FactoryGraph.svelte';
 	import NodePanel, { type Target } from '#lib/components/work/NodePanel.svelte';
@@ -84,8 +84,8 @@
 
 	const factories = $derived(factoryStore.factories);
 	let units = $state<Unit[]>([]);
-	let testing = $state(false);
-	let testButton = $state<HTMLButtonElement | null>(null);
+	let launching = $state(false);
+	let launchButton = $state<HTMLButtonElement | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let selectedId = $state<string | null>(null);
@@ -585,9 +585,9 @@
 	}
 
 	async function closeTest() {
-		testing = false;
+		launching = false;
 		await tick();
-		testButton?.focus();
+		launchButton?.focus();
 	}
 
 	async function runTest(entryId: string, body: Body): Promise<boolean> {
@@ -767,8 +767,8 @@
 							onselect={select}
 						/>
 					</FactoryCanvas>
-					{#if !testing}
-						<button type="button" class="test-button" bind:this={testButton} onclick={() => (testing = true)}>
+					{#if !launching}
+						<button type="button" class="launch-button" bind:this={launchButton} onclick={() => (launching = true)}>
 							<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
 							Launch
 						</button>
@@ -820,8 +820,8 @@
 				{/if}
 			</div>
 
-			{#if draft && factory && testing}
-				<TestPanel
+			{#if draft && factory && launching}
+				<LaunchPanel
 					projectId={factory.project_id}
 					{factory}
 					{factories}
@@ -888,7 +888,7 @@
 		}
 	}
 
-	.test-button {
+	.launch-button {
 		@include btn;
 		position: absolute;
 		z-index: 5;

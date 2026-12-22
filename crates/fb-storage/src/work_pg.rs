@@ -482,6 +482,36 @@ impl UnitStore for PgStore {
         self.settle(id, row).await
     }
 
+    async fn cancel_unit(&self, id: &str, user_id: &str) -> Result<Move> {
+        let sql = format!(
+            "WITH prev AS (
+                 SELECT id AS unit_id, reason AS was_reason
+                 FROM units_of_work
+                 WHERE id = $1 AND place = 'factory' AND state = 'in_progress'
+                 FOR UPDATE
+             ), moved AS (
+                 UPDATE units_of_work
+                 SET state = 'stalled', reason = 'Cancelled', updated_at = NOW()
+                 WHERE id IN (SELECT unit_id FROM prev)
+                 RETURNING {UNIT_COLUMNS}
+             ), journal AS (
+                 INSERT INTO unit_journal ({JOURNAL_COLUMNS})
+                 SELECT $3, id, NOW(), 'state', $2, factory_id, line_id, node_id, '',
+                        'in_progress', state, reason
+                 FROM moved
+             )
+             SELECT {UNIT_COLUMNS} FROM moved"
+        );
+        let row = sqlx::query(trusted(&sql))
+            .bind(id)
+            .bind(user_id)
+            .bind(Uuid::new_v4().to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::query("cancel unit of work"))?;
+        self.settle(id, row).await
+    }
+
     async fn send_unit(
         &self,
         id: &str,

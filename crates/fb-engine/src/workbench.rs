@@ -1328,6 +1328,12 @@ mod tests {
         async fn running(&self, _: &str) -> Result<bool, WbError> {
             Ok(true)
         }
+        async fn pause(&self, _: &str) -> Result<(), WbError> {
+            Ok(())
+        }
+        async fn resume(&self, _: &str) -> Result<(), WbError> {
+            Ok(())
+        }
         async fn destroy(&self, _: &str) -> Result<(), WbError> {
             Ok(())
         }

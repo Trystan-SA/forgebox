@@ -533,6 +533,7 @@ pub const MIGRATIONS: &[&str] = &[
 			UNIQUE (unit_id, arrival)
 		)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_unit_runs_running ON unit_runs(unit_id) WHERE status = 'running'",
+    "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL DEFAULT FALSE",
 ];
 
 pub(crate) async fn run(pool: &PgPool) -> Result<()> {
@@ -687,6 +688,7 @@ mod tests {
                     || statement.starts_with("ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS")
                     || statement
                         .starts_with("ALTER TABLE unit_attachments ADD COLUMN IF NOT EXISTS")
+                    || statement.starts_with("ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS")
                     || statement.contains("ALTER TABLE factory_lines ADD COLUMN next")
                     || statement.contains("ALTER TABLE factory_exits ADD COLUMN line_ids")
                     || statement.contains("ALTER TABLE factories ADD COLUMN project_id")

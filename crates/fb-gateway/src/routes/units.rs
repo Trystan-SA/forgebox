@@ -236,6 +236,50 @@ pub(super) async fn relaunch(
     settle(outcome, &caller, NOT_STALLED)
 }
 
+pub(super) async fn cancel(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let outcome = state
+        .deps
+        .work
+        .cancel_unit(&id, &caller.user_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to cancel the run", &err))?;
+    settle(outcome, &caller, NOT_IN_PROGRESS)
+}
+
+pub(super) async fn pause(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    set_paused(&state, &caller, &id, true).await
+}
+
+pub(super) async fn resume(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    set_paused(&state, &caller, &id, false).await
+}
+
+async fn set_paused(state: &AppState, caller: &Caller, id: &str, paused: bool) -> ApiResult {
+    let unit = visible_unit(state, caller, id).await?;
+    let found = state
+        .deps
+        .work
+        .set_paused(id, paused)
+        .await
+        .map_err(|err| ApiError::internal("failed to pause or resume the run", &err))?;
+    if !found {
+        return Err(ApiError::conflict("no run is going"));
+    }
+    Ok(json_response(StatusCode::OK, &unit))
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Send {
     #[serde(default, deserialize_with = "nullable")]

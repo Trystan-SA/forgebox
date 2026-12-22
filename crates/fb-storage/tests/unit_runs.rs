@@ -6,8 +6,8 @@ use std::sync::Arc;
 use chrono::{SubsecRound, Utc};
 use fb_storage::{
     Factory, FactoryStore, Harness, Line, LineKind, Note, PgStore, Place, Progress, Project,
-    ProjectStore, RecordKind, RunEnd, RunStatus, Then, Unit, UnitJournal, UnitRun, UnitRuns,
-    UnitState, UnitStore,
+    ProjectStore, RecordKind, RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun,
+    UnitRuns, UnitState, UnitStore,
 };
 use fb_workbench::Meter;
 use tokio::sync::Mutex;
@@ -178,6 +178,7 @@ async fn a_report_keeps_the_figures_and_says_whether_the_run_is_still_wanted() {
     let unit = arrived(&s, Harness::ClaudeCode).await;
     let run = claim(&s, &unit).await.unwrap();
     let progress = Progress {
+        agent_working: false,
         model: "claude-haiku-5-5".into(),
         activity: "Bash: ls".into(),
         sandbox_id: "fb-wb-1".into(),
@@ -194,13 +195,19 @@ async fn a_report_keeps_the_figures_and_says_whether_the_run_is_still_wanted() {
         },
     };
 
-    assert!(s.report_run(&run.id, &progress).await.unwrap());
+    assert_eq!(
+        s.report_run(&run.id, &progress).await.unwrap(),
+        Signal::Proceed
+    );
     let kept = s.list_runs(&unit.id).await.unwrap().remove(0);
     assert_eq!(kept.meter, progress.meter);
     assert_eq!(kept.activity, "Bash: ls");
 
     s.reject_unit(&unit.id, "ana", "no").await.unwrap();
-    assert!(!s.report_run(&run.id, &progress).await.unwrap());
+    assert_eq!(
+        s.report_run(&run.id, &progress).await.unwrap(),
+        Signal::Stop
+    );
 }
 
 #[tokio::test]
@@ -305,7 +312,10 @@ async fn a_run_of_an_earlier_arrival_is_no_longer_wanted_and_changes_nothing() {
         .await
         .unwrap();
 
-    assert!(!s.report_run(&run.id, &Progress::default()).await.unwrap());
+    assert_eq!(
+        s.report_run(&run.id, &Progress::default()).await.unwrap(),
+        Signal::Stop
+    );
     assert_eq!(claim(&s, &unit).await, None);
     let stall = ended(&run, RunStatus::Failed, "boom", Then::Stall("boom".into()));
     s.finish_run(&run.id, &stall).await.unwrap();
@@ -327,4 +337,35 @@ async fn the_longest_waiting_unit_is_claimed_first() {
     let run = s.claim_run(None).await.unwrap().unwrap();
 
     assert_eq!(run.unit_id, first.id);
+}
+
+#[tokio::test]
+async fn a_run_is_paused_resumed_then_stopped_by_a_cancel() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = s.claim_run(Some(&unit.id)).await.unwrap().unwrap();
+    let progress = Progress::default();
+
+    assert!(s.set_paused(&unit.id, true).await.unwrap());
+    assert_eq!(
+        s.report_run(&run.id, &progress).await.unwrap(),
+        Signal::Pause
+    );
+    assert!(s.list_runs(&unit.id).await.unwrap()[0].paused);
+    assert!(s.set_paused(&unit.id, false).await.unwrap());
+    assert_eq!(
+        s.report_run(&run.id, &progress).await.unwrap(),
+        Signal::Proceed
+    );
+
+    s.cancel_unit(&unit.id, "ana").await.unwrap();
+
+    assert_eq!(
+        s.report_run(&run.id, &progress).await.unwrap(),
+        Signal::Stop
+    );
+    let stored = s.get_unit(&unit.id).await.unwrap().unwrap();
+    assert_eq!(stored.state, Some(UnitState::Stalled));
+    assert_eq!(stored.reason, "Cancelled");
 }

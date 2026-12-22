@@ -1075,6 +1075,8 @@ pub trait UnitStore: Send + Sync {
 
     async fn relaunch_unit(&self, id: &str, user_id: &str) -> Result<Move>;
 
+    async fn cancel_unit(&self, id: &str, user_id: &str) -> Result<Move>;
+
     async fn send_unit(
         &self,
         id: &str,

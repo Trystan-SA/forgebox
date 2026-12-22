@@ -1,9 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use fb_storage::{
     FactoryStore, Harness, Line, LineKind, MAX_RECORD_TEXT, Note, Progress, ProjectStore, RunEnd,
-    RunStatus, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
+    RunStatus, Signal, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
 };
 use fb_workbench::{
     Agent, CLAUDE_TOKEN_VARIABLE, Checked, Checkout, ClaudeTokens, Connections, Entry, Plan,
@@ -163,16 +165,11 @@ impl Executor {
                 sandbox_id: chain.sandbox.clone().unwrap_or_default(),
                 ..Progress::default()
             });
-            let limit = self.settings.run_limit;
             let end = tokio::select! {
                 () = stop.cancelled() => End::Failed(STOPPING.into()),
-                done = tokio::time::timeout(limit, self.work(&run, chain, &progress)) => match done {
-                    Ok(Ok((job, answer))) => End::Answered(job, answer),
-                    Ok(Err(cause)) => End::Failed(cause),
-                    Err(_) => End::Failed(format!(
-                        "the run was cut after {} minutes",
-                        limit.as_secs() / 60
-                    )),
+                done = self.work(&run, chain, &progress) => match done {
+                    Ok((job, answer)) => End::Answered(job, answer),
+                    Err(cause) => End::Failed(cause),
                 },
                 lost = self.watch(&run.id, seen.clone()) => match lost {
                     Some(cause) => End::Failed(cause),
@@ -206,17 +203,53 @@ impl Executor {
     }
 
     async fn watch(&self, id: &str, mut seen: watch::Receiver<Progress>) -> Option<String> {
+        let limit = self.settings.run_limit;
+        let mut worked = Duration::ZERO;
+        let mut frozen = false;
+        let mut since = Instant::now();
         loop {
+            let left = limit.saturating_sub(worked);
+            let wait = if frozen {
+                self.settings.report_every
+            } else {
+                self.settings.report_every.min(left)
+            };
             tokio::select! {
                 Ok(()) = seen.changed() => {}
-                () = tokio::time::sleep(self.settings.report_every) => {}
+                () = tokio::time::sleep(wait) => {}
+            }
+            let now = Instant::now();
+            if !frozen {
+                worked += now - since;
+            }
+            since = now;
+            if worked >= limit {
+                return Some(format!(
+                    "the run was cut after {} minutes",
+                    limit.as_secs() / 60
+                ));
             }
             let mut progress = seen.borrow_and_update().clone();
             progress.activity = storable(&progress.activity);
-            match self.runs.report_run(id, &progress).await {
-                Ok(true) => {}
-                Ok(false) => return None,
+            let paused = match self.runs.report_run(id, &progress).await {
+                Ok(Signal::Proceed) => false,
+                Ok(Signal::Pause) => true,
+                Ok(Signal::Stop) => return None,
                 Err(err) => return Some(format!("saving the run failed: {err}")),
+            };
+            let freeze = paused && progress.agent_working;
+            if freeze != frozen {
+                let done = if freeze {
+                    self.sandbox.pause(&progress.sandbox_id).await
+                } else {
+                    self.sandbox.resume(&progress.sandbox_id).await
+                };
+                match done {
+                    Ok(()) => frozen = freeze,
+                    Err(err) => {
+                        tracing::warn!(run = %id, error = %err, freeze, "factory: sandbox not paused or resumed");
+                    }
+                }
             }
         }
     }
@@ -378,6 +411,7 @@ impl Executor {
             )
             .await
             .map_err(text)?;
+        progress.send_modify(|p| p.agent_working = true);
         let mut transcript = Transcript::default();
         while let Some(line) = lines.next_line().await.map_err(text)? {
             for entry in transcript.read(&line) {
@@ -403,6 +437,7 @@ impl Executor {
             });
         }
         let end = lines.finish().await.map_err(text)?;
+        progress.send_modify(|p| p.agent_working = false);
         match transcript.verdict {
             Some(Verdict::Answered(answer)) if end.success => {
                 Ok(answer.replace(job.claude.expose(), REDACTED))
@@ -493,6 +528,7 @@ mod tests {
             line_name: line.into(),
             model: String::new(),
             status: RunStatus::Running,
+            paused: false,
             activity: String::new(),
             sandbox_id: String::new(),
             meter: Meter::default(),
@@ -537,7 +573,13 @@ mod tests {
         runs.expect_claim_run()
             .returning(move |_| Ok(due.lock().unwrap().pop()));
         let wanted = world.wanted;
-        runs.expect_report_run().returning(move |_, _| Ok(wanted));
+        runs.expect_report_run().returning(move |_, _| {
+            Ok(if wanted {
+                Signal::Proceed
+            } else {
+                Signal::Stop
+            })
+        });
         let s = seen.clone();
         runs.expect_finish_run().returning(move |id, end| {
             let mut seen = s.lock().unwrap();
@@ -781,6 +823,52 @@ mod tests {
                 .iter()
                 .any(|(_, text)| text.contains("sk-ant-oat01-ana"))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_paused_run_freezes_its_agent_and_the_time_does_not_count() {
+        let seen = Shared::default();
+        let mut executor = executor(World::default(), &seen);
+        let mut runs = MockUnitRuns::new();
+        let signals = Mutex::new(
+            std::iter::repeat_n(Signal::Pause, 20)
+                .chain([Signal::Proceed, Signal::Stop])
+                .rev()
+                .collect::<Vec<_>>(),
+        );
+        runs.expect_report_run()
+            .returning(move |_, _| Ok(signals.lock().unwrap().pop().unwrap()));
+        executor.runs = Arc::new(runs);
+        let mut sandbox = MockSandbox::new();
+        sandbox.expect_pause().times(1).returning(|_| Ok(()));
+        sandbox.expect_resume().times(1).returning(|_| Ok(()));
+        executor.sandbox = Arc::new(sandbox);
+        executor.settings.run_limit = Duration::from_secs(60);
+        executor.settings.report_every = Duration::from_secs(5);
+        let (_progress, seen_progress) = watch::channel(Progress {
+            sandbox_id: "box".into(),
+            agent_working: true,
+            ..Progress::default()
+        });
+
+        assert_eq!(executor.watch("r1", seen_progress).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_is_not_frozen_before_its_agent_works() {
+        let seen = Shared::default();
+        let mut executor = executor(World::default(), &seen);
+        let mut runs = MockUnitRuns::new();
+        let signals = Mutex::new(vec![Signal::Stop, Signal::Pause]);
+        runs.expect_report_run()
+            .returning(move |_, _| Ok(signals.lock().unwrap().pop().unwrap()));
+        executor.runs = Arc::new(runs);
+        let mut sandbox = MockSandbox::new();
+        sandbox.expect_pause().never();
+        executor.sandbox = Arc::new(sandbox);
+        let (_progress, seen_progress) = watch::channel(Progress::default());
+
+        assert_eq!(executor.watch("r1", seen_progress).await, None);
     }
 
     #[tokio::test]

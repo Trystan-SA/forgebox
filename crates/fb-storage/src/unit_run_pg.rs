@@ -8,11 +8,11 @@ use crate::error::{Error, Result};
 use crate::rows::{get, opt_time, trusted};
 use crate::store::PgStore;
 use crate::unit_journal_pg::{advance_on, transition_on};
-use crate::unit_run::{Progress, RunEnd, RunStatus, Then, UnitRun, UnitRuns};
+use crate::unit_run::{Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns};
 use crate::work::UnitState;
 
 const RUN_COLUMNS: &str = "id, unit_id, factory_id, line_id, line_name, model, status, activity, \
-    sandbox_id, turns, tool_calls, input_tokens, cache_read_tokens, cache_write_tokens, \
+    sandbox_id, turns, tool_calls, paused, input_tokens, cache_read_tokens, cache_write_tokens, \
     output_tokens, context_tokens, context_window, cost_usd, error, started_at, ended_at";
 
 fn run(row: &PgRow) -> Result<UnitRun> {
@@ -25,6 +25,7 @@ fn run(row: &PgRow) -> Result<UnitRun> {
         line_name: get(row, "line_name", C)?,
         model: get(row, "model", C)?,
         status: RunStatus::parse(&get::<String>(row, "status", C)?)?,
+        paused: get(row, "paused", C)?,
         activity: get(row, "activity", C)?,
         sandbox_id: get(row, "sandbox_id", C)?,
         meter: Meter {
@@ -153,7 +154,7 @@ impl UnitRuns for PgStore {
         claim_on(&mut conn, unit_id).await
     }
 
-    async fn report_run(&self, id: &str, progress: &Progress) -> Result<bool> {
+    async fn report_run(&self, id: &str, progress: &Progress) -> Result<Signal> {
         let meter = &progress.meter;
         let sql = format!(
             "UPDATE unit_runs r SET
@@ -165,9 +166,10 @@ impl UnitRuns for PgStore {
              FROM units_of_work u
              WHERE r.id = $1 AND r.status = 'running' AND u.id = r.unit_id
                AND u.place = 'factory' AND u.state = 'in_progress' AND u.line_id = r.line_id
-               AND r.arrival = ({ARRIVAL})"
+               AND r.arrival = ({ARRIVAL})
+             RETURNING r.paused"
         );
-        let done = sqlx::query(trusted(&sql))
+        let paused: Option<bool> = sqlx::query_scalar(trusted(&sql))
             .bind(id)
             .bind(&progress.model)
             .bind(&progress.activity)
@@ -181,9 +183,25 @@ impl UnitRuns for PgStore {
             .bind(meter.context_tokens)
             .bind(meter.context_window)
             .bind(meter.cost_usd)
-            .execute(&self.pool)
+            .fetch_optional(&self.pool)
             .await
             .map_err(Error::query("report a run"))?;
+        Ok(match paused {
+            None => Signal::Stop,
+            Some(true) => Signal::Pause,
+            Some(false) => Signal::Proceed,
+        })
+    }
+
+    async fn set_paused(&self, unit_id: &str, paused: bool) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE unit_runs SET paused = $2 WHERE unit_id = $1 AND status = 'running'",
+        )
+        .bind(unit_id)
+        .bind(paused)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::query("pause a run"))?;
         Ok(done.rows_affected() == 1)
     }
 

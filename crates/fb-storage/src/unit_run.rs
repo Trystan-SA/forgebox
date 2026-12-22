@@ -41,6 +41,13 @@ impl RunStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    Proceed,
+    Pause,
+    Stop,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UnitRun {
     pub id: String,
@@ -50,6 +57,7 @@ pub struct UnitRun {
     pub line_name: String,
     pub model: String,
     pub status: RunStatus,
+    pub paused: bool,
     pub activity: String,
     #[serde(skip)]
     pub sandbox_id: String,
@@ -82,6 +90,7 @@ pub struct Progress {
     pub model: String,
     pub activity: String,
     pub sandbox_id: String,
+    pub agent_working: bool,
     pub meter: Meter,
 }
 
@@ -90,7 +99,9 @@ pub struct Progress {
 pub trait UnitRuns: Send + Sync {
     async fn claim_run<'a>(&self, unit_id: Option<&'a str>) -> Result<Option<UnitRun>>;
 
-    async fn report_run(&self, id: &str, progress: &Progress) -> Result<bool>;
+    async fn report_run(&self, id: &str, progress: &Progress) -> Result<Signal>;
+
+    async fn set_paused(&self, unit_id: &str, paused: bool) -> Result<bool>;
 
     async fn finish_run(&self, id: &str, finish: &RunEnd) -> Result<Option<UnitRun>>;
 

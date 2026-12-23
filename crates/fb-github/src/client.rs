@@ -23,6 +23,7 @@ const EXCHANGE: &str = "exchange the manifest code";
 const INSTALLATIONS: &str = "list the app's installations";
 const INSTALLATION_TOKEN: &str = "create an installation token";
 const REPOSITORIES: &str = "list an installation's repositories";
+const PULL_REQUEST: &str = "open a pull request";
 const DEVICE_START: &str = "start the sign-in";
 const DEVICE_POLL: &str = "check the sign-in";
 const ACCOUNT: &str = "read the account";
@@ -163,6 +164,35 @@ struct RepositoryPage {
     repositories: Vec<RawRepository>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PullRequest<'a> {
+    pub head: &'a str,
+    pub base: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+}
+
+#[derive(Deserialize)]
+struct Opened {
+    html_url: String,
+}
+
+#[must_use]
+pub fn repository_of(address: &str) -> Option<&str> {
+    let path = address.strip_prefix("https://github.com/")?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    let (owner, name) = path.split_once('/')?;
+    (part(owner) && part(name)).then_some(path)
+}
+
 fn transport(call: &'static str) -> impl FnOnce(reqwest::Error) -> Error {
     move |source| Error::Transport {
         call,
@@ -301,6 +331,41 @@ impl Client {
             });
         }
         decode(response, ACCOUNT).await
+    }
+
+    pub async fn open_pull_request(
+        &self,
+        token: &Secret,
+        repository: &str,
+        pull: &PullRequest<'_>,
+    ) -> Result<String, Error> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "head": pull.head,
+            "base": pull.base,
+            "title": pull.title,
+            "body": pull.body,
+        }))
+        .map_err(|err| Error::Decode {
+            call: PULL_REQUEST,
+            category: err.classify(),
+        })?;
+        let response = self
+            .http
+            .post(format!("{}/repos/{repository}/pulls", self.base))
+            .header(CONTENT_TYPE, "application/json")
+            .bearer_auth(token.expose())
+            .body(body)
+            .send()
+            .await
+            .map_err(transport(PULL_REQUEST))?;
+        if response.status() != StatusCode::CREATED {
+            return Err(Error::Status {
+                call: PULL_REQUEST,
+                status: response.status().as_u16(),
+            });
+        }
+        let opened: Opened = decode(response, PULL_REQUEST).await?;
+        Ok(opened.html_url)
     }
 
     pub async fn user_repositories(&self, token: &Secret) -> Result<Vec<Repository>, Error> {
@@ -505,6 +570,71 @@ mod tests {
 
     fn client(server: &MockServer) -> Client {
         Client::new(&format!("{}/", server.uri())).unwrap()
+    }
+
+    #[rstest]
+    #[case("https://github.com/acme/shop.git", Some("acme/shop"))]
+    #[case("https://github.com/acme/shop.js/", Some("acme/shop.js"))]
+    #[case("https://gitlab.com/acme/shop", None)]
+    #[case("https://github.com/acme", None)]
+    #[case("https://github.com/acme/shop/../x", None)]
+    #[case("https://github.com/../shop", None)]
+    fn a_github_address_names_its_repository(
+        #[case] address: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        assert_eq!(repository_of(address), expected);
+    }
+
+    const PULL: PullRequest<'static> = PullRequest {
+        head: "forgebox/x",
+        base: "main",
+        title: "T",
+        body: "B",
+    };
+
+    #[tokio::test]
+    async fn a_pull_request_is_opened_and_its_address_answered() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/repos/acme/shop/pulls"))
+            .and(header("authorization", "Bearer gho_x"))
+            .and(wiremock::matchers::body_json(
+                json!({"head": "forgebox/x", "base": "main", "title": "T", "body": "B"}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({"html_url": "https://github.com/acme/shop/pull/7"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let url = client(&server)
+            .open_pull_request(&Secret::new("gho_x"), "acme/shop", &PULL)
+            .await
+            .unwrap();
+
+        assert_eq!(url, "https://github.com/acme/shop/pull/7");
+    }
+
+    #[tokio::test]
+    async fn a_refused_pull_request_gives_the_status() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+
+        let err = client(&server)
+            .open_pull_request(&Secret::new("gho_x"), "acme/shop", &PULL)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "GitHub answered 403 to open a pull request"
+        );
     }
 
     fn repositories(from: usize, count: usize) -> Value {

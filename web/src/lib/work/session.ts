@@ -1,4 +1,4 @@
-import type { WorkbenchSession, WorkbenchSessionState, WorkbenchSessionStep } from '#lib/api/types';
+import type { Unit, UnitRun, WorkbenchSession, WorkbenchSessionState, WorkbenchSessionStep } from '#lib/api/types';
 
 export type Step = Exclude<WorkbenchSessionStep, ''>;
 
@@ -62,4 +62,21 @@ export function unitStatus(session: WorkbenchSession | null): UnitStatus {
 	if (isStarting(session)) return 'starting';
 	if (isReady(session)) return 'ready';
 	return session?.state === 'failed' ? 'failed' : 'idle';
+}
+
+export function canPreview(unit: Pick<Unit, 'place'>, runs: Pick<UnitRun, 'status'>[]): boolean {
+	return unit.place === 'factory' && runs.some((run) => run.status === 'succeeded');
+}
+
+export function previewOf(session: WorkbenchSession | null): WorkbenchSession | null {
+	return session?.purpose === 'preview' ? session : null;
+}
+
+export function hasTerminals(session: WorkbenchSession | null): boolean {
+	return isReady(session) && session?.purpose !== 'preview';
+}
+
+export function missingPreview(session: WorkbenchSession | null): string {
+	if (!isReady(session) || session?.preview_port !== null) return '';
+	return 'No preview: ForgeBox found no command and port to run this project. Add run and port to .forgebox.yml.';
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { unitHref } from '#lib/work/history';
 	import { isWorking, stateLabel, type Station } from '#lib/work/units';
 	import { prefersReducedMotion } from '#lib/work/motion';
 	import { flying } from '#lib/work/flight';
@@ -52,8 +53,6 @@
 		onrelink: (edge: Edge, end: LinkEnd, drop: Pick | null) => void;
 		onextend: (origin: Origin, client: Spot) => void;
 		onrename: (pick: Pick, name: string) => void;
-		selected: string | null;
-		onselect: (id: string) => void;
 	}
 
 	let {
@@ -71,9 +70,7 @@
 		onlinkmenu,
 		onrelink,
 		onextend,
-		onrename,
-		selected,
-		onselect
+		onrename
 	}: Props = $props();
 
 	const STEP = GRID;
@@ -602,19 +599,17 @@
 	{/each}
 
 	{#each boxes as { unit, at } (unit.id)}
-		<button
-			type="button"
+		<a
+			href={unitHref(unit)}
 			use:tracked={unit.id}
 			class="box box--{unit.state}"
-			class:box--on={unit.id === selected}
 			style="left: {at.x}px; top: {at.y}px; width: {BOX.w}px; height: {BOX.h}px"
 			title={unit.title}
-			aria-pressed={unit.id === selected}
-			onclick={() => onselect(unit.id)}
+			draggable="false"
 		>
 			<span class="box__title">{unit.title}</span>
 			<span class="box__state">{stateLabel(unit.state)}</span>
-		</button>
+		</a>
 	{/each}
 
 	{#each exits as exit (exit.id)}
@@ -983,6 +978,7 @@
 		padding: 0 $space-2;
 		line-height: 1.25;
 		text-align: left;
+		text-decoration: none;
 		background: $neutral-0;
 		border: 1px solid var(--tone);
 		border-bottom-width: 3px;
@@ -998,9 +994,6 @@
 		&--done { --tone: #{$success-700}; }
 
 		&:hover { box-shadow: $shadow-md; }
-
-		&--on,
-		&--on:hover { box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 30%, transparent); }
 
 		&:focus-visible {
 			outline: 2px solid $primary-500;

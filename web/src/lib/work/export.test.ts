@@ -42,6 +42,7 @@ const run: UnitRun = {
 	factory_id: 'f1',
 	line_id: 'a',
 	line_name: 'Coder',
+	exit_id: '',
 	model: 'claude-opus-5-5',
 	status: 'failed',
 	paused: false,
@@ -55,6 +56,7 @@ const run: UnitRun = {
 	context_tokens: 60,
 	context_window: 0,
 	cost_usd: null,
+	quota: null,
 	error: 'boom',
 	started_at: '2026-12-23T10:00:05Z',
 	ended_at: '2026-12-23T10:01:10Z'
@@ -78,6 +80,7 @@ const source = {
 		})
 	],
 	attachments: [{ id: 'i', unit_id: unit.id, name: 'shot.png', media_type: 'image/png', size: 2048, at: '' }],
+	diagnoses: [],
 	exportedAt: '2026-12-23T11:00:00Z'
 };
 
@@ -119,6 +122,15 @@ describe('exportReport', () => {
 
 	it('keeps a long text whole in a block its own backticks cannot close', () => {
 		expect(report).toContain(`\`\`\`\`\n\`\`\`\n${'line\n'.repeat(500)}end\n\`\`\`\``);
+	});
+
+	it('holds the advice Doctor gave', () => {
+		const diagnosed = exportReport({
+			...source,
+			diagnoses: [{ status: 'succeeded', summary: 'Too slow', advice: [], created_at: 'now', provider: 'claude', model: '' } as never]
+		});
+		expect(diagnosed).toContain('## Doctor');
+		expect(diagnosed).toContain('Too slow');
 	});
 
 	it('says when there is nothing', () => {

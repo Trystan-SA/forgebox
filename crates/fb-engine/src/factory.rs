@@ -7,13 +7,14 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use fb_storage::{
-    FactoryStore, Given, Harness, Line, LineAnswer, LineKind, MAX_RECORD_TEXT, Note, Progress,
-    ProjectStore, RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
-    Usage, chain_order, leading_to,
+    Exit, FactoryStore, Given, Line, LineAnswer, LineKind, MAX_RECORD_TEXT, Note, Progress,
+    ProjectStore, Ruling, RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun, UnitRuns,
+    UnitStore, Usage, branch_name, chain_order, delivering_exit, leading_to,
 };
 use fb_workbench::{
     Agent, CLAUDE_TOKEN_VARIABLE, Checked, Checkout, ClaudeTokens, Connections, Entry, Plan,
-    Sandbox, SandboxSpec, Token, Tokens, Transcript, Verdict, headless_command, reason,
+    Proposal, Publisher, Sandbox, SandboxSpec, Token, Tokens, Transcript, Verdict,
+    headless_command, reason,
 };
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
@@ -35,6 +36,7 @@ pub struct Executor {
     pub projects: Arc<dyn ProjectStore>,
     pub sandbox: Arc<dyn Sandbox>,
     pub checkout: Arc<dyn Checkout>,
+    pub publisher: Arc<dyn Publisher>,
     pub connections: Arc<dyn Connections>,
     pub claude: Arc<dyn ClaudeTokens>,
     pub settings: Settings,
@@ -46,22 +48,31 @@ const NO_CLAUDE: &str =
 const REDACTED: &str = "[Claude token]";
 const LOST: &str = "the worker running it was lost";
 const LAST_LINE: &str = "The last line has finished";
+const NOTHING_CHANGED: &str = "No file changed: no pull request was opened";
+const UNWANTED: &str = "the unit is no longer wanted: nothing was published";
+const DEFAULT_INSTRUCTION: &str = "Write the pull request that delivers the changes of the working \
+    copy. Judging them is not your job: the lines before this one did.";
+const HOW_TO_ANSWER: &str = "## Your answer\nThe changes of the working copy are what is delivered: \
+    do not edit files, commit, push or open anything yourself. End your answer with exactly one \
+    JSON object: {\"decision\": \"open\", \"title\": \"<title of the pull request>\", \
+    \"body\": \"<description in Markdown>\"}";
+const HOW_TO_REJECT: &str = "\nIf, and only if, the instruction above names a reason to reject and the \
+    changes meet it, answer instead {\"decision\": \"reject\", \
+    \"reason\": \"<why, for the person who asked>\"}. Do not reject for any other reason.";
+const MAY_NOT_REJECT: &str = "the exit has no instruction, so it may not reject the changes";
 const STOPPING: &str = "ForgeBox stopped while the run was running";
 const MARK_BASE: &str = "cp .git/index .git/forgebox-index && export GIT_INDEX_FILE=.git/forgebox-index \
     && git add -A . && tree=$(git write-tree) \
     && base=$(git -c user.name=ForgeBox -c user.email=forgebox@localhost commit-tree \"$tree\" \
     -p HEAD -m base) && git update-ref refs/forgebox/base \"$base\"";
-const CHANGES: &str = "git add -A -N . && git diff refs/forgebox/base";
+const CHANGES: &str = "git add -A -N . && git -c core.quotePath=false diff \
+    --src-prefix=a/ --dst-prefix=b/ refs/forgebox/base";
 const CARRIED: &str = "patch=$(mktemp) && { git add -A -N . \
     && git diff --binary refs/forgebox/base >\"$patch\"; } 2>\"$patch.log\" && base64 \"$patch\" \
     || { cat \"$patch.log\"; exit 1; }";
 const APPLY: &str = "base64 -d | git apply --whitespace=nowarn";
 
-fn runnable(line: &Line) -> bool {
-    line.kind == LineKind::Agent && line.harness == Some(Harness::ClaudeCode)
-}
-
-fn after(lines: &[Line], origin: &str, line_id: &str) -> Then {
+fn after(lines: &[Line], exits: &[Exit], origin: &str, line_id: &str) -> Then {
     let order = chain_order(lines, origin);
     let next = order
         .iter()
@@ -69,12 +80,33 @@ fn after(lines: &[Line], origin: &str, line_id: &str) -> Then {
         .and_then(|at| order.get(at + 1))
         .and_then(|next| lines.iter().find(|line| line.automation_id == *next));
     match next {
-        Some(line) if runnable(line) => Then::Run(line.automation_id.clone()),
+        Some(line) if line.runs() => Then::Run(line.automation_id.clone()),
         Some(line) => Then::MoveAndWait(
             line.automation_id.clone(),
             format!("The line {} cannot run yet", line.name),
         ),
-        None => Then::Wait(LAST_LINE.into()),
+        None => match delivering_exit(exits, lines, origin) {
+            Some(exit) if exit.runs() => Then::Deliver(exit.id.clone()),
+            Some(exit) => Then::Wait(format!("The exit {} cannot run yet", exit.name)),
+            None => Then::Wait(LAST_LINE.into()),
+        },
+    }
+}
+
+fn delivery_line(exit: &Exit, at: &Line) -> Line {
+    let body = if exit.body.is_empty() {
+        DEFAULT_INSTRUCTION.to_owned()
+    } else {
+        exit.body.clone()
+    };
+    Line {
+        kind: LineKind::Agent,
+        name: exit.name.clone(),
+        body,
+        harness: exit.harness,
+        model: exit.model.clone(),
+        next: Vec::new(),
+        ..at.clone()
     }
 }
 
@@ -150,6 +182,9 @@ struct Job {
     unit: Unit,
     line: Line,
     lines: Vec<Line>,
+    exits: Vec<Exit>,
+    delivers: bool,
+    may_reject: bool,
 }
 
 #[derive(Default)]
@@ -160,7 +195,7 @@ struct Chain {
 }
 
 enum End {
-    Answered(Box<Job>, String),
+    Ended(Then),
     Failed(String),
     Unwanted,
 }
@@ -214,7 +249,7 @@ impl Executor {
             let end = tokio::select! {
                 () = stop.cancelled() => End::Failed(STOPPING.into()),
                 done = self.work(&run, chain, &progress, &gate) => match done {
-                    Ok((job, answer)) => End::Answered(job, answer),
+                    Ok(then) => End::Ended(then),
                     Err(cause) => End::Failed(cause),
                 },
                 lost = self.watch(&run.id, seen.clone(), &gate) => match lost {
@@ -224,18 +259,7 @@ impl Executor {
             };
             let meter = seen.borrow().meter.clone();
             let (status, error, then) = match end {
-                End::Answered(job, answer) => {
-                    chain
-                        .answers
-                        .retain(|kept| kept.line_id != job.line.automation_id);
-                    chain.answers.push(LineAnswer {
-                        line_id: job.line.automation_id.clone(),
-                        line_name: job.line.name.clone(),
-                        text: storable(&answer),
-                    });
-                    let then = after(&job.lines, &chain.origin, &run.line_id);
-                    (RunStatus::Succeeded, String::new(), then)
-                }
+                End::Ended(then) => (RunStatus::Succeeded, String::new(), then),
                 End::Unwanted => (RunStatus::Stopped, String::new(), Then::Nothing),
                 End::Failed(cause) => {
                     let cause = storable(&cause);
@@ -319,8 +343,11 @@ impl Executor {
         chain: &mut Chain,
         progress: &watch::Sender<Progress>,
         gate: &Mutex<()>,
-    ) -> Result<(Box<Job>, String), String> {
+    ) -> Result<Then, String> {
         let job = self.job(run).await?;
+        if job.delivers && run.given.changes.is_empty() {
+            return Ok(Then::Wait(NOTHING_CHANGED.into()));
+        }
         let token = self
             .connections
             .token(Agent::Claude, &job.unit.created_by)
@@ -359,27 +386,106 @@ impl Executor {
         self.keep(run, &job, &sandbox, chain, &previous)
             .await
             .map_err(clean)?;
+        if job.delivers {
+            self.record_changes(&job, &sandbox).await.map_err(clean)?;
+            let answer = self
+                .converse(&job, &sandbox, &previous, progress)
+                .await
+                .map_err(clean)?;
+            drop(gate.lock().await);
+            return self
+                .deliver(run, &job, &token, &answer, progress)
+                .await
+                .map_err(clean);
+        }
         let answer = self
             .converse(&job, &sandbox, &previous, progress)
             .await
             .map_err(clean)?;
         drop(gate.lock().await);
+        self.record_changes(&job, &sandbox).await.map_err(clean)?;
+        chain
+            .answers
+            .retain(|kept| kept.line_id != job.line.automation_id);
+        chain.answers.push(LineAnswer {
+            line_id: job.line.automation_id.clone(),
+            line_name: job.line.name.clone(),
+            text: storable(&answer),
+        });
+        let left = Given {
+            answer: String::new(),
+            changes: self.carried_changes(&sandbox, &job).await.map_err(clean)?,
+            origin: chain.origin.clone(),
+            answers: chain.answers.clone(),
+        };
+        self.runs
+            .keep_left(&run.id, &left)
+            .await
+            .map_err(said("saving what the run left failed"))?;
+        Ok(after(&job.lines, &job.exits, &chain.origin, &run.line_id))
+    }
+
+    async fn record_changes(&self, job: &Job, sandbox: &str) -> Result<(), String> {
         let diff = self
             .sandbox
-            .exec(&sandbox, CHANGES)
+            .exec(sandbox, CHANGES)
             .await
             .map_err(|err| format!("reading the changes failed: {err}"))?;
         if !diff.success {
-            return Err(clean(format!(
-                "reading the changes failed: {}",
-                diff.output
-            )));
+            return Err(format!("reading the changes failed: {}", diff.output));
         }
-        if !diff.output.trim().is_empty() {
-            let text = format!("Changes in the working copy:\n{}", diff.output);
-            self.record(&job, Note::Output, &text).await?;
+        self.record(job, Note::Changes, &diff.output)
+            .await
+            .map(drop)
+    }
+
+    async fn deliver(
+        &self,
+        run: &UnitRun,
+        job: &Job,
+        token: &Token,
+        answer: &str,
+        progress: &watch::Sender<Progress>,
+    ) -> Result<Then, String> {
+        let (title, body) = match Ruling::parse(answer).map_err(|err| err.to_string())? {
+            Ruling::Reject { reason } if job.may_reject => {
+                return Ok(Then::Reject(storable(&reason)));
+            }
+            Ruling::Reject { .. } => return Err(MAY_NOT_REJECT.into()),
+            Ruling::Open { title, body } => (title, body),
+        };
+        let project = self
+            .projects
+            .get_project(&job.unit.project_id)
+            .await
+            .map_err(said("reading the project failed"))?
+            .ok_or("project not found")?;
+        progress.send_modify(|p| p.activity = "Opening the pull request".into());
+        let now = progress.borrow().clone();
+        let signal = self
+            .runs
+            .report_run(&run.id, &now)
+            .await
+            .map_err(said("saving the run failed"))?;
+        if signal == Signal::Stop {
+            return Err(UNWANTED.into());
         }
-        Ok((Box::new(job), answer))
+        let clean = |text: String| text.replace(token.expose(), REDACTED);
+        let proposal = Proposal {
+            repository: project.repository,
+            branch: branch_name(&job.unit.title, &run.id),
+            title: clean(title),
+            body: clean(body),
+            changes: run.given.changes.clone(),
+        };
+        let address = self
+            .publisher
+            .publish(&proposal, token)
+            .await
+            .map_err(|err| err.to_string())?;
+        let opened = format!("Pull request opened: {address}");
+        self.record(job, Note::Output, &opened).await?;
+        Ok(Then::Done(opened))
     }
 
     async fn job(&self, run: &UnitRun) -> Result<Job, String> {
@@ -389,18 +495,30 @@ impl Executor {
             .await
             .map_err(said("reading the unit failed"))?
             .ok_or("unit of work not found")?;
-        let lines = self
+        let factory = self
             .factories
             .get_factory(&run.factory_id)
             .await
             .map_err(said("reading the factory failed"))?
-            .ok_or("factory not found")?
-            .lines;
+            .ok_or("factory not found")?;
+        let (lines, exits) = (factory.lines, factory.exits);
         let line = lines
             .iter()
             .find(|line| line.automation_id == run.line_id)
             .cloned()
             .ok_or("line not found")?;
+        let delivers = !run.exit_id.is_empty();
+        let mut may_reject = false;
+        let line = if delivers {
+            let exit = exits
+                .iter()
+                .find(|exit| exit.id == run.exit_id)
+                .ok_or("exit not found")?;
+            may_reject = !exit.body.is_empty();
+            delivery_line(exit, &line)
+        } else {
+            line
+        };
         let claude = self
             .claude
             .token(&unit.created_by)
@@ -412,6 +530,9 @@ impl Executor {
             unit,
             line,
             lines,
+            exits,
+            delivers,
+            may_reject,
         })
     }
 
@@ -497,14 +618,7 @@ impl Executor {
         }
     }
 
-    async fn keep(
-        &self,
-        run: &UnitRun,
-        job: &Job,
-        sandbox: &str,
-        chain: &Chain,
-        previous: &str,
-    ) -> Result<(), String> {
+    async fn carried_changes(&self, sandbox: &str, job: &Job) -> Result<String, String> {
         let diff = self
             .sandbox
             .exec(sandbox, CARRIED)
@@ -513,10 +627,21 @@ impl Executor {
         if !diff.success {
             return Err(format!("reading the changes failed: {}", diff.output));
         }
+        without_secret(&diff.output, job.claude.expose())
+    }
+
+    async fn keep(
+        &self,
+        run: &UnitRun,
+        job: &Job,
+        sandbox: &str,
+        chain: &Chain,
+        previous: &str,
+    ) -> Result<(), String> {
         let clean = |text: &str| storable(&text.replace(job.claude.expose(), REDACTED));
         let given = Given {
             answer: clean(previous),
-            changes: without_secret(&diff.output, job.claude.expose())?,
+            changes: self.carried_changes(sandbox, job).await?,
             origin: chain.origin.clone(),
             answers: chain.answers.clone(),
         };
@@ -535,7 +660,14 @@ impl Executor {
     ) -> Result<String, String> {
         let text = |err: fb_workbench::Error| err.to_string();
         progress.send_modify(|p| p.activity = "Starting the agent".into());
-        let given = prompt(&job.line, &job.unit, previous);
+        let mut given = prompt(&job.line, &job.unit, previous);
+        if job.delivers {
+            given.push_str("\n\n");
+            given.push_str(HOW_TO_ANSWER);
+            if job.may_reject {
+                given.push_str(HOW_TO_REJECT);
+            }
+        }
         self.record(job, Note::Prompt, &given).await?;
         let mut lines = self
             .sandbox
@@ -629,8 +761,8 @@ mod tests {
     use std::sync::Mutex;
 
     use fb_storage::{
-        MockFactoryStore, MockProjectStore, MockUnitJournal, MockUnitRuns, MockUnitStore, Place,
-        Project, UnitState,
+        Harness, LineKind, MockFactoryStore, MockProjectStore, MockUnitJournal, MockUnitRuns,
+        MockUnitStore, Place, Project, UnitState,
     };
     use fb_workbench::{Exec, Meter, MockCheckout, MockConnections, MockLines, MockSandbox, Root};
     use rstest::rstest;
@@ -652,6 +784,8 @@ mod tests {
         patches: Vec<String>,
         kept: Vec<(String, Given)>,
         moved: Vec<String>,
+        left: Vec<Given>,
+        published: Vec<Proposal>,
     }
 
     type Shared = Arc<Mutex<Seen>>;
@@ -693,6 +827,7 @@ mod tests {
             factory_id: "f1".into(),
             line_id: line.into(),
             line_name: line.into(),
+            exit_id: String::new(),
             model: String::new(),
             status: RunStatus::Running,
             paused: false,
@@ -715,6 +850,9 @@ mod tests {
         given: Given,
         applies: bool,
         first: Option<UnitRun>,
+        diff: &'static str,
+        exits: Vec<Exit>,
+        publishes: Result<&'static str, &'static str>,
     }
 
     impl Default for World {
@@ -728,6 +866,9 @@ mod tests {
                 given: Given::default(),
                 applies: true,
                 first: None,
+                diff: "+dark",
+                exits: vec![],
+                publishes: Ok("https://github.com/acme/shop/pull/7"),
             }
         }
     }
@@ -763,6 +904,11 @@ mod tests {
             Ok(())
         });
         let s = seen.clone();
+        runs.expect_keep_left().returning(move |_, left| {
+            s.lock().unwrap().left.push(left.clone());
+            Ok(())
+        });
+        let s = seen.clone();
         runs.expect_finish_run().returning(move |id, end| {
             let mut seen = s.lock().unwrap();
             let status = if wanted {
@@ -788,6 +934,23 @@ mod tests {
                 }
                 Then::Wait(reason) => seen.states.push((UnitState::Waiting, reason.clone())),
                 Then::Stall(cause) => seen.states.push((UnitState::Stalled, cause.clone())),
+                Then::Deliver(exit) => {
+                    seen.moved.push(exit.clone());
+                    return Ok(Some(UnitRun {
+                        exit_id: exit.clone(),
+                        given: Given {
+                            changes: seen
+                                .left
+                                .last()
+                                .map(|l| l.changes.clone())
+                                .unwrap_or_default(),
+                            ..Given::default()
+                        },
+                        ..run("r2", "a")
+                    }));
+                }
+                Then::Reject(reason) => seen.states.push((UnitState::Rejected, reason.clone())),
+                Then::Done(reason) => seen.states.push((UnitState::Done, reason.clone())),
             }
             Ok(None)
         });
@@ -816,13 +979,23 @@ mod tests {
         units.expect_get_unit().returning(|_| Ok(Some(unit())));
         let mut factories = MockFactoryStore::new();
         let lines = world.lines;
+        let exits = world.exits;
+        let mut publisher = fb_workbench::MockPublisher::new();
+        let publishes = world.publishes;
+        let s = seen.clone();
+        publisher.expect_publish().returning(move |proposal, _| {
+            s.lock().unwrap().published.push(proposal.clone());
+            publishes
+                .map(str::to_owned)
+                .map_err(|why| fb_workbench::Error::Backend(why.into()))
+        });
         factories.expect_get_factory().returning(move |_| {
             Ok(Some(fb_storage::Factory {
                 id: "f1".into(),
                 project_id: "p1".into(),
                 name: "F".into(),
                 entries: vec![],
-                exits: vec![],
+                exits: exits.clone(),
                 lines: lines.clone(),
                 created_by: "ana".into(),
                 created_at: chrono::Utc::now(),
@@ -851,13 +1024,14 @@ mod tests {
         });
         sandbox.expect_copy_in().returning(|_, _| Ok(()));
         sandbox.expect_allow().returning(|_, _| Ok(()));
-        sandbox.expect_exec().returning(|_, command| {
+        let diff = world.diff;
+        sandbox.expect_exec().returning(move |_, command| {
             Ok(Exec {
                 success: true,
                 output: if command == CARRIED {
                     "K2Rhcms=".into()
                 } else {
-                    "+dark".into()
+                    diff.into()
                 },
             })
         });
@@ -912,6 +1086,7 @@ mod tests {
                     files: vec![],
                     package_json: None,
                     forgebox_yml: None,
+                    apps: Vec::new(),
                 },
             ))
         });
@@ -928,6 +1103,7 @@ mod tests {
             projects: Arc::new(projects),
             sandbox: Arc::new(sandbox),
             checkout: Arc::new(checkout),
+            publisher: Arc::new(publisher),
             claude: Arc::new(claude_of(world.claude)),
             connections: Arc::new(connections),
             settings: Settings {
@@ -963,10 +1139,7 @@ mod tests {
                 ),
                 (Note::Thought, "Hmm".to_owned()),
                 (Note::Action, "Bash: ls".to_owned()),
-                (
-                    Note::Output,
-                    "Changes in the working copy:\n+dark".to_owned()
-                ),
+                (Note::Changes, "+dark".to_owned()),
             ]
         );
         assert_eq!(
@@ -1224,6 +1397,7 @@ mod tests {
                     files: vec![],
                     package_json: None,
                     forgebox_yml: Some("install: make deps".into()),
+                    apps: Vec::new(),
                 },
             ))
         });
@@ -1432,7 +1606,15 @@ mod tests {
         Then::Run("b".into())
     )]
     fn where_a_unit_goes_after_a_line(#[case] lines: Vec<Line>, #[case] expected: Then) {
-        assert_eq!(after(&lines, "a", "a"), expected);
+        assert_eq!(after(&lines, &[], "a", "a"), expected);
+    }
+
+    #[rstest]
+    #[case::claude("claude_code", Then::Deliver("x1".into()))]
+    #[case::another("codex", Then::Wait("The exit Open a PR cannot run yet".into()))]
+    fn after_the_last_line_comes_the_exit_it_feeds(#[case] harness: &str, #[case] expected: Then) {
+        let exits = [pull_request_exit("").with_agent(harness, "").unwrap()];
+        assert_eq!(after(&[line("a", &[])], &exits, "a", "a"), expected);
     }
 
     #[rstest]
@@ -1455,6 +1637,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Checkout for Hangs {
+        async fn apply(&self, checked: Checked, _: &str) -> Result<Checked, fb_workbench::Error> {
+            Ok(checked)
+        }
+
         async fn checkout(&self, _: &str, _: &Token) -> Result<Checked, fb_workbench::Error> {
             std::future::pending().await
         }
@@ -1518,6 +1704,7 @@ mod tests {
                     files: vec![],
                     package_json: None,
                     forgebox_yml: Some("install: make deps".into()),
+                    apps: Vec::new(),
                 },
             ))
         });
@@ -1623,6 +1810,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_keeps_what_it_left() {
+        let seen = ran(World::default()).await;
+
+        assert_eq!(seen.left.len(), 1);
+        assert_eq!(seen.left[0].changes, "K2Rhcms=");
+        assert_eq!(seen.left[0].origin, "a");
+        assert_eq!(seen.left[0].answers[0].line_id, "a");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_left_no_change_says_so() {
+        let seen = ran(World {
+            diff: "",
+            ..World::default()
+        })
+        .await;
+        assert_eq!(
+            seen.notes.last(),
+            Some(&(Note::Changes, "(no output)".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_changes_write_a_path_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        sh(
+            dir.path(),
+            "git init -q && git -c user.name=t -c user.email=t@example.com commit -qm a --allow-empty \
+             && git config diff.noprefix true",
+            "",
+        );
+        sh(dir.path(), MARK_BASE, "");
+        sh(dir.path(), "echo a > 'été.txt'", "");
+
+        let changes = sh(dir.path(), CHANGES, "");
+
+        assert!(
+            changes.contains("diff --git a/été.txt b/été.txt"),
+            "{changes}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_lost_run_loses_its_sandbox() {
         let seen = Shared::default();
         let mut executor = executor(World::default(), &seen);
@@ -1640,5 +1870,121 @@ mod tests {
 
         let seen = seen.lock().unwrap();
         assert_eq!(seen.destroyed, 1);
+    }
+
+    const OPEN: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"{\"decision\":\"open\",\"title\":\"Dark mode\",\"body\":\"Why\"}"}"#;
+    const REFUSE: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"{\"decision\":\"reject\",\"reason\":\"No tests\"}"}"#;
+
+    fn pull_request_exit(instruction: &str) -> Exit {
+        Exit::parse("x1", "pull_request", "Open a PR", &["a".into()])
+            .unwrap()
+            .with_instruction(instruction)
+            .unwrap()
+    }
+
+    fn delivery(answer: &'static str, changes: &str) -> World {
+        World {
+            exits: vec![pull_request_exit("Reject without tests")],
+            output: vec![answer],
+            first: Some(UnitRun {
+                exit_id: "x1".into(),
+                ..run("r1", "a")
+            }),
+            given: Given {
+                changes: changes.into(),
+                ..Given::default()
+            },
+            ..World::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_chain_goes_to_the_exit_it_feeds() {
+        let seen = ran(World {
+            exits: vec![pull_request_exit("")],
+            output: vec![OPEN],
+            ..World::default()
+        })
+        .await;
+
+        assert_eq!(seen.moved, ["x1"]);
+        assert_eq!(
+            seen.states,
+            [(
+                UnitState::Done,
+                "Pull request opened: https://github.com/acme/shop/pull/7".to_owned()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_delivery_follows_the_instruction_and_publishes_the_ruling() {
+        let seen = ran(delivery(OPEN, "K2Rhcms=")).await;
+
+        assert!(seen.prompts[0].starts_with("Reject without tests\n\n## Request\n"));
+        assert!(seen.prompts[0].contains("## Your answer"));
+        let proposal = &seen.published[0];
+        assert_eq!(proposal.title, "Dark mode");
+        assert_eq!(proposal.body, "Why\n\nGenerated by ForgeBox");
+        assert_eq!(proposal.changes, "K2Rhcms=");
+        assert_eq!(proposal.branch, "forgebox/t-r1");
+    }
+
+    #[tokio::test]
+    async fn a_rejection_refuses_the_unit_and_publishes_nothing() {
+        let seen = ran(delivery(REFUSE, "K2Rhcms=")).await;
+
+        assert_eq!(seen.states, [(UnitState::Rejected, "No tests".to_owned())]);
+        assert!(seen.published.is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_an_instruction_the_exit_neither_reviews_nor_rejects() {
+        let seen = ran(World {
+            exits: vec![pull_request_exit("")],
+            ..delivery(REFUSE, "K2Rhcms=")
+        })
+        .await;
+
+        assert!(!seen.prompts[0].contains("reject"), "{}", seen.prompts[0]);
+        assert!(!seen.prompts[0].contains("Review"), "{}", seen.prompts[0]);
+        assert_eq!(seen.states[0].0, UnitState::Stalled);
+        assert!(
+            seen.states[0].1.contains("no instruction"),
+            "{}",
+            seen.states[0].1
+        );
+        assert!(seen.published.is_empty());
+    }
+
+    #[rstest]
+    #[case::no_ruling(ANSWER, Ok(""), "the answer of the exit holds no ruling")]
+    #[case::publishing(OPEN, Err("GitHub answered 403"), "GitHub answered 403")]
+    #[tokio::test]
+    async fn a_delivery_that_cannot_end_stalls_the_unit_with_the_cause(
+        #[case] answer: &'static str,
+        #[case] publishes: Result<&'static str, &'static str>,
+        #[case] cause: &str,
+    ) {
+        let seen = ran(World {
+            publishes,
+            ..delivery(answer, "K2Rhcms=")
+        })
+        .await;
+
+        assert_eq!(seen.states[0].0, UnitState::Stalled);
+        assert!(seen.states[0].1.contains(cause), "{}", seen.states[0].1);
+    }
+
+    #[tokio::test]
+    async fn without_a_changed_file_no_agent_runs_and_nothing_is_published() {
+        let seen = ran(delivery(OPEN, "")).await;
+
+        assert_eq!(
+            seen.states,
+            [(UnitState::Waiting, NOTHING_CHANGED.to_owned())]
+        );
+        assert_eq!(seen.created, 0);
+        assert!(seen.published.is_empty());
     }
 }

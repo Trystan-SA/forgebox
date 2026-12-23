@@ -4,7 +4,7 @@ import type { Router } from '#lib/api/types';
 import { edgesOf, flowOf, plain, reasonLabel, type LineNode } from './flow';
 
 const entry = (id: string, line_id = ''): FactoryEntry => ({ id, kind: 'manual', name: id, line_id, detached: false, form: null, at: null });
-const exit = (id: string, line_id = ''): FactoryExit => ({ id, kind: 'merge', name: id, line_ids: line_id === '' ? [] : [line_id], detached: false, harness: null, model: '', at: null });
+const exit = (id: string, line_id = ''): FactoryExit => ({ id, kind: 'merge', name: id, line_ids: line_id === '' ? [] : [line_id], detached: false, harness: null, model: '', body: '', at: null });
 
 describe('flowOf with exits fed by a chosen line', () => {
 	it('lets a middle line deliver on its own', () => {

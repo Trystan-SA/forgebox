@@ -99,6 +99,8 @@ struct EntryBody {
     #[serde(default, deserialize_with = "nullable")]
     model: String,
     #[serde(default, deserialize_with = "nullable")]
+    body: String,
+    #[serde(default, deserialize_with = "nullable")]
     id: String,
     #[serde(default, deserialize_with = "nullable")]
     line_id: String,
@@ -137,6 +139,11 @@ fn entries(
         if !body.harness.trim().is_empty() || !body.model.trim().is_empty() {
             return Err(ApiError::bad_request(
                 "only a pull_request exit names a harness or a model",
+            ));
+        }
+        if !body.body.trim().is_empty() {
+            return Err(ApiError::bad_request(
+                "only a pull_request exit has an instruction",
             ));
         }
         let line_id = renamed.get(&body.line_id).unwrap_or(&body.line_id);
@@ -180,6 +187,7 @@ fn exits(
             .collect();
         let mut exit = Exit::parse(&id, &body.kind, &body.name, &line_ids)
             .and_then(|exit| exit.with_agent(&body.harness, &body.model))
+            .and_then(|exit| exit.with_instruction(&body.body))
             .and_then(|exit| exit.detach(body.detached))
             .map_err(|err| ApiError::bad_request(err.to_string()))?;
         exit.at = Point::optional(body.x, body.y);
@@ -417,7 +425,9 @@ pub(super) async fn revise(
     {
         Ok(Revision::Revised(factory)) => Ok(json_response(StatusCode::OK, &*factory)),
         Ok(Revision::Missing) => Err(ApiError::not_found(NOT_FOUND)),
-        Ok(Revision::InUse) => Err(ApiError::conflict("a removed line holds units of work")),
+        Ok(Revision::InUse) => Err(ApiError::conflict(
+            "a removed line or exit holds units of work",
+        )),
         Err(err) => Err(ApiError::internal("failed to revise factory", &err)),
     }
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Factory, Unit, UnitState } from '#lib/api/types';
+import type { Factory, Unit, UnitRun, UnitState } from '#lib/api/types';
 import type { Station } from './units';
 import {
 	attention,
@@ -10,7 +10,10 @@ import {
 	stateLabel,
 	stations,
 	nextWorkerName,
-	unitAfterRemoval
+	unitAfterRemoval,
+	canContinue,
+	allWorkLabel,
+	workGroups
 } from './units';
 
 function unit(patch: Partial<Unit>): Unit {
@@ -109,7 +112,7 @@ describe('units that need a person', () => {
 	});
 
 	it('are listed, the longest waiting first', () => {
-		expect(attention(floor).map((u) => u.id)).toEqual(['early', 'late']);
+		expect(attention(floor.flatMap((s) => s.units)).map((u) => u.id)).toEqual(['early', 'late']);
 	});
 });
 
@@ -218,5 +221,107 @@ describe('canRelaunch', () => {
 		['workbench', '', false]
 	])('a %s unit in state %s: %s', (place, state, expected) => {
 		expect(canRelaunch({ place, state } as never)).toBe(expected);
+	});
+});
+
+describe('canContinue', () => {
+	const line = (automation_id: string, next: string[], harness = 'claude_code') => ({
+		automation_id,
+		next,
+		kind: 'agent',
+		harness
+	});
+	const factories = [
+		{ id: 'f1', lines: [line('code', ['test']), line('test', []), line('py', [], 'pydantic')] }
+	] as unknown as Factory[];
+	const unit = { place: 'factory', state: 'waiting', factory_id: 'f1', line_id: 'code' } as Unit;
+	const run = { line_id: 'code', status: 'succeeded' } as UnitRun;
+
+	it.each([
+		['a finished line with a next one', unit, run, true],
+		['a unit in progress', { ...unit, state: 'in_progress' } as Unit, run, false],
+		['a unit on a workbench', { ...unit, place: 'workbench' } as Unit, run, false],
+		['no run', unit, null, false],
+		['a failed run', unit, { ...run, status: 'failed' } as UnitRun, false],
+		['a run of another line', unit, { ...run, line_id: 'test' } as UnitRun, false],
+		['the last line', { ...unit, line_id: 'test' } as Unit, { ...run, line_id: 'test' } as UnitRun, false]
+	])('answers for %s', (_, of, latest, can) => {
+		expect(canContinue(of, latest, factories)).toBe(can);
+	});
+});
+
+describe('allWorkLabel', () => {
+	it.each([
+		[0, 'All work'],
+		[1, 'All work, 1 needs attention'],
+		[3, 'All work, 3 need attention']
+	])('names %i units that need attention', (count, label) => {
+		expect(allWorkLabel(count)).toBe(label);
+	});
+});
+
+describe('canContinue to an exit', () => {
+	const delivering = (fed: string[], harness = 'claude_code') =>
+		[
+			{
+				id: 'f1',
+				lines: [
+					{ automation_id: 'a1', next: ['a2'] },
+					{ automation_id: 'a2', next: [] }
+				],
+				exits: [{ kind: 'pull_request', harness, line_ids: fed }]
+			}
+		] as unknown as Factory[];
+	const stopped = unit({ state: 'waiting', line_id: 'a2' });
+	const ran = { status: 'succeeded', line_id: 'a2', exit_id: '' } as UnitRun;
+
+	it.each([
+		['the last line', delivering(['a2']), ran, true],
+		['an earlier line', delivering(['a1']), ran, true],
+		['no line', delivering([]), ran, false],
+		['an exit that cannot run', delivering(['a2'], 'codex'), ran, false],
+		['the delivery already run', delivering(['a2']), { ...ran, exit_id: 'x1' }, false]
+	])('with an exit fed by %s', (_, factories, latest, can) => {
+		expect(canContinue(stopped, latest, factories)).toBe(can);
+	});
+});
+
+describe('workGroups', () => {
+	const at = (day: number) => `2026-12-0${day}T00:00:00Z`;
+	const all = [
+		unit({ id: 'done', state: 'done', title: 'Dark mode' }),
+		unit({ id: 'bench', place: 'workbench', state: '', title: 'Worker 1' }),
+		unit({ id: 'new', state: 'waiting', created_at: at(2), updated_at: at(4) }),
+		unit({ id: 'old', state: 'waiting', created_at: at(1), updated_at: at(3) }),
+		unit({ id: 'refused', state: 'rejected' }),
+		unit({ id: 'stuck', state: 'stalled' }),
+		unit({ id: 'busy', state: 'in_progress', request: 'Add a DARK theme' })
+	];
+	const seen = (text: string) => workGroups(all, text).map((g) => [g.label, g.units.map((u) => u.id)]);
+
+	it('groups by state, in the order asked, the longest waiting first where a person is needed', () => {
+		expect(seen('')).toEqual([
+			['In progress', ['busy']],
+			['Stalled', ['stuck']],
+			['Rejected', ['refused']],
+			['Waiting for a person', ['old', 'new']],
+			['Done', ['done']],
+			['Workbench', ['bench']]
+		]);
+	});
+
+	it('keeps only what the search finds in a title or a request, and no empty group', () => {
+		expect(seen(' dark ')).toEqual([
+			['In progress', ['busy']],
+			['Done', ['done']]
+		]);
+	});
+
+	it('lists the newest first where nothing is asked of a person', () => {
+		const done = [
+			unit({ id: 'first', state: 'done', created_at: at(1) }),
+			unit({ id: 'second', state: 'done', created_at: at(2) })
+		];
+		expect(workGroups(done, '')[0].units.map((u) => u.id)).toEqual(['second', 'first']);
 	});
 });

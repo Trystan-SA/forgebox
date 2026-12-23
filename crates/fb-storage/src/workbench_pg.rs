@@ -8,7 +8,7 @@ use crate::store::PgStore;
 use crate::workbench::{Change, Deletion, Outcome, Session, Start, Store};
 
 const COLUMNS: &str = "id, unit_id, agent, state, step, reason, sandbox_id, preview_port, \
-     created_by, created_at, updated_at, ended_at";
+     created_by, created_at, updated_at, ended_at, purpose";
 
 const ACTIVE: &str = "state NOT IN ('failed', 'stopped')";
 
@@ -28,6 +28,7 @@ fn session(row: &PgRow) -> Result<Session> {
         id: get(row, "id", C)?,
         unit_id: get(row, "unit_id", C)?,
         agent: parsed(C, &get::<String>(row, "agent", C)?, str::parse)?,
+        purpose: parsed(C, &get::<String>(row, "purpose", C)?, str::parse)?,
         state: parsed(C, &get::<String>(row, "state", C)?, str::parse)?,
         step: if step.is_empty() {
             None
@@ -79,9 +80,11 @@ impl Store for PgStore {
         let sql = format!(
             "INSERT INTO workbench_sessions ({COLUMNS})
              SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text,
-                    $8::integer, $9::text, $10::timestamptz, $11::timestamptz, NULL::timestamptz
+                    $8::integer, $9::text, $10::timestamptz, $11::timestamptz, NULL::timestamptz, $12::text
              WHERE EXISTS (SELECT 1 FROM units_of_work
-                           WHERE id = $2 AND place = 'workbench' AND holder = $9
+                           WHERE id = $2
+                             AND (($12 = 'work' AND place = 'workbench' AND holder = $9)
+                                  OR ($12 = 'preview' AND place = 'factory'))
                            FOR SHARE)
              ON CONFLICT (unit_id) WHERE {ACTIVE} DO NOTHING
              RETURNING {COLUMNS}"
@@ -98,6 +101,7 @@ impl Store for PgStore {
             .bind(&new.created_by)
             .bind(new.created_at)
             .bind(new.updated_at)
+            .bind(new.purpose.as_str())
             .fetch_optional(&self.pool)
             .await
             .map_err(Error::query("start workbench session"))?;

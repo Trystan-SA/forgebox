@@ -9,6 +9,19 @@ export interface FactoryLink {
 
 export const HOME_PATH = '/factory';
 
+export function isEditor(pathname: string): boolean {
+	return /^\/apps\/[^/]+$/.test(pathname);
+}
+
+export function isFullscreen(pathname: string, params: Pick<URLSearchParams, 'has'>): boolean {
+	return (
+		pathname.startsWith('/workbench') ||
+		pathname === '/factory' ||
+		isEditor(pathname) ||
+		(pathname === '/work' && params.has('unit'))
+	);
+}
+
 export function factoryHref(id: string): string {
 	return `${HOME_PATH}?factory=${id}`;
 }

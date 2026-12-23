@@ -10,14 +10,12 @@
 		isFolded,
 		isRaw,
 		kindLabel,
-		ofLatestRun,
 		preview,
 		rows,
 		spent,
 		thinkingSince,
 		waiting
 	} from '#lib/work/journal';
-	import type { Snippet } from 'svelte';
 
 	interface Props {
 		unitId: string;
@@ -25,14 +23,12 @@
 		factories: Factory[];
 		now: number;
 		live: boolean;
-		since: string | null;
-		previousRuns: number;
-		previous?: Snippet;
-		timeline?: boolean;
 		only?: (records: UnitRecord[]) => UnitRecord[];
+		hidden?: boolean;
+		onrecords?: (records: UnitRecord[] | null) => void;
 	}
 
-	let { unitId, version, factories, now, live, since, previousRuns, previous, timeline = false, only }: Props = $props();
+	let { unitId, version, factories, now, live, only, hidden = false, onrecords }: Props = $props();
 
 	const opened = $derived(unitId);
 	let records = $state<UnitRecord[] | null>(null);
@@ -45,16 +41,17 @@
 	let list = $state<HTMLOListElement>();
 	let following = true;
 
-	let unfolded = $state('');
 	const kept = $derived(only ? only(records ?? []) : (records ?? []));
-	const split = $derived(ofLatestRun(kept, since));
-	const folded = $derived(unfolded !== since);
-	const items = $derived(rows(folded ? split.latest : kept, factories));
+	const items = $derived(rows(kept, factories));
 	const idle = $derived(live ? thinkingSince(items) : null);
 
 	$effect(() => {
+		onrecords?.(error || records === null ? null : kept);
+	});
+
+	$effect(() => {
 		records;
-		if (list && following) list.scrollTop = list.scrollHeight;
+		if (!hidden && list && following) list.scrollTop = list.scrollHeight;
 	});
 
 	async function load() {
@@ -111,8 +108,7 @@
 	});
 </script>
 
-<section class="journal" class:journal--timeline={timeline} aria-label="Journal">
-	{#if !timeline}<h3 class="journal__title">Journal</h3>{/if}
+<section class="journal journal--timeline" aria-label="Journal" {hidden}>
 	{#if error}
 		<LoadError message={error} onaction={() => load()} />
 	{:else if records === null}
@@ -125,19 +121,6 @@
 			bind:this={list}
 			onscroll={() => (following = list ? atBottom(list) : true)}
 		>
-			{#if since}
-				<li>
-					<button
-						type="button"
-						class="journal__previous"
-						aria-expanded={!folded}
-						onclick={() => (unfolded = folded ? (since ?? '') : '')}
-					>
-						{folded ? '▸' : '▾'} Previous runs ({previousRuns})
-					</button>
-					{#if !folded}{@render previous?.()}{/if}
-				</li>
-			{/if}
 			{#each items as row, index (row.record.id)}
 				{#if row.day}
 					<li class="journal__day">{row.day}</li>
@@ -225,26 +208,7 @@
 		gap: $space-2;
 		min-height: 0;
 
-		&__title {
-			font-size: $text-sm;
-			font-weight: $font-semibold;
-			color: $neutral-700;
-		}
-
-		&__previous {
-			width: 100%;
-			padding: $space-1 $space-2;
-			font-size: $text-xs;
-			color: $neutral-600;
-			text-align: left;
-			background: $neutral-50;
-			border: 1px dashed $neutral-300;
-			border-radius: $radius-md;
-			cursor: pointer;
-
-			&:hover { background: $neutral-100; }
-			&:focus-visible { outline: 2px solid $primary-500; }
-		}
+		&[hidden] { display: none; }
 
 		&__thinking {
 			font-size: $text-xs;

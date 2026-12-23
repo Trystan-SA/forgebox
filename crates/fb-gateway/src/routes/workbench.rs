@@ -126,6 +126,30 @@ pub(super) async fn start(
     }
 }
 
+pub(super) async fn preview(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(unit_id): Path<String>,
+) -> ApiResult {
+    let api = workbench(&state)?;
+    visible_unit(&state, &caller, &unit_id).await?;
+    match api.preview(&unit_id, &caller.user_id).await {
+        Ok(session) => Ok(render(
+            &state,
+            &caller,
+            StatusCode::CREATED,
+            &session,
+            String::new(),
+        )),
+        Err(StartError::NoUnit) => Err(ApiError::not_found("unit of work not found")),
+        Err(StartError::Active(_)) => Err(ApiError::conflict("a session is already active")),
+        Err(
+            err @ (StartError::NotInFactory | StartError::NoChanges | StartError::NoConnection(_)),
+        ) => Err(ApiError::conflict(err.to_string())),
+        Err(err) => Err(ApiError::internal("failed to start the preview", &err)),
+    }
+}
+
 pub(super) async fn get_one(
     State(state): State<AppState>,
     caller: Caller,

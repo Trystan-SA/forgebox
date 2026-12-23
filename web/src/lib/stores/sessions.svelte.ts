@@ -5,6 +5,7 @@ import {
 	listWorkbenchTerminals,
 	openWorkbenchTerminal,
 	runWorkbenchCommand,
+	startWorkbenchPreview,
 	startWorkbenchSession,
 	stopWorkbenchSession
 } from '#lib/api/client';
@@ -16,7 +17,7 @@ import type {
 } from '#lib/api/types';
 import { pushToast } from '#lib/stores/toasts.svelte';
 import { extendStreak, failureMessage, NO_STREAK, type FailureStreak } from '#lib/work/errors';
-import { isReady, pollDelay } from '#lib/work/session';
+import { hasTerminals, isReady, pollDelay } from '#lib/work/session';
 import { defaultKind, needsDefault, sessionChanged, terminalsPollDelay } from '#lib/work/terminals';
 
 type State = {
@@ -100,7 +101,7 @@ function scheduleTerminals(unitId: string, immediately: boolean) {
 	const pending = terminalTimers.get(unitId);
 	if (pending !== undefined) clearTimeout(pending);
 	terminalTimers.delete(unitId);
-	const ready = isReady(sessionStore.byUnit[unitId] ?? null);
+	const ready = hasTerminals(sessionStore.byUnit[unitId] ?? null);
 	if (!ready) {
 		delete sessionStore.terminals[unitId];
 		return;
@@ -118,10 +119,10 @@ function scheduleTerminals(unitId: string, immediately: boolean) {
 }
 
 function put(unitId: string, session: WorkbenchSession | null) {
-	const wasReady = isReady(sessionStore.byUnit[unitId] ?? null);
+	const wasReady = hasTerminals(sessionStore.byUnit[unitId] ?? null);
 	sessionStore.byUnit[unitId] = session;
 	schedule(unitId);
-	if (isReady(session) !== wasReady || (isReady(session) && !terminalTimers.has(unitId))) {
+	if (hasTerminals(session) !== wasReady || (hasTerminals(session) && !terminalTimers.has(unitId))) {
 		scheduleTerminals(unitId, true);
 	}
 }
@@ -152,6 +153,10 @@ async function act(
 
 export function startSession(unitId: string): Promise<void> {
 	return act(unitId, (id) => startWorkbenchSession(id), 'Not started');
+}
+
+export function startPreview(unitId: string): Promise<void> {
+	return act(unitId, startWorkbenchPreview, 'Preview not started');
 }
 
 export function stopSession(unitId: string): Promise<void> {

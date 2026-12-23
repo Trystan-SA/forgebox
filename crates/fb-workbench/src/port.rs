@@ -149,6 +149,22 @@ pub trait Sandbox: Send + Sync {
 #[async_trait]
 pub trait Checkout: Send + Sync {
     async fn checkout(&self, repository: &str, token: &Token) -> Result<Checked, Error>;
+    async fn apply(&self, checked: Checked, changes: &str) -> Result<Checked, Error>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    pub repository: String,
+    pub branch: String,
+    pub title: String,
+    pub body: String,
+    pub changes: String,
+}
+
+#[cfg_attr(feature = "mocks", mockall::automock)]
+#[async_trait]
+pub trait Publisher: Send + Sync {
+    async fn publish(&self, proposal: &Proposal, token: &Token) -> Result<String, Error>;
 }
 
 #[cfg_attr(feature = "mocks", mockall::automock)]

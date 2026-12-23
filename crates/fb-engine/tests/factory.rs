@@ -11,8 +11,8 @@ use fb_storage::{
     RecordKind, RunStatus, Unit, UnitJournal, UnitRuns, UnitState, UnitStore,
 };
 use fb_workbench::{
-    Checked, Checkout, Connections, Exec, MockCheckout, MockConnections, MockLines, MockSandbox,
-    Root, Sandbox, Token,
+    Checked, Checkout, Connections, Exec, MockCheckout, MockConnections, MockLines, MockPublisher,
+    MockSandbox, Root, Sandbox, Token,
 };
 use uuid::Uuid;
 
@@ -101,6 +101,7 @@ fn executor(
         projects: store.clone(),
         sandbox,
         checkout,
+        publisher: Arc::new(MockPublisher::new()),
         connections,
         settings: Settings {
             image: "forgebox/workbench:latest".into(),
@@ -123,6 +124,7 @@ fn checkout() -> Arc<dyn Checkout> {
                 files: vec!["a.txt".into()],
                 package_json: None,
                 forgebox_yml: None,
+                apps: Vec::new(),
             },
         ))
     });
@@ -189,6 +191,7 @@ async fn a_due_unit_is_run_journaled_and_left_waiting_in_postgres() {
             RecordKind::Received,
             RecordKind::Prompt,
             RecordKind::Output,
+            RecordKind::Changes,
             RecordKind::State
         ]
     );

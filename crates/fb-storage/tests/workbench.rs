@@ -122,6 +122,41 @@ async fn start_is_refused_off_the_callers_workbench() {
 }
 
 #[tokio::test]
+async fn a_factory_unit_is_previewed_not_worked_on_and_taking_it_ends_the_preview() {
+    let s = store().await;
+    let unit = opened(&s, "ana").await;
+    let preview = Session::previewing(&id("session"), &unit.id, "ana", now());
+    assert_eq!(
+        s.start_session(&preview).await.unwrap(),
+        Start::NotOnWorkbench
+    );
+    sqlx::query(
+        "UPDATE units_of_work SET place = 'factory', holder = '', state = 'waiting' WHERE id = $1",
+    )
+    .bind(&unit.id)
+    .execute(s.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        s.start_session(&session(&unit, "ana")).await.unwrap(),
+        Start::NotOnWorkbench
+    );
+    assert_eq!(
+        s.start_session(&preview).await.unwrap(),
+        Start::Started(preview.clone())
+    );
+    assert_eq!(
+        s.get_session(&preview.id).await.unwrap(),
+        Some(preview.clone())
+    );
+
+    s.take_unit(&unit.id, "ana").await.unwrap();
+
+    let ended = s.get_session(&preview.id).await.unwrap().unwrap();
+    assert_eq!(ended.state, State::Stopped);
+}
+
+#[tokio::test]
 async fn a_second_start_returns_the_active_session() {
     let s = store().await;
     let unit = opened(&s, "ana").await;

@@ -127,6 +127,37 @@ async fn the_log_of_the_start_is_sent_only_while_the_session_starts(
     assert_eq!(reply.json()["log"], expected);
 }
 
+#[tokio::test]
+async fn a_preview_of_a_factory_unit_answers_201_and_its_port_is_reachable() {
+    let fake = Arc::new(FakeWorkbench::default());
+    let app = app_with(vec![unit("u1", Place::Factory, "")], Some(fake));
+
+    let reply = call(&app, Method::POST, "/api/v1/units/u1/preview", None).await;
+
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text());
+    assert_eq!(reply.json()["purpose"], "preview");
+}
+
+#[rstest]
+#[case::missing_unit(vec![], None, StatusCode::NOT_FOUND)]
+#[case::someone_elses_workbench(vec![unit("u1", Place::Workbench, "bob")], None, StatusCode::NOT_FOUND)]
+#[case::no_changes(vec![unit("u1", Place::Factory, "")], Some(StartError::NoChanges), StatusCode::CONFLICT)]
+#[case::on_a_workbench(vec![unit("u1", Place::Workbench, ME)], Some(StartError::NotInFactory), StatusCode::CONFLICT)]
+#[tokio::test]
+async fn a_preview_is_refused(
+    #[case] units: Vec<Unit>,
+    #[case] error: Option<StartError>,
+    #[case] status: StatusCode,
+) {
+    let fake = Arc::new(FakeWorkbench::default());
+    *fake.start_error.lock().unwrap() = error;
+    let app = app_with(units, Some(fake));
+
+    let reply = call(&app, Method::POST, "/api/v1/units/u1/preview", None).await;
+
+    assert_eq!(reply.status, status, "{}", reply.text());
+}
+
 #[rstest]
 #[case::missing_unit(vec![], json!({}), StatusCode::NOT_FOUND)]
 #[case::someone_elses_workbench(vec![unit("u1", Place::Workbench, "bob")], json!({}), StatusCode::NOT_FOUND)]
@@ -570,6 +601,32 @@ fn raw(method: Method, uri: &str, headers: &[(&str, &str)], body: &str) -> Reque
         builder = builder.header(*name, *value);
     }
     builder.body(Body::from(body.to_owned())).unwrap()
+}
+
+#[rstest]
+#[case::a_factory_unit(Place::Factory, "", StatusCode::CREATED)]
+#[case::a_unit_taken_away(Place::Workbench, "bob", StatusCode::NOT_FOUND)]
+#[tokio::test]
+async fn a_preview_session_is_served_only_while_its_unit_is_in_a_factory(
+    #[case] place: Place,
+    #[case] holder: &str,
+    #[case] status: StatusCode,
+) {
+    let mut preview = session(State::Ready);
+    preview.purpose = fb_workbench::Purpose::Preview;
+    let fake = FakeWorkbench::with(preview);
+    *fake.address.lock().unwrap() = Some(upstream().await);
+    let app = app_with(vec![unit("u1", place, holder)], Some(fake));
+
+    let reply = call(
+        &app,
+        Method::GET,
+        "/api/v1/workbench/sessions/s1/preview/",
+        None,
+    )
+    .await;
+
+    assert_eq!(reply.status, status, "{}", reply.text());
 }
 
 #[tokio::test]

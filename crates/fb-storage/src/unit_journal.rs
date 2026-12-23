@@ -23,6 +23,7 @@ pub enum Kind {
     Action,
     Result,
     Output,
+    Changes,
     Failed,
 }
 
@@ -42,6 +43,7 @@ impl Kind {
             Self::Action => "action",
             Self::Result => "result",
             Self::Output => "output",
+            Self::Changes => "changes",
             Self::Failed => "failed",
         }
     }
@@ -60,6 +62,7 @@ impl Kind {
             "action" => Self::Action,
             "result" => Self::Result,
             "output" => Self::Output,
+            "changes" => Self::Changes,
             "failed" => Self::Failed,
             other => {
                 return Err(Error::data(
@@ -88,6 +91,7 @@ pub enum Note {
     Action,
     Result,
     Output,
+    Changes,
 }
 
 impl Note {
@@ -100,6 +104,7 @@ impl Note {
             Self::Action => Kind::Action,
             Self::Result => Kind::Result,
             Self::Output => Kind::Output,
+            Self::Changes => Kind::Changes,
         }
     }
 }
@@ -129,7 +134,7 @@ fn state_or_empty<S: Serializer>(
     serializer.serialize_str(state.map_or("", UnitState::as_str))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Usage {
     pub input_tokens: i64,
     pub cache_read_tokens: i64,
@@ -244,6 +249,7 @@ mod tests {
     #[case(Kind::Output, "output")]
     #[case(Kind::Action, "action")]
     #[case(Kind::Result, "result")]
+    #[case(Kind::Changes, "changes")]
     #[case(Kind::Failed, "failed")]
     fn a_kind_round_trips_its_name(#[case] kind: Kind, #[case] name: &str) {
         assert_eq!(kind.as_str(), name);
@@ -273,6 +279,7 @@ mod tests {
     #[case(Note::Action, Kind::Action)]
     #[case(Note::Result, Kind::Result)]
     #[case(Note::Output, Kind::Output)]
+    #[case(Note::Changes, Kind::Changes)]
     fn a_note_is_written_as_its_kind(#[case] note: Note, #[case] kind: Kind) {
         assert_eq!(note.kind(), kind);
     }

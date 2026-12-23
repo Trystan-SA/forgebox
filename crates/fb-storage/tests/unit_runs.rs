@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use chrono::{SubsecRound, Utc};
 use fb_storage::{
-    Factory, FactoryStore, Given, Harness, Line, LineAnswer, LineKind, Move, Note, PgStore, Place,
-    Progress, Project, ProjectStore, RecordKind, RunEnd, RunStatus, Signal, Then, Unit,
-    UnitJournal, UnitRun, UnitRuns, UnitState, UnitStore,
+    Exit, Factory, FactoryStore, Given, Harness, Line, LineAnswer, LineKind, Move, Note, PgStore,
+    Place, Progress, Project, ProjectStore, RecordKind, Revision, RunEnd, RunStatus, Signal, Then,
+    Unit, UnitJournal, UnitRun, UnitRuns, UnitState, UnitStore,
 };
 use fb_workbench::Meter;
 use tokio::sync::Mutex;
@@ -26,6 +26,10 @@ fn id(prefix: &str) -> String {
 }
 
 async fn arrived(s: &PgStore, harness: Harness) -> Unit {
+    arrived_on(s, harness, None).await
+}
+
+async fn arrived_on(s: &PgStore, harness: Harness, next: Option<&str>) -> Unit {
     let now = Utc::now().trunc_subsecs(6);
     let project_id = id("project");
     s.create_project(&Project {
@@ -39,7 +43,7 @@ async fn arrived(s: &PgStore, harness: Harness) -> Unit {
     .await
     .unwrap();
     let line = id("line");
-    let factory = Factory {
+    let mut factory = Factory {
         id: id("factory"),
         project_id: project_id.clone(),
         name: "F".into(),
@@ -56,6 +60,15 @@ async fn arrived(s: &PgStore, harness: Harness) -> Unit {
         created_at: now,
         updated_at: now,
     };
+    if let Some(next) = next {
+        factory.lines[0].next = vec![next.to_owned()];
+        factory.lines.push(Line {
+            kind: LineKind::Agent,
+            body: "Test it".into(),
+            harness: Some(Harness::ClaudeCode),
+            ..Line::workflow(next, "Tester")
+        });
+    }
     s.create_factory(&factory).await.unwrap();
     let unit = Unit {
         id: id("unit"),
@@ -171,6 +184,33 @@ async fn two_workers_never_both_claim_a_unit() {
     assert_eq!(claimed, 1);
 }
 
+#[rstest::rstest]
+#[case::kept("cGF0Y2g=", RunStatus::Succeeded, Some("cGF0Y2g="))]
+#[case::nothing_changed("", RunStatus::Succeeded, None)]
+#[case::failed("cGF0Y2g=", RunStatus::Failed, None)]
+#[tokio::test]
+async fn the_changes_of_a_unit_are_what_its_last_run_left(
+    #[case] left: &str,
+    #[case] status: RunStatus,
+    #[case] expected: Option<&str>,
+) {
+    let _guard = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    assert_eq!(s.changes_of(&unit.id).await.unwrap(), None);
+    let given = Given {
+        changes: left.to_owned(),
+        ..Given::default()
+    };
+    s.keep_left(&run.id, &given).await.unwrap();
+    s.finish_run(&run.id, &ended(&run, status, "", Then::Nothing))
+        .await
+        .unwrap();
+
+    assert_eq!(s.changes_of(&unit.id).await.unwrap().as_deref(), expected);
+}
+
 #[tokio::test]
 async fn a_report_keeps_the_figures_and_says_whether_the_run_is_still_wanted() {
     let _claims = CLAIMS.lock().await;
@@ -192,6 +232,14 @@ async fn a_report_keeps_the_figures_and_says_whether_the_run_is_still_wanted() {
             context_tokens: 12,
             context_window: 200_000,
             cost_usd: Some(0.5),
+            quota: Some(fb_workbench::Quota {
+                five_hour: Some(fb_workbench::Window {
+                    used: 0.5,
+                    spent: 0.25,
+                    resets_at: 7,
+                }),
+                seven_day: None,
+            }),
         },
     };
 
@@ -567,4 +615,261 @@ async fn a_run_is_replayed_once_and_only_on_a_line_that_is_still_there() {
     let gone = s.replay_unit(&unit.id, "ana", &run.id).await.unwrap();
 
     assert!(!matches!(gone, Move::Moved(_)));
+}
+
+async fn forked(s: &PgStore) -> (Unit, String) {
+    let next = id("line");
+    let unit = arrived_on(s, Harness::ClaudeCode, Some(&next)).await;
+    (unit, next)
+}
+
+async fn waited(s: &PgStore, unit: &Unit) -> UnitRun {
+    let run = claim(s, unit).await.unwrap();
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Succeeded, "", Then::Wait("stopped".into())),
+    )
+    .await
+    .unwrap();
+    run
+}
+
+#[tokio::test]
+async fn a_continued_unit_runs_the_next_line_with_what_was_left() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let (unit, next) = forked(&s).await;
+    let run = claim(&s, &unit).await.unwrap();
+    let left = Given {
+        answer: String::new(),
+        changes: "cGF0Y2g=".into(),
+        origin: unit.line_id.clone(),
+        answers: vec![LineAnswer {
+            line_id: unit.line_id.clone(),
+            line_name: "Coder".into(),
+            text: "Coded".into(),
+        }],
+    };
+    s.keep_left(&run.id, &left).await.unwrap();
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Succeeded, "", Then::Wait("stopped".into())),
+    )
+    .await
+    .unwrap();
+
+    let outcome = s.continue_unit(&unit.id, "ana").await.unwrap();
+
+    assert!(matches!(outcome, Move::Moved(_)));
+    let moved = stored(&s, &unit).await;
+    assert_eq!(
+        (moved.line_id.clone(), moved.state),
+        (next.clone(), Some(UnitState::InProgress))
+    );
+    assert_eq!(moved.reason, "");
+    let record = s.list_journal(&unit.id).await.unwrap().pop().unwrap();
+    assert_eq!(
+        (record.kind, record.actor.as_str(), record.from_line_id),
+        (RecordKind::Moved, "ana", unit.line_id.clone())
+    );
+    let following = claim(&s, &unit).await.unwrap();
+    assert_eq!(following.line_id, next);
+    assert_eq!(following.given, left);
+}
+
+#[tokio::test]
+async fn a_run_that_kept_nothing_is_continued_from_its_journal() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let (unit, _) = forked(&s).await;
+    let run = claim(&s, &unit).await.unwrap();
+    s.note_unit(&unit.id, "Coder", Note::Output, "Coded")
+        .await
+        .unwrap();
+    s.note_unit(
+        &unit.id,
+        "Coder",
+        Note::Output,
+        "Changes in the working copy:\ndiff --git a/x b/x\n",
+    )
+    .await
+    .unwrap();
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Succeeded, "", Then::Wait("stopped".into())),
+    )
+    .await
+    .unwrap();
+
+    s.continue_unit(&unit.id, "ana").await.unwrap();
+
+    let following = claim(&s, &unit).await.unwrap();
+    assert_eq!(following.given.changes, "ZGlmZiAtLWdpdCBhL3ggYi94Cg==");
+    assert_eq!(following.given.origin, unit.line_id);
+    assert_eq!(following.given.answers[0].text, "Coded");
+}
+
+#[tokio::test]
+async fn a_unit_is_continued_only_after_a_finished_line_with_a_next_one() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let (unit, _) = forked(&s).await;
+    let refused = |outcome: Move| matches!(outcome, Move::Refused(_));
+    assert!(refused(s.continue_unit(&unit.id, "ana").await.unwrap()));
+
+    let alone = arrived(&s, Harness::ClaudeCode).await;
+    waited(&s, &alone).await;
+    assert!(refused(s.continue_unit(&alone.id, "ana").await.unwrap()));
+
+    failed(&s, &unit).await;
+    assert!(refused(s.continue_unit(&unit.id, "ana").await.unwrap()));
+    assert!(matches!(
+        s.continue_unit("nobody", "ana").await.unwrap(),
+        Move::Missing
+    ));
+}
+
+const PATCHED: &str = "cGF0Y2g=";
+
+async fn with_exit(s: &PgStore, unit: &Unit, instruction: &str) -> String {
+    let factory = s.get_factory(&unit.factory_id).await.unwrap().unwrap();
+    let exit = Exit::parse(
+        &id("exit"),
+        "pull_request",
+        "Open a PR",
+        std::slice::from_ref(&unit.line_id),
+    )
+    .unwrap()
+    .with_instruction(instruction)
+    .unwrap();
+    let revision = s
+        .revise_factory(
+            &factory.id,
+            "F",
+            &[],
+            std::slice::from_ref(&exit),
+            &factory.lines,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(revision, Revision::Revised(_)), "{revision:?}");
+    exit.id
+}
+
+async fn left(s: &PgStore, run: &UnitRun) {
+    let given = Given {
+        changes: PATCHED.into(),
+        origin: run.line_id.clone(),
+        ..Given::default()
+    };
+    s.keep_left(&run.id, &given).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_delivery_is_a_run_on_the_exit_with_what_the_chain_left() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let exit = with_exit(&s, &unit, "Reject without tests").await;
+    let stored_exits = s
+        .get_factory(&unit.factory_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .exits;
+    assert_eq!(stored_exits[0].body, "Reject without tests");
+    let run = claim(&s, &unit).await.unwrap();
+    left(&s, &run).await;
+
+    let deliver = Then::Deliver(exit.clone());
+    let delivery = s
+        .finish_run(&run.id, &ended(&run, RunStatus::Succeeded, "", deliver))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(delivery.exit_id, exit);
+    assert_eq!(delivery.line_id, unit.line_id);
+    assert_eq!(delivery.line_name, "Open a PR");
+    assert_eq!(delivery.given.changes, PATCHED);
+    assert_eq!(stored(&s, &unit).await.node_id, exit);
+
+    let stall = Then::Stall("GitHub answered 403".into());
+    s.finish_run(
+        &delivery.id,
+        &ended(&delivery, RunStatus::Failed, "x", stall),
+    )
+    .await
+    .unwrap();
+    s.relaunch_unit(&unit.id, "ana").await.unwrap();
+    let again = claim(&s, &unit).await.unwrap();
+    assert_eq!(again.exit_id, exit);
+    assert_eq!(again.given.changes, PATCHED);
+
+    let done = Then::Done("Pull request opened: https://github.com/a/b/pull/1".into());
+    s.finish_run(&again.id, &ended(&again, RunStatus::Succeeded, "", done))
+        .await
+        .unwrap();
+    assert_eq!(stored(&s, &unit).await.state, Some(UnitState::Done));
+}
+
+#[tokio::test]
+async fn a_unit_that_stopped_before_its_delivery_is_continued_to_the_exit() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    left(&s, &run).await;
+    let waits = Then::Wait("The last line has finished".into());
+    s.finish_run(&run.id, &ended(&run, RunStatus::Succeeded, "", waits))
+        .await
+        .unwrap();
+    let exit = with_exit(&s, &unit, "").await;
+
+    let moved = s.continue_unit(&unit.id, "ana").await.unwrap();
+
+    assert!(matches!(moved, Move::Moved(_)), "{moved:?}");
+    let delivery = claim(&s, &unit).await.unwrap();
+    assert_eq!(delivery.exit_id, exit);
+    assert_eq!(delivery.given.changes, PATCHED);
+    let rejects = Then::Reject("No tests".into());
+    s.finish_run(
+        &delivery.id,
+        &ended(&delivery, RunStatus::Succeeded, "", rejects),
+    )
+    .await
+    .unwrap();
+    let unit = stored(&s, &unit).await;
+    assert_eq!(unit.state, Some(UnitState::Rejected));
+    assert_eq!(unit.reason, "No tests");
+
+    s.replay_unit(&unit.id, "ana", &delivery.id).await.unwrap();
+
+    let replayed = claim(&s, &unit).await.unwrap();
+    assert_eq!(replayed.exit_id, exit);
+    assert_eq!(replayed.given.changes, PATCHED);
+}
+
+#[tokio::test]
+async fn an_exit_that_a_unit_is_at_is_not_removed() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let exit = with_exit(&s, &unit, "").await;
+    let run = claim(&s, &unit).await.unwrap();
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Succeeded, "", Then::Deliver(exit)),
+    )
+    .await
+    .unwrap();
+    let factory = s.get_factory(&unit.factory_id).await.unwrap().unwrap();
+
+    let revision = s
+        .revise_factory(&factory.id, "F", &[], &[], &factory.lines, Utc::now())
+        .await
+        .unwrap();
+
+    assert_eq!(revision, Revision::InUse);
 }

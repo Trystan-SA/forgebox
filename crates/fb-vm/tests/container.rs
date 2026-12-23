@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn image() -> String {
     std::env::var("FORGEBOX_TEST_WORKBENCH_IMAGE")
-        .unwrap_or_else(|_| "forgebox/workbench:dev".into())
+        .unwrap_or_else(|_| "forgebox/workbench:latest".into())
 }
 
 async fn sandbox(domains: &[&str]) -> (Container, String) {

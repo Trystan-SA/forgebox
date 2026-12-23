@@ -1093,7 +1093,7 @@ async fn exits_are_stored_in_order_and_checked_like_entries() {
     assert!(!id.is_empty());
     assert_eq!(
         exits[1],
-        json!({"id": id, "kind": "message", "name": "Tell the team", "line_ids": [], "detached": false, "harness": null, "model": "", "at": null})
+        json!({"id": id, "kind": "message", "name": "Tell the team", "line_ids": [], "detached": false, "harness": null, "model": "", "body": "", "at": null})
     );
 
     let revised = put(
@@ -1237,7 +1237,7 @@ async fn a_revision_cannot_remove_a_line_that_holds_a_unit() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::CONFLICT);
-    assert_eq!(reply.error(), "a removed line holds units of work");
+    assert_eq!(reply.error(), "a removed line or exit holds units of work");
     assert_eq!(app.work.lock().factories, before);
 }
 
@@ -1490,6 +1490,7 @@ async fn the_runs_of_a_unit_are_given_oldest_first_with_their_meter() {
         factory_id: FACTORY.into(),
         line_id: LINE.into(),
         line_name: "Coder".into(),
+        exit_id: String::new(),
         model: "claude-haiku-5-5".into(),
         status: fb_storage::RunStatus::Running,
         paused: false,
@@ -1534,6 +1535,7 @@ async fn a_run_is_replayed_unless_the_unit_is_in_progress() {
             factory_id: FACTORY.into(),
             line_id: LINE.into(),
             line_name: "Coder".into(),
+            exit_id: String::new(),
             model: String::new(),
             status: fb_storage::RunStatus::Failed,
             paused: false,
@@ -1556,6 +1558,23 @@ async fn a_run_is_replayed_unless_the_unit_is_in_progress() {
     let other = replay("/api/v1/units/u1/runs/run-u2/replay").await;
     assert_eq!(other.status, StatusCode::CONFLICT);
     let unknown = replay("/api/v1/units/u9/runs/run-u1/replay").await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_unit_is_continued_only_when_it_is_waiting() {
+    let app = seeded(vec![
+        in_factory("u1", FACTORY, UnitState::Waiting),
+        in_factory("u2", FACTORY, UnitState::InProgress),
+    ]);
+    let go = |path: &'static str| call(&app, Method::POST, path, None);
+
+    let done = go("/api/v1/units/u1/continue").await;
+    assert_eq!(done.status, StatusCode::OK);
+    assert_eq!(done.json()["state"], "in_progress");
+    let busy = go("/api/v1/units/u2/continue").await;
+    assert_eq!(busy.status, StatusCode::CONFLICT);
+    let unknown = go("/api/v1/units/u9/continue").await;
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);
 }
 
@@ -1914,6 +1933,30 @@ async fn a_bad_exit_agent_is_refused(#[case] exit: Value, #[case] error: &str) {
 }
 
 #[tokio::test]
+async fn a_pull_request_exit_keeps_its_instruction_and_no_other_node_has_one() {
+    let app = seeded(Vec::new());
+    let created = post(
+        &app,
+        "/api/v1/factories",
+        json!({"project_id": PROJECT, "name": "F", "exits": [
+            {"kind": "pull_request", "name": "PR", "body": " Reject without tests "}
+        ]}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.error());
+    assert_eq!(created.json()["exits"][0]["body"], "Reject without tests");
+
+    for bad in [
+        json!({"project_id": PROJECT, "name": "F", "exits": [{"kind": "merge", "name": "M", "body": "x"}]}),
+        json!({"project_id": PROJECT, "name": "F", "entries": [{"kind": "manual", "name": "E", "body": "x"}]}),
+    ] {
+        let reply = post(&app, "/api/v1/factories", bad).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.error(), "only a pull_request exit has an instruction");
+    }
+}
+
+#[tokio::test]
 async fn an_entry_refuses_a_harness() {
     let app = seeded(Vec::new());
     let reply = post(
@@ -2099,6 +2142,7 @@ async fn only_a_signed_in_person_changes_what_a_factory_runs() {
         (Method::POST, "/api/v1/units/u1/pause"),
         (Method::POST, "/api/v1/units/u1/resume"),
         (Method::POST, "/api/v1/units/u1/runs/r1/replay"),
+        (Method::POST, "/api/v1/units/u1/continue"),
         (Method::POST, "/api/v1/units/u1/reject"),
         (Method::POST, "/api/v1/units/u1/session"),
         (Method::DELETE, "/api/v1/units/u1/session"),

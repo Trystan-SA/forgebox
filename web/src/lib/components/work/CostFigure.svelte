@@ -1,12 +1,14 @@
 <script lang="ts">
 	import type { UnitRun } from '#lib/api/types';
 	import { placeBubble } from '#lib/work/bubble';
-	import { costExplanation, costLabel } from '#lib/work/run';
+	import { apiPrice, costNote } from '#lib/work/run';
 
 	let { run }: { run: UnitRun } = $props();
 
+	const LINGER = 200;
+
 	const id = $props.id();
-	const why = $derived(costExplanation(run));
+	const price = $derived(apiPrice(run));
 
 	let trigger = $state<HTMLButtonElement>();
 	let bubble = $state<HTMLDivElement>();
@@ -23,7 +25,28 @@
 		open = true;
 	}
 
+	let leaving: ReturnType<typeof setTimeout> | undefined;
+	let hovered = false;
+
+	function enter() {
+		clearTimeout(leaving);
+		hovered = true;
+		if (!open) show();
+	}
+
+	function leave() {
+		hovered = false;
+		leaving = setTimeout(hide, LINGER);
+	}
+
+	function blur() {
+		if (!hovered) hide();
+	}
+
+	$effect(() => () => clearTimeout(leaving));
+
 	function hide() {
+		clearTimeout(leaving);
 		bubble?.hidePopover();
 		open = false;
 	}
@@ -37,26 +60,21 @@
 
 <svelte:window onscrollcapture={hide} onresize={hide} />
 
-{#if why}
-	<span class="cost" role="presentation" onpointerenter={show} onpointerleave={hide}>
-		<button type="button" class="cost__trigger" aria-describedby={id} bind:this={trigger} onfocus={show} onblur={hide} onclick={show} onkeydown={keydown}>
-			{costLabel(run)}
+<span class="cost" class:cost--unbilled={!price.billed} role="presentation" onpointerenter={enter} onpointerleave={leave}>
+		<button type="button" class="cost__trigger" aria-describedby={id} bind:this={trigger} onfocus={show} onblur={blur} onclick={show} onkeydown={keydown}>
+			{price.label}
 		</button>
 		<div {id} role="tooltip" popover="manual" class="cost__bubble" style:left="{at.left}px" style:top="{at.top}px" bind:this={bubble}>
-			<p>{why.note}</p>
-			<dl class="cost__tokens">
-				{#each why.rows as row (row.label)}
-					<dt>{row.label}</dt>
-					<dd>{row.value}</dd>
-				{/each}
-			</dl>
+			<p>{costNote(run)}</p>
 		</div>
 	</span>
-{/if}
 
 <style lang="scss">
 	.cost {
+		&--unbilled { color: $neutral-500; }
+
 		&__trigger {
+			text-align: left;
 			padding: 0;
 			font: inherit;
 			color: inherit;
@@ -87,17 +105,5 @@
 			box-shadow: $shadow-md;
 		}
 
-		&__tokens {
-			display: grid;
-			grid-template-columns: auto auto;
-			justify-content: space-between;
-			gap: $space-1 $space-4;
-			margin: $space-2 0 0;
-			padding-top: $space-2;
-			border-top: 1px solid $neutral-200;
-
-			dt { font-size: inherit; color: $neutral-500; }
-			dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; color: $neutral-900; }
-		}
 	}
 </style>

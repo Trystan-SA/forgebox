@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -14,6 +14,46 @@ pub struct Meter {
     pub context_tokens: i64,
     pub context_window: i64,
     pub cost_usd: Option<f64>,
+    pub quota: Option<Quota>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Quota {
+    pub five_hour: Option<Window>,
+    pub seven_day: Option<Window>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    pub used: f64,
+    pub spent: f64,
+    pub resets_at: i64,
+}
+
+impl Window {
+    fn after(before: Option<Self>, report: &Value) -> Option<Self> {
+        let Some(level) = report["utilization"].as_f64() else {
+            return before;
+        };
+        let resets_at = report["resetsAt"].as_i64().unwrap_or(0);
+        Some(match before {
+            None => Self {
+                used: level,
+                spent: 0.0,
+                resets_at,
+            },
+            Some(before) if before.resets_at != resets_at => Self {
+                used: level,
+                spent: before.spent + level,
+                resets_at,
+            },
+            Some(before) => Self {
+                used: before.used.max(level),
+                spent: before.spent + (level - before.used).max(0.0),
+                resets_at,
+            },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +92,7 @@ pub struct Transcript {
     totals: Option<[i64; 4]>,
     context_window: i64,
     cost_usd: Option<f64>,
+    quota: Option<Quota>,
 }
 
 const INPUT: usize = 0;
@@ -106,6 +147,7 @@ impl Transcript {
             "assistant" => return self.response(&event),
             "user" => return results(&event),
             "result" => self.end(&event),
+            "rate_limit_event" => self.limits(&event),
             _ => {}
         }
         Vec::new()
@@ -130,6 +172,19 @@ impl Transcript {
             context_tokens: self.context_tokens,
             context_window: self.context_window,
             cost_usd: self.cost_usd,
+            quota: self.quota,
+        }
+    }
+
+    fn limits(&mut self, event: &Value) {
+        let windows = &event["rate_limit_info"]["unifiedWindows"];
+        let before = self.quota.unwrap_or_default();
+        let after = Quota {
+            five_hour: Window::after(before.five_hour, &windows["five_hour"]),
+            seven_day: Window::after(before.seven_day, &windows["seven_day"]),
+        };
+        if after != Quota::default() {
+            self.quota = Some(after);
         }
     }
 
@@ -483,6 +538,39 @@ mod tests {
             "{command}"
         );
         assert!(command.ends_with(end), "{command}");
+    }
+
+    fn limits(five: (f64, i64), week: (f64, i64)) -> String {
+        json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{
+            "five_hour":{"utilization":five.0,"resetsAt":five.1},
+            "seven_day":{"utilization":week.0,"resetsAt":week.1}}}})
+        .to_string()
+    }
+
+    #[rstest]
+    #[case::one_report(&[(0.40, 1)], 0.40, 0.0)]
+    #[case::the_level_rose(&[(0.40, 1), (0.42, 1), (0.43, 1)], 0.43, 0.03)]
+    #[case::the_window_reset(&[(0.90, 1), (0.92, 1), (0.01, 2)], 0.01, 0.03)]
+    #[case::a_late_report_is_lower(&[(0.40, 1), (0.39, 1), (0.40, 1)], 0.40, 0.0)]
+    fn the_quota_is_what_the_run_saw_the_subscription_spend(
+        #[case] reports: &[(f64, i64)],
+        #[case] used: f64,
+        #[case] spent: f64,
+    ) {
+        let mut t = Transcript::default();
+        for &five in reports {
+            assert!(t.read(&limits(five, (0.1, 9))).is_empty());
+        }
+        let five = t.meter().quota.unwrap().five_hour.unwrap();
+        assert!((five.used - used).abs() < 1e-9, "{five:?}");
+        assert!((five.spent - spent).abs() < 1e-9, "{five:?}");
+    }
+
+    #[test]
+    fn a_run_that_hears_of_no_limit_has_no_quota() {
+        let mut t = Transcript::default();
+        t.read(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}"#);
+        assert_eq!(t.meter().quota, None);
     }
 
     #[rstest]

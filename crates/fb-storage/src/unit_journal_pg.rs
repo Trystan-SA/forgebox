@@ -252,6 +252,39 @@ pub(crate) async fn advance_on(
         .map_err(Error::query("advance unit of work"))
 }
 
+pub(crate) async fn enter_exit_on(
+    conn: &mut PgConnection,
+    id: &str,
+    exit_id: &str,
+    actor: &str,
+) -> Result<bool> {
+    let sql = format!(
+        "WITH moved AS (
+             UPDATE units_of_work
+             SET node_id = $2, updated_at = NOW()
+             WHERE id = $1 AND place = 'factory' AND state = 'in_progress'
+               AND EXISTS (SELECT 1 FROM factory_exits x
+                           WHERE x.factory_id = units_of_work.factory_id AND x.id = $2)
+             RETURNING {UNIT_COLUMNS}
+         ), journal AS (
+             INSERT INTO unit_journal ({JOURNAL_COLUMNS})
+             SELECT $4, id, NOW(), 'moved', $3, factory_id, line_id, node_id, line_id,
+                    'in_progress', 'in_progress', ''
+             FROM moved
+         )
+         SELECT {UNIT_COLUMNS} FROM moved"
+    );
+    let moved = sqlx::query(trusted(&sql))
+        .bind(id)
+        .bind(exit_id)
+        .bind(actor)
+        .bind(Uuid::new_v4().to_string())
+        .fetch_optional(conn)
+        .await
+        .map_err(Error::query("send unit of work to an exit"))?;
+    Ok(moved.is_some())
+}
+
 pub(crate) async fn transition_on(
     conn: &mut PgConnection,
     id: &str,

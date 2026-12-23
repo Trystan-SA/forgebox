@@ -438,6 +438,7 @@ pub const MIGRATIONS: &[&str] = &[
 			updated_at TIMESTAMPTZ NOT NULL,
 			ended_at TIMESTAMPTZ
 		)",
+    "ALTER TABLE workbench_sessions ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'work'",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_sessions_active ON workbench_sessions(unit_id) WHERE state NOT IN ('failed', 'stopped')",
     "CREATE INDEX IF NOT EXISTS idx_workbench_sessions_unit ON workbench_sessions(unit_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_workbench_sessions_sandbox ON workbench_sessions(id) WHERE sandbox_id <> ''",
@@ -537,6 +538,7 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS given_answer TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS given_changes TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS given_chain TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS quota TEXT NOT NULL DEFAULT ''",
     "CREATE TABLE IF NOT EXISTS unit_replays (
 			record_id TEXT PRIMARY KEY,
 			run_id TEXT NOT NULL REFERENCES unit_runs(id) ON DELETE CASCADE
@@ -548,6 +550,36 @@ pub const MIGRATIONS: &[&str] = &[
 			cache_write_tokens BIGINT NOT NULL,
 			output_tokens BIGINT NOT NULL
 		)",
+    "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS left_changes TEXT",
+    "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS left_chain TEXT",
+    "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS exit_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE factory_exits ADD COLUMN IF NOT EXISTS body TEXT NOT NULL DEFAULT ''",
+    "CREATE TABLE IF NOT EXISTS unit_continuations (
+			record_id TEXT PRIMARY KEY,
+			changes TEXT NOT NULL,
+			chain TEXT NOT NULL
+		)",
+    "CREATE TABLE IF NOT EXISTS diagnoses (
+			id TEXT PRIMARY KEY,
+			unit_id TEXT NOT NULL REFERENCES units_of_work(id) ON DELETE CASCADE,
+			provider TEXT NOT NULL,
+			model TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL,
+			requested_by TEXT NOT NULL,
+			summary TEXT NOT NULL DEFAULT '',
+			advice TEXT NOT NULL DEFAULT '[]',
+			error TEXT NOT NULL DEFAULT '',
+			input_tokens BIGINT NOT NULL DEFAULT 0,
+			cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+			cache_write_tokens BIGINT NOT NULL DEFAULT 0,
+			output_tokens BIGINT NOT NULL DEFAULT 0,
+			cost_usd DOUBLE PRECISION,
+			created_at TIMESTAMPTZ NOT NULL,
+			taken_at TIMESTAMPTZ,
+			ended_at TIMESTAMPTZ
+		)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_diagnoses_running ON diagnoses(unit_id) WHERE status = 'running'",
+    "CREATE INDEX IF NOT EXISTS idx_diagnoses_unit ON diagnoses(unit_id, created_at)",
 ];
 
 pub(crate) async fn run(pool: &PgPool) -> Result<()> {
@@ -674,6 +706,8 @@ mod tests {
             "unit_runs",
             "unit_replays",
             "claude_tokens",
+            "unit_continuations",
+            "diagnoses",
         ];
         for table in tables {
             let needle = format!("CREATE TABLE IF NOT EXISTS {table} (");
@@ -704,6 +738,8 @@ mod tests {
                     || statement
                         .starts_with("ALTER TABLE unit_attachments ADD COLUMN IF NOT EXISTS")
                     || statement.starts_with("ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS")
+                    || statement
+                        .starts_with("ALTER TABLE workbench_sessions ADD COLUMN IF NOT EXISTS")
                     || statement.contains("ALTER TABLE factory_lines ADD COLUMN next")
                     || statement.contains("ALTER TABLE factory_exits ADD COLUMN line_ids")
                     || statement.contains("ALTER TABLE factories ADD COLUMN project_id")

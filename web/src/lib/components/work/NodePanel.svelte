@@ -66,7 +66,7 @@
 		) => void;
 		onmode: (lineId: string, mode: RouterMode) => void;
 		onform: (entryId: string, form: EntryForm | null) => void;
-		onexitagent: (exitId: string, patch: { harness?: HarnessKind | null; model?: string }) => void;
+		onexitagent: (exitId: string, patch: { harness?: HarnessKind | null; model?: string; body?: string }) => void;
 		onrename: (pick: Pick, name: string) => void;
 		onremove: (pick: Pick) => void;
 		onaddskill: (lineId: string, skill: Skill, share: boolean) => void;
@@ -309,6 +309,22 @@
 					model={target.exit.model}
 					onchange={(choice) => onexitagent(target.exit.id, choice)}
 				/>
+			</div>
+			<div class="panel__field">
+				<MarkdownField
+					id="exit-body"
+					label="Instruction"
+					placeholder="Reject the changes if a test is missing. Describe them as: Why, What, How to test."
+					value={target.exit.body}
+					invalid={target.exit.body.length > MAX_LINE_BODY}
+					describedby="exit-body-hint"
+					onchange={(body) => onexitagent(target.exit.id, { body })}
+				/>
+				{#if target.exit.body.length > MAX_LINE_BODY}
+					<p class="panel__problem" id="exit-body-hint" role="alert">{ISSUES['body-long']}</p>
+				{:else}
+					<p class="panel__note" id="exit-body-hint">How to write the pull request, or when to reject. Empty, it never rejects.</p>
+				{/if}
 			</div>
 		{/if}
 

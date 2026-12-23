@@ -1,4 +1,5 @@
-import type { Factory, Unit, UnitAttachment, UnitRecord, UnitRun, Usage } from '#lib/api/types';
+import type { Diagnosis, Factory, Unit, UnitAttachment, UnitRecord, UnitRun, Usage } from '#lib/api/types';
+import { diagnosisReport } from '#lib/work/doctor';
 import { sizeLabel } from '#lib/work/form';
 import { detail, kindLabel } from '#lib/work/journal';
 import { costLabel, durationLabel, runStatusLabel } from '#lib/work/run';
@@ -10,6 +11,7 @@ export interface ExportSource {
 	runs: UnitRun[];
 	records: UnitRecord[];
 	attachments: UnitAttachment[];
+	diagnoses: Diagnosis[];
 	exportedAt: string;
 }
 
@@ -99,6 +101,7 @@ export function exportReport(source: ExportSource): string {
 		...(unit.request ? ['## Request', block(unit.request)] : []),
 		'## Timeline',
 		...timeline(source),
+		...diagnosisReport(source.diagnoses),
 		...(images.length > 0 ? ['## Images', images.join('\n')] : [])
 	];
 	return `${parts.join('\n\n')}\n`;

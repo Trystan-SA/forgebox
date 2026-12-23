@@ -27,6 +27,34 @@ pub enum Step {
     Launch,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    Work,
+    Preview,
+}
+
+impl Purpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Purpose::Work => "work",
+            Purpose::Preview => "preview",
+        }
+    }
+}
+
+impl FromStr for Purpose {
+    type Err = Error;
+
+    fn from_str(raw: &str) -> Result<Self, Error> {
+        match raw {
+            "preview" => Ok(Purpose::Preview),
+            "work" => Ok(Purpose::Work),
+            other => Err(Error::Backend(format!("unknown purpose {other:?}"))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     StepDone,

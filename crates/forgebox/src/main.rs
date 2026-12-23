@@ -1,4 +1,5 @@
 mod cli;
+mod publish;
 mod serve;
 mod workbench;
 

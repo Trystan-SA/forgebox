@@ -1,22 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Factory, Unit, UnitRecord, UnitRun } from '#lib/api/types';
-import { defaultTarget, numberedRuns, runRecords, sendTargets, sourceLink, unitHref, whereLabel, workQuery, replayable, sendable } from '#lib/work/history';
-
-describe('workQuery', () => {
-	it.each([
-		['', '', 0, {}],
-		['  cart ', '', 20, { q: 'cart' }],
-		['', 'stalled', 0, { state: 'stalled' }]
-	] as const)('text %j, state %j, offset %i', (text, state, offset, extra) => {
-		expect(workQuery({ text, state }, 'p1', offset)).toEqual({
-			project_id: 'p1',
-			newest_first: 'true',
-			limit: '20',
-			offset: String(offset),
-			...extra
-		});
-	});
-});
+import { openedPull, replayLabel, defaultTarget, numberedRuns, runRecords, sendTargets, sourceLink, unitHref, whereLabel, replayable, sendable } from '#lib/work/history';
 
 const factories = [{ id: 'f1', name: 'Product' }] as Factory[];
 const unit = (patch: Partial<Unit>) => ({ id: 'u1', factory_id: '', ...patch }) as Unit;
@@ -24,8 +8,8 @@ const unit = (patch: Partial<Unit>) => ({ id: 'u1', factory_id: '', ...patch }) 
 describe('where a unit is', () => {
 	it.each([
 		[unit({ place: 'workbench' }), 'Workbench', 'Open worker', '/workbench?unit=u1'],
-		[unit({ place: 'factory', factory_id: 'f1' }), 'Product', 'Open factory', '/factory?factory=f1&unit=u1'],
-		[unit({ place: 'factory', factory_id: 'gone' }), 'Factory', 'Open factory', '/factory?factory=gone&unit=u1']
+		[unit({ place: 'factory', factory_id: 'f1' }), 'Product', 'Open factory', '/factory?factory=f1'],
+		[unit({ place: 'factory', factory_id: 'gone' }), 'Factory', 'Open factory', '/factory?factory=gone']
 	])('places a unit', (given, where, label, href) => {
 		expect(whereLabel(given, factories)).toBe(where);
 		expect(sourceLink(given)).toEqual({ label, href });
@@ -125,5 +109,24 @@ describe('replayable and sendable', () => {
 		['workbench', 1, 2, true]
 	])('offers a send from the %s with %i runs and %i lines: %s', (place, runs, lines, expected) => {
 		expect(sendable(unit('', place), runs, Array(lines).fill(target))).toBe(expected);
+	});
+});
+
+describe('openedPull', () => {
+	it.each([
+		['Pull request opened: https://github.com/a/b/pull/7', 'https://github.com/a/b/pull/7'],
+		['Pull request opened: javascript:alert(1)', null],
+		['The last line has finished', null]
+	])('reads the address in %s', (reason, address) => {
+		expect(openedPull(reason)).toBe(address);
+	});
+});
+
+describe('replayLabel', () => {
+	it.each([
+		['factory', 'Replay node qa'],
+		['workbench', 'Replay node qa (stops the worker)']
+	] as const)('names the node from a %s', (place, label) => {
+		expect(replayLabel({ line_name: 'qa' }, place)).toBe(label);
 	});
 });

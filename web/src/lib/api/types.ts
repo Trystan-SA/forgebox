@@ -307,6 +307,7 @@ export interface Unit {
 }
 
 export type RecordKind =
+	| 'changes'
 	| 'opened'
 	| 'received'
 	| 'sent'
@@ -330,12 +331,60 @@ export interface Usage {
 
 export type RunStatus = 'running' | 'succeeded' | 'failed' | 'stopped';
 
+export interface QuotaWindow {
+	used: number;
+	spent: number;
+	resets_at: number;
+}
+
+export interface RunQuota {
+	five_hour: QuotaWindow | null;
+	seven_day: QuotaWindow | null;
+}
+
+export type AdviceAxis = 'speed' | 'cost' | 'human_intervention' | 'quality';
+
+export interface Advice {
+	axis: AdviceAxis;
+	target: 'request' | 'factory' | 'people';
+	subject: string;
+	title: string;
+	evidence: string;
+	action: string;
+}
+
+export interface Diagnosis {
+	id: string;
+	unit_id: string;
+	provider: string;
+	model: string;
+	status: 'running' | 'succeeded' | 'failed';
+	requested_by: string;
+	summary: string;
+	advice: Advice[];
+	error: string;
+	input_tokens: number;
+	cache_read_tokens: number;
+	cache_write_tokens: number;
+	output_tokens: number;
+	cost_usd: number | null;
+	created_at: string;
+	ended_at: string | null;
+}
+
+export interface DoctorProvider {
+	id: string;
+	label: string;
+	models: { id: string; label: string }[];
+}
+
 export interface UnitRun {
 	id: string;
 	unit_id: string;
 	factory_id: string;
 	line_id: string;
 	line_name: string;
+	exit_id: string;
 	model: string;
 	status: RunStatus;
 	paused: boolean;
@@ -349,6 +398,7 @@ export interface UnitRun {
 	context_tokens: number;
 	context_window: number;
 	cost_usd: number | null;
+	quota: RunQuota | null;
 	error: string;
 	started_at: string;
 	ended_at: string | null;
@@ -570,6 +620,7 @@ export interface FactoryExit {
 	detached: boolean;
 	harness: HarnessKind | null;
 	model: string;
+	body: string;
 	at: Spot | null;
 }
 
@@ -605,6 +656,7 @@ export interface EntryRequest {
 }
 
 export interface ExitRequest {
+	body?: string;
 	detached?: boolean;
 	harness?: HarnessKind;
 	model?: string;
@@ -675,6 +727,7 @@ export interface WorkbenchSession {
 	id: string;
 	unit_id: string;
 	agent: WorkbenchAgent;
+	purpose: 'work' | 'preview';
 	state: WorkbenchSessionState;
 	step: WorkbenchSessionStep;
 	reason: string;

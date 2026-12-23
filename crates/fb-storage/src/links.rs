@@ -69,6 +69,16 @@ pub fn leading_to<'a>(lines: &'a [Line], id: &'a str) -> impl Iterator<Item = &'
         .filter(move |line| line.next.iter().any(|next| next == id))
 }
 
+#[must_use]
+pub fn follows<'a>(lines: &'a [Line], origin: &str, ran: &str) -> Option<&'a str> {
+    let order = chain_order(lines, origin);
+    let next = order.get(order.iter().position(|id| *id == ran)? + 1)?;
+    lines
+        .iter()
+        .find(|line| line.automation_id == *next && line.runs())
+        .map(|line| line.automation_id.as_str())
+}
+
 fn acyclic(lines: &[Line]) -> Result<(), LinkError> {
     let next: HashMap<&str, Vec<&str>> = lines
         .iter()
@@ -110,6 +120,39 @@ fn visit<'a>(
     path.pop();
     done.insert(id);
     None
+}
+
+#[cfg(test)]
+mod follows_tests {
+    use rstest::rstest;
+
+    use super::*;
+    use crate::work::Harness;
+
+    fn claude(id: &str, next: &[&str]) -> Line {
+        Line {
+            kind: LineKind::Agent,
+            harness: Some(Harness::ClaudeCode),
+            next: next.iter().map(|n| (*n).to_owned()).collect(),
+            ..Line::workflow(id, id)
+        }
+    }
+
+    #[rstest]
+    #[case::the_first_branch_of_a_fork("code", Some("test"))]
+    #[case::the_other_branch("test", Some("doc"))]
+    #[case::a_next_line_that_cannot_run("doc", None)]
+    #[case::an_unknown_line("ghost", None)]
+    fn the_line_that_follows(#[case] ran: &str, #[case] next: Option<&str>) {
+        let lines = vec![
+            claude("code", &["test", "doc"]),
+            claude("test", &[]),
+            claude("doc", &["ship"]),
+            Line::workflow("ship", "ship"),
+        ];
+
+        assert_eq!(follows(&lines, "code", ran), next);
+    }
 }
 
 #[cfg(test)]

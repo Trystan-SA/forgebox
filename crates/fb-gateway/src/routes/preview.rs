@@ -9,8 +9,9 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use chrono::Utc;
+use fb_storage::Place;
 use fb_storage::workbench::Session;
-use fb_workbench::State as SessionState;
+use fb_workbench::{Purpose, State as SessionState};
 
 use crate::http::{ApiError, cause};
 use crate::preview;
@@ -112,7 +113,11 @@ async fn reachable(state: &AppState, id: &str, user: &str) -> Result<(Session, u
         .get_unit(&session.unit_id)
         .await
         .map_err(|err| ApiError::internal("failed to get the unit of work", &err))?;
-    if !unit.is_some_and(|unit| unit.on_workbench_of(user)) {
+    let allowed = unit.is_some_and(|unit| match session.purpose {
+        Purpose::Work => unit.on_workbench_of(user),
+        Purpose::Preview => unit.place == Place::Factory,
+    });
+    if !allowed {
         return Err(not_found());
     }
     Ok((session, port))

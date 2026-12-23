@@ -5,13 +5,17 @@ use anyhow::Context;
 use async_trait::async_trait;
 use fb_crypto::SecretBox;
 use fb_engine::claude::ClaudeConnect;
+use fb_engine::doctor::Doctor;
 use fb_engine::factory::{self, Executor};
 use fb_engine::terminals::Terminals;
 use fb_engine::workbench::{Records, Service, Settings, Workbench};
+use fb_plugins::Registry;
 use fb_storage::{ClaudeTokenStore, GitHubConnectionStore, PgStore};
 use fb_vm::{Container, GitCheckout};
 use fb_workbench::{Agent, ClaudeTokens, Connections, Error, Sandbox, Token};
 use tokio_util::sync::CancellationToken;
+
+use crate::publish::GitHubPublisher;
 
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
 
@@ -129,6 +133,7 @@ pub fn service(
             units: store.clone(),
             projects: store.clone(),
             skills: store.clone(),
+            runs: store.clone(),
         },
         sandbox.clone(),
         Arc::new(GitCheckout::default()),
@@ -183,6 +188,7 @@ pub fn executor(
         projects: store.clone(),
         sandbox: Arc::new(Container::default()),
         checkout: Arc::new(GitCheckout::default()),
+        publisher: Arc::new(GitHubPublisher::default()),
         connections: Arc::new(GitHubConnections::new(store.clone(), secret.clone())),
         claude: Arc::new(SealedClaudeTokens {
             store: store.clone(),
@@ -240,6 +246,68 @@ async fn recover_loop(executor: Arc<Executor>, shutdown: CancellationToken) {
             }
         }
     }
+}
+
+const DIAGNOSIS_LIMIT: Duration = Duration::from_secs(10 * 60);
+const DIAGNOSIS_LOST_AFTER: Duration = Duration::from_secs(15 * 60);
+const DIAGNOSES_RECOVERED_EVERY: Duration = Duration::from_secs(60);
+
+pub fn doctor(
+    store: &Arc<PgStore>,
+    secret: Arc<SecretBox>,
+    config: &fb_config::Workbench,
+    providers: Arc<Registry>,
+    with_sandbox: bool,
+) -> Arc<Doctor> {
+    Arc::new(Doctor {
+        diagnoses: store.clone(),
+        units: store.clone(),
+        factories: store.clone(),
+        runs: store.clone(),
+        journal: store.clone(),
+        providers,
+        sandbox: with_sandbox.then(|| Arc::new(Container::default()) as Arc<dyn Sandbox>),
+        claude: Arc::new(SealedClaudeTokens {
+            store: store.clone(),
+            secret,
+        }),
+        image: config.image.clone(),
+        limit: DIAGNOSIS_LIMIT,
+        lost_after: DIAGNOSIS_LOST_AFTER,
+    })
+}
+
+pub async fn run_doctor(doctor: Arc<Doctor>, shutdown: CancellationToken) {
+    let examining = async {
+        loop {
+            if shutdown.is_cancelled() {
+                return;
+            }
+            match doctor.run_next(&shutdown).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(err) => tracing::error!(error = %err, "doctor: store failed"),
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = tokio::time::sleep(IDLE) => {}
+            }
+        }
+    };
+    let recovering = async {
+        let mut tick = tokio::time::interval(DIAGNOSES_RECOVERED_EVERY);
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                _ = tick.tick() => {
+                    if let Err(err) = doctor.recover().await {
+                        tracing::warn!(error = %err, "doctor: lost diagnoses not recovered");
+                    }
+                }
+            }
+        }
+    };
+    tokio::join!(examining, recovering);
 }
 
 pub async fn reconcile_loop(service: Arc<Service>, shutdown: CancellationToken) {
@@ -433,6 +501,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn diagnoses_are_examined_and_recovered_until_shutdown() {
+        let mut diagnoses = fb_storage::MockDiagnoses::new();
+        diagnoses
+            .expect_claim_diagnosis()
+            .times(1..)
+            .returning(|| Ok(None));
+        diagnoses
+            .expect_lose_diagnoses()
+            .times(1..)
+            .returning(|_, _| Ok(0));
+        let doctor = fb_engine::doctor::Doctor {
+            diagnoses: Arc::new(diagnoses),
+            units: Arc::new(fb_storage::MockUnitStore::new()),
+            factories: Arc::new(fb_storage::MockFactoryStore::new()),
+            runs: Arc::new(fb_storage::MockUnitRuns::new()),
+            journal: Arc::new(fb_storage::MockUnitJournal::new()),
+            providers: Arc::new(fb_plugins::Registry::new()),
+            sandbox: None,
+            claude: Arc::new(fb_workbench::MockClaudeTokens::new()),
+            image: "img".into(),
+            limit: Duration::from_secs(60),
+            lost_after: Duration::from_secs(90),
+        };
+        let shutdown = CancellationToken::new();
+        let running = tokio::spawn(run_doctor(Arc::new(doctor), shutdown.clone()));
+        tokio::time::sleep(IDLE).await;
+        shutdown.cancel();
+        running.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_lines_are_run_and_recovered_until_shutdown() {
         let mut runs = fb_storage::MockUnitRuns::new();
         runs.expect_claim_run()
@@ -449,6 +548,7 @@ mod tests {
             projects: Arc::new(fb_storage::MockProjectStore::new()),
             sandbox: Arc::new(fb_workbench::MockSandbox::new()),
             checkout: Arc::new(fb_workbench::MockCheckout::new()),
+            publisher: Arc::new(fb_workbench::MockPublisher::new()),
             connections: Arc::new(fb_workbench::MockConnections::new()),
             claude: Arc::new(fb_workbench::MockClaudeTokens::new()),
             settings: factory::Settings {

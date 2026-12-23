@@ -247,6 +247,20 @@ pub async fn serve(config_path: &str, role: Role) -> anyhow::Result<()> {
         });
     }
     if role.runs_worker() {
+        let doctor = crate::workbench::doctor(
+            &base.store,
+            secret_box.clone(),
+            &base.cfg.workbench,
+            base.registry.clone(),
+            crate::workbench::enabled(role, &base.cfg.workbench),
+        );
+        let shutdown = shutdown.clone();
+        jobs.spawn(async move {
+            crate::workbench::run_doctor(doctor, shutdown).await;
+            Ok(())
+        });
+    }
+    if role.runs_worker() {
         let worker = worker.clone();
         let shutdown = shutdown.clone();
         jobs.spawn(async move {

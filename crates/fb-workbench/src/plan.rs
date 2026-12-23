@@ -21,7 +21,17 @@ pub struct Root {
     pub files: Vec<String>,
     pub package_json: Option<String>,
     pub forgebox_yml: Option<String>,
+    pub apps: Vec<App>,
 }
+
+#[derive(Debug, Clone, Default)]
+pub struct App {
+    pub folder: String,
+    pub files: Vec<String>,
+    pub package_json: Option<String>,
+}
+
+pub const APP_FOLDERS: [&str; 2] = ["web", "frontend"];
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -71,7 +81,43 @@ fn plan(install: &str, run: Option<&str>, port: Option<u16>, domains: &[&str]) -
     }
 }
 
+fn detect_app(root: &Root) -> Option<Plan> {
+    let app = root
+        .apps
+        .iter()
+        .find(|app| has_dev_script(app.package_json.as_deref()))?;
+    let found = detect(&Root {
+        files: app
+            .files
+            .iter()
+            .cloned()
+            .chain(["package.json".to_string()])
+            .collect(),
+        package_json: app.package_json.clone(),
+        ..Root::default()
+    });
+    let inside = |command: String| format!("cd {} && {command}", app.folder);
+    let mut install = found.install.map(inside);
+    let mut domains = Vec::new();
+    if has(root, "Cargo.toml") {
+        install = install.map(|command| format!("cargo fetch && {command}"));
+        domains.extend(CRATES.iter().map(|d| (*d).to_string()));
+    }
+    domains.extend(found.domains);
+    Some(Plan {
+        install,
+        run: found.run.map(inside),
+        port: found.port,
+        domains,
+    })
+}
+
 fn detect(root: &Root) -> Plan {
+    if !has(root, "package.json")
+        && let Some(plan) = detect_app(root)
+    {
+        return plan;
+    }
     if has(root, "package.json") {
         if !has_dev_script(root.package_json.as_deref()) {
             return plan("npm install", None, None, NPM);
@@ -139,6 +185,7 @@ mod tests {
             files: files.iter().map(|f| (*f).to_string()).collect(),
             package_json: package_json.map(str::to_string),
             forgebox_yml: yml.map(str::to_string),
+            ..Root::default()
         }
     }
 
@@ -279,5 +326,53 @@ mod tests {
     #[case(plan(None, None, Some(3000), &[]), None)]
     fn preview_needs_a_run_command_and_a_port(#[case] plan: Plan, #[case] expected: Option<u16>) {
         assert_eq!(plan.preview_port(), expected);
+    }
+
+    const DEV_SCRIPT: &str = r#"{"scripts":{"dev":"vite"}}"#;
+
+    fn with_app(files: &[&str], folder: &str, app_files: &[&str], package_json: &str) -> Root {
+        Root {
+            files: files.iter().map(|f| (*f).to_string()).collect(),
+            apps: vec![App {
+                folder: folder.into(),
+                files: app_files.iter().map(|f| (*f).to_string()).collect(),
+                package_json: Some(package_json.into()),
+            }],
+            ..Root::default()
+        }
+    }
+
+    #[rstest]
+    #[case::rust_and_web(
+        &["Cargo.toml"], "web", &["package-lock.json"],
+        "cargo fetch && cd web && npm ci", "cd web && npm run dev",
+        &["crates.io", "index.crates.io", "static.crates.io", "registry.npmjs.org"]
+    )]
+    #[case::pnpm_alone(
+        &[], "frontend", &["pnpm-lock.yaml"],
+        "cd frontend && pnpm install --frozen-lockfile", "cd frontend && pnpm run dev",
+        &["registry.npmjs.org"]
+    )]
+    fn an_app_in_a_folder_is_run_when_the_root_has_none(
+        #[case] files: &[&str],
+        #[case] folder: &str,
+        #[case] app_files: &[&str],
+        #[case] install: &str,
+        #[case] run: &str,
+        #[case] domains: &[&str],
+    ) {
+        let found = Plan::of(&with_app(files, folder, app_files, DEV_SCRIPT)).unwrap();
+        assert_eq!(
+            found,
+            self::plan(Some(install), Some(run), Some(3000), domains)
+        );
+    }
+
+    #[rstest]
+    #[case::no_dev_script(&["Cargo.toml"], "{}")]
+    #[case::a_root_package(&["package.json"], DEV_SCRIPT)]
+    fn a_folder_is_not_looked_at(#[case] files: &[&str], #[case] package_json: &str) {
+        let found = Plan::of(&with_app(files, "web", &[], package_json)).unwrap();
+        assert!(!found.run.unwrap_or_default().contains("cd web"));
     }
 }

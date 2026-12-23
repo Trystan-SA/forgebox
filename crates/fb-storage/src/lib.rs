@@ -4,7 +4,12 @@ mod codec;
 mod command;
 mod command_pg;
 mod content;
+mod continuation_pg;
 mod core;
+mod delivery;
+mod diagnosis;
+mod diagnosis_pg;
+mod dossier;
 mod error;
 mod form;
 mod github;
@@ -37,6 +42,14 @@ pub use claude::MockClaudeTokenStore;
 #[cfg(feature = "mocks")]
 pub use command::MockCommandStore;
 pub use command::{CommandStore, Kept, ProjectCommand};
+pub use delivery::{Ruling, RulingError, branch_name, delivering_exit};
+#[cfg(feature = "mocks")]
+pub use diagnosis::MockDiagnoses;
+pub use diagnosis::{
+    Advice, AdviceTarget, Analysis, AnalysisError, Axis, CLAUDE_PROVIDER, Diagnoses, Diagnosis,
+    DiagnosisEnd, DiagnosisStatus, Examiner, MAX_ADVICE, NotDiagnosable, diagnosable,
+};
+pub use dossier::{DOSSIER_LIMIT, DossierSource, dossier};
 pub use error::{Error, Result};
 pub use form::{
     Attachment, Error as FormError, Field, FieldKind, Form, IMAGE_TYPES, MAX_IMAGE_BYTES,
@@ -51,7 +64,7 @@ pub use journal::{
 };
 #[cfg(feature = "mocks")]
 pub use journal::{MockApprovalStore, MockJournalStore, MockTaskQueue};
-pub use links::{LinkError, chain_order, check_links, leading_to};
+pub use links::{LinkError, chain_order, check_links, follows, leading_to};
 pub use migrate::MIGRATIONS;
 #[cfg(feature = "mocks")]
 pub use project::MockProjectStore;

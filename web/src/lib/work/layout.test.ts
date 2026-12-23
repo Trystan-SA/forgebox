@@ -30,6 +30,7 @@ const exit = (id: string, line_id = '', at: FactoryExit['at'] = null): FactoryEx
 	detached: false,
 	harness: null,
 	model: '',
+	body: '',
 	at
 });
 
@@ -193,7 +194,7 @@ describe('grid alignment', () => {
 				{ id: 'e1', kind: 'sentry', name: 'a', line_id: 'a1', detached: false, form: null, at: null },
 				{ id: 'e2', kind: 'manual', name: 'b', line_id: 'a1', detached: false, form: null, at: null }
 			],
-			[{ id: 'x1', kind: 'merge', name: 'm', line_ids: ['a2'], detached: false, harness: null, model: '', at: null }],
+			[{ id: 'x1', kind: 'merge', name: 'm', line_ids: ['a2'], detached: false, harness: null, model: '', body: '', at: null }],
 			[
 				{ automation_id: 'a1', name: 'A', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] },
 				{ automation_id: 'a2', name: 'B', kind: 'workflow', body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] }

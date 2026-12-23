@@ -49,7 +49,9 @@ import type {
 	WorkbenchTerminal,
 	WorkbenchTerminalKind,
 	WorkbenchTerminals,
-	UnitWithHistory
+	UnitWithHistory,
+	Diagnosis,
+	DoctorProvider
 } from './types';
 import type { FormUpload, UnitAttachment } from '#lib/api/types';
 import { getBaseUrl } from '#lib/platform';
@@ -319,8 +321,8 @@ export async function deleteGitHubConnection(id: string): Promise<void> {
 	await request(`/github/connections/${id}`, { method: 'DELETE' });
 }
 
-export async function listUnits(projectId: string, place: UnitPlace): Promise<Unit[]> {
-	const query = new URLSearchParams({ project_id: projectId, place });
+export async function listUnits(projectId: string, place?: UnitPlace): Promise<Unit[]> {
+	const query = new URLSearchParams({ project_id: projectId, ...(place ? { place } : {}) });
 	return (await request<Unit[] | null>(`/units?${query}`)) ?? [];
 }
 
@@ -407,12 +409,28 @@ export async function relaunchUnit(id: string): Promise<Unit> {
 	return request(`/units/${id}/relaunch`, { method: 'POST' });
 }
 
+export async function listDiagnoses(id: string): Promise<Diagnosis[]> {
+	return (await request<Diagnosis[] | null>(`/units/${id}/diagnoses`)) ?? [];
+}
+
+export async function askDiagnosis(id: string, provider: string, model: string): Promise<Diagnosis> {
+	return request(`/units/${id}/diagnoses`, { method: 'POST', body: JSON.stringify({ provider, model }) });
+}
+
+export async function listDoctorProviders(): Promise<DoctorProvider[]> {
+	return (await request<DoctorProvider[] | null>('/doctor/providers')) ?? [];
+}
+
 export async function replayRun(id: string, runId: string): Promise<Unit> {
 	return request(`/units/${id}/runs/${runId}/replay`, { method: 'POST' });
 }
 
 export async function cancelRun(id: string): Promise<Unit> {
 	return request(`/units/${id}/cancel`, { method: 'POST' });
+}
+
+export async function continueUnit(id: string): Promise<Unit> {
+	return request(`/units/${id}/continue`, { method: 'POST' });
 }
 
 export async function pauseRun(id: string, paused: boolean): Promise<void> {
@@ -464,6 +482,10 @@ export async function startWorkbenchSession(
 		method: 'POST',
 		body: JSON.stringify({ agent })
 	});
+}
+
+export async function startWorkbenchPreview(unitId: string): Promise<WorkbenchSession> {
+	return request(`/units/${unitId}/preview`, { method: 'POST' });
 }
 
 export async function getWorkbenchSession(unitId: string): Promise<WorkbenchSession | null> {

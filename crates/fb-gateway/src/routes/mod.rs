@@ -4,6 +4,7 @@ mod auth;
 mod automations;
 mod claude;
 mod commands;
+mod doctor;
 mod factories;
 mod github;
 mod github_device;
@@ -109,10 +110,16 @@ pub fn api() -> Router<AppState> {
         .route("/api/v1/units/{id}/send", post(units::send))
         .route("/api/v1/units/{id}/relaunch", post(units::relaunch))
         .route("/api/v1/units/{id}/cancel", post(units::cancel))
+        .route("/api/v1/units/{id}/continue", post(units::resume_chain))
         .route("/api/v1/units/{id}/pause", post(units::pause))
         .route("/api/v1/units/{id}/resume", post(units::resume))
         .route("/api/v1/units/{id}/reject", post(units::reject))
         .route("/api/v1/units/{id}/journal", get(units::journal))
+        .route(
+            "/api/v1/units/{id}/diagnoses",
+            get(doctor::list).post(doctor::create),
+        )
+        .route("/api/v1/doctor/providers", get(doctor::providers))
         .route("/api/v1/units/{id}/runs", get(units::runs))
         .route(
             "/api/v1/units/{id}/runs/{run_id}/replay",
@@ -133,6 +140,7 @@ pub fn api() -> Router<AppState> {
                 .post(workbench::start)
                 .delete(workbench::stop),
         )
+        .route("/api/v1/units/{id}/preview", post(workbench::preview))
         .route(
             "/api/v1/units/{id}/session/terminals",
             get(workbench::terminals).post(workbench::open_terminal),

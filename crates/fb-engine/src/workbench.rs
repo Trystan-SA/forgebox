@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use fb_storage::workbench::{Change, Deletion, Outcome, Session, Start};
-use fb_storage::{Loadable, ProjectStore, SkillStore, UnitStore, loadable};
+use fb_storage::{Loadable, Place, ProjectStore, SkillStore, UnitRuns, UnitStore, loadable};
 use fb_workbench::{
-    Agent, Checked, Checkout, Connections, Kind, Plan, SANDBOX_STOPPED, Sandbox, SandboxSpec,
-    State, Step, agent_home, reason,
+    Agent, Checked, Checkout, Connections, Kind, Plan, Purpose, SANDBOX_STOPPED, Sandbox,
+    SandboxSpec, State, Step, agent_home, reason,
 };
 use uuid::Uuid;
 
@@ -16,6 +16,8 @@ use crate::claude::ClaudeConnect;
 use crate::skills;
 
 const PORT_POLL: Duration = Duration::from_millis(500);
+const NO_PREVIEW: &str = "no preview: ForgeBox found no command and port to run this project; \
+     add run and port to .forgebox.yml";
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -40,6 +42,10 @@ pub enum StartError {
     NotOnWorkbench,
     #[error("no GitHub connection for {0}: connect GitHub in Settings, under GitHub")]
     NoConnection(Agent),
+    #[error("unit of work is not in a factory")]
+    NotInFactory,
+    #[error("this request has no changes to preview")]
+    NoChanges,
     #[error("a session is already active")]
     Active(Box<Session>),
     #[error("workbench: {0}")]
@@ -121,6 +127,7 @@ pub struct Records {
     pub units: Arc<dyn UnitStore>,
     pub projects: Arc<dyn ProjectStore>,
     pub skills: Arc<dyn SkillStore>,
+    pub runs: Arc<dyn UnitRuns>,
 }
 
 pub struct Workbench {
@@ -128,6 +135,7 @@ pub struct Workbench {
     pub(crate) units: Arc<dyn UnitStore>,
     pub(crate) projects: Arc<dyn ProjectStore>,
     pub(crate) skills: Arc<dyn SkillStore>,
+    pub(crate) runs: Arc<dyn UnitRuns>,
     pub(crate) sandbox: Arc<dyn Sandbox>,
     pub(crate) checkout: Arc<dyn Checkout>,
     pub(crate) connections: Arc<dyn Connections>,
@@ -150,6 +158,7 @@ impl Workbench {
             units: records.units,
             projects: records.projects,
             skills: records.skills,
+            runs: records.runs,
             sandbox,
             checkout,
             connections,
@@ -202,6 +211,48 @@ impl Workbench {
         agent: Agent,
     ) -> Result<Session, StartError> {
         let session = self.begin(unit_id, user_id, agent).await?;
+        Ok(self.launch(session))
+    }
+
+    pub async fn preview(
+        self: &Arc<Self>,
+        unit_id: &str,
+        user_id: &str,
+    ) -> Result<Session, StartError> {
+        let session = self.begin_preview(unit_id, user_id).await?;
+        Ok(self.launch(session))
+    }
+
+    pub async fn begin_preview(&self, unit_id: &str, user_id: &str) -> Result<Session, StartError> {
+        let unit = self
+            .units
+            .get_unit(unit_id)
+            .await?
+            .filter(|unit| unit.visible_to(user_id))
+            .ok_or(StartError::NoUnit)?;
+        if unit.place != Place::Factory {
+            return Err(StartError::NotInFactory);
+        }
+        if self.runs.changes_of(unit_id).await?.is_none() {
+            return Err(StartError::NoChanges);
+        }
+        if self
+            .connections
+            .token(Agent::Claude, user_id)
+            .await?
+            .is_none()
+        {
+            return Err(StartError::NoConnection(Agent::Claude));
+        }
+        let new = Session::previewing(&Uuid::new_v4().to_string(), unit_id, user_id, Utc::now());
+        match self.store.start_session(&new).await? {
+            Start::Started(session) => Ok(session),
+            Start::Active(active) => Err(StartError::Active(Box::new(active))),
+            Start::NotOnWorkbench => Err(StartError::NotInFactory),
+        }
+    }
+
+    fn launch(self: &Arc<Self>, session: Session) -> Session {
         let workbench = Arc::clone(self);
         let to_run = session.clone();
         tokio::spawn(async move {
@@ -210,7 +261,7 @@ impl Workbench {
                 tracing::warn!(error = %err, "workbench: reconcile failed");
             }
         });
-        Ok(session)
+        session
     }
 
     pub async fn stop(&self, unit_id: &str, user_id: &str) -> Result<Session, StopError> {
@@ -379,13 +430,32 @@ impl Workbench {
 
         note(&format!("▸ Clone: {repository}"));
         let started = Instant::now();
-        let checked = self
+        let mut checked = self
             .within(Step::Clone, self.checkout.checkout(&repository, &token))
             .await
             .map_err(step(Step::Clone))?;
         note(&checked.log);
+        let previewing = session.purpose == Purpose::Preview;
+        if previewing {
+            let changes = self
+                .runs
+                .changes_of(&session.unit_id)
+                .await
+                .map_err(Halt::Store)?
+                .ok_or_else(|| step(Step::Clone)(StartError::NoChanges.to_string()))?;
+            checked = self
+                .within(Step::Clone, self.checkout.apply(checked, &changes))
+                .await
+                .map_err(step(Step::Clone))?;
+            note("Changes of the request applied");
+        }
         let plan = Plan::of(&checked.root).map_err(|err| step(Step::Clone)(err.to_string()))?;
-        self.load_skills(session, &checked, &secrets).await?;
+        if previewing && plan.preview_port().is_none() {
+            return Err(step(Step::Clone)(NO_PREVIEW.to_owned()));
+        }
+        if !previewing {
+            self.load_skills(session, &checked, &secrets).await?;
+        }
         self.within(
             Step::Clone,
             self.sandbox.copy_in(&sandbox_id, checked.path()),
@@ -499,10 +569,13 @@ impl Workbench {
     }
 
     async fn boot(&self, session: &Session, secrets: &[&str]) -> Result<String, Halt> {
-        let mut agents = vec![session.agent];
-        for agent in &self.settings.agents {
-            if !agents.contains(agent) {
-                agents.push(*agent);
+        let mut agents = Vec::new();
+        if session.purpose == Purpose::Work {
+            agents.push(session.agent);
+            for agent in &self.settings.agents {
+                if !agents.contains(agent) {
+                    agents.push(*agent);
+                }
             }
         }
         let domains = agents
@@ -618,7 +691,8 @@ mod tests {
     use chrono::{DateTime, Utc};
     use fb_storage::workbench::{Change, Deletion, Outcome, Start, Store};
     use fb_storage::{
-        MockProjectStore, MockSkillStore, MockUnitStore, Place, Project, Scope, Skill, Unit,
+        MockProjectStore, MockSkillStore, MockUnitRuns, MockUnitStore, Place, Project, Scope,
+        Skill, Unit,
     };
     use fb_workbench::{
         Error as WbError, Exec, Kind, MockCheckout, MockConnections, MockSandbox, Root, State,
@@ -898,6 +972,7 @@ mod tests {
                 units: Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
                 projects: Arc::new(projects()),
                 skills: Arc::new(skills),
+                runs: Arc::new(MockUnitRuns::new()),
             },
             Arc::new(sandbox),
             Arc::new(checkout),
@@ -921,6 +996,7 @@ mod tests {
                 files: files.iter().map(|f| (*f).to_string()).collect(),
                 package_json: package_json.map(str::to_string),
                 forgebox_yml: None,
+                apps: Vec::new(),
             },
         )
     }
@@ -950,6 +1026,7 @@ mod tests {
                 units: Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
                 projects: Arc::new(projects()),
                 skills: Arc::new(no_skills()),
+                runs: Arc::new(MockUnitRuns::new()),
             },
             Arc::new(sandbox),
             Arc::new(checkout),
@@ -1513,6 +1590,7 @@ mod tests {
                 units: Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
                 projects: Arc::new(projects()),
                 skills: Arc::new(no_skills()),
+                runs: Arc::new(MockUnitRuns::new()),
             },
             Arc::new(Hanging),
             Arc::new(checkout),
@@ -1599,6 +1677,7 @@ mod tests {
                     units: Arc::new(units_returning(unit)),
                     projects: Arc::new(projects()),
                     skills: Arc::new(no_skills()),
+                    runs: Arc::new(MockUnitRuns::new()),
                 },
                 Arc::new(MockSandbox::new()),
                 Arc::new(MockCheckout::new()),
@@ -1763,6 +1842,7 @@ mod tests {
                 units: Arc::new(units_returning(Some(unit(Place::Workbench, "bob")))),
                 projects: Arc::new(projects()),
                 skills: Arc::new(no_skills()),
+                runs: Arc::new(MockUnitRuns::new()),
             },
             Arc::new(MockSandbox::new()),
             Arc::new(MockCheckout::new()),
@@ -1810,6 +1890,7 @@ mod tests {
                 units: Arc::new(units_returning(Some(unit(Place::Workbench, "bob")))),
                 projects: Arc::new(projects()),
                 skills: Arc::new(no_skills()),
+                runs: Arc::new(MockUnitRuns::new()),
             },
             Arc::new(MockSandbox::new()),
             Arc::new(MockCheckout::new()),
@@ -1926,6 +2007,7 @@ mod tests {
                 units: Arc::new(units_returning(Some(unit(Place::Workbench, "ana")))),
                 projects: Arc::new(projects()),
                 skills: Arc::new(no_skills()),
+                runs: Arc::new(MockUnitRuns::new()),
             },
             Arc::clone(&sandbox),
             Arc::new(MockCheckout::new()),
@@ -2003,5 +2085,121 @@ mod tests {
 
         assert!(matches!(opened, Err(AttachError::Backend(_))));
         assert_eq!(store.get("s-up").state, State::Ready);
+    }
+
+    fn delivered(changes: Option<&str>) -> MockUnitRuns {
+        let changes = changes.map(str::to_owned);
+        let mut runs = MockUnitRuns::new();
+        runs.expect_changes_of()
+            .returning(move |_| Ok(changes.clone()));
+        runs
+    }
+
+    fn previewer(
+        store: Arc<FakeStore>,
+        sandbox: MockSandbox,
+        checkout: MockCheckout,
+        place: Place,
+        runs: MockUnitRuns,
+    ) -> Workbench {
+        let holder = if place == Place::Workbench { "ana" } else { "" };
+        Workbench::new(
+            store,
+            Records {
+                units: Arc::new(units_returning(Some(unit(place, holder)))),
+                projects: Arc::new(projects()),
+                skills: Arc::new(MockSkillStore::new()),
+                runs: Arc::new(runs),
+            },
+            Arc::new(sandbox),
+            Arc::new(checkout),
+            Arc::new(connected()),
+            settings(),
+        )
+    }
+
+    #[rstest::rstest]
+    #[case::on_a_workbench(Place::Workbench, Some("patch"), "not in a factory")]
+    #[case::without_changes(Place::Factory, None, "no changes")]
+    #[tokio::test]
+    async fn a_preview_needs_a_factory_unit_with_changes(
+        #[case] place: Place,
+        #[case] changes: Option<&str>,
+        #[case] refusal: &str,
+    ) {
+        let bench = previewer(
+            Arc::new(FakeStore::default()),
+            MockSandbox::new(),
+            MockCheckout::new(),
+            place,
+            delivered(changes),
+        );
+        let err = bench.begin_preview("u1", "ana").await.unwrap_err();
+        assert!(err.to_string().contains(refusal), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_preview_runs_the_project_with_the_changes_and_no_agent() {
+        let store = Arc::new(FakeStore::default());
+        let mut sandbox = MockSandbox::new();
+        sandbox
+            .expect_create()
+            .withf(|spec| spec.agent_homes.is_empty() && spec.domains == ["ops.example"])
+            .returning(|_| Ok("box-1".into()));
+        sandbox.expect_copy_in().returning(|_, _| Ok(()));
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        sandbox.expect_exec().returning(|_, _| {
+            Ok(Exec {
+                success: true,
+                output: String::new(),
+            })
+        });
+        sandbox.expect_spawn().returning(|_, _| Ok(()));
+        sandbox.expect_port_open().returning(|_, _| Ok(true));
+        let mut checkout = checkout_of(checked(&[], None));
+        checkout
+            .expect_apply()
+            .withf(|_, changes| changes == "patch")
+            .times(1)
+            .returning(|_, _| Ok(checked(&["package.json"], Some(DEV))));
+        let bench = previewer(
+            store.clone(),
+            sandbox,
+            checkout,
+            Place::Factory,
+            delivered(Some("patch")),
+        );
+
+        let session = bench.begin_preview("u1", "ana").await.unwrap();
+        bench.run(session.clone()).await;
+
+        let ready = store.get(&session.id);
+        assert_eq!(ready.state, State::Ready, "{}", ready.reason);
+        assert_eq!(ready.preview_port, Some(3000));
+    }
+
+    #[tokio::test]
+    async fn a_preview_of_a_project_nothing_can_run_fails_and_says_why() {
+        let store = Arc::new(FakeStore::default());
+        let mut sandbox = a_sandbox_for_any_agent();
+        sandbox.expect_destroy().returning(|_| Ok(()));
+        let mut checkout = checkout_of(checked(&["README.md"], None));
+        checkout
+            .expect_apply()
+            .returning(|_, _| Ok(checked(&["README.md"], None)));
+        let bench = previewer(
+            store.clone(),
+            sandbox,
+            checkout,
+            Place::Factory,
+            delivered(Some("patch")),
+        );
+
+        let session = bench.begin_preview("u1", "ana").await.unwrap();
+        bench.run(session.clone()).await;
+
+        let failed = store.get(&session.id);
+        assert_eq!(failed.state, State::Failed);
+        assert!(failed.reason.contains(".forgebox.yml"), "{}", failed.reason);
     }
 }

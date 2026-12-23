@@ -1,6 +1,10 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import ProjectSwitcher from '#lib/components/work/ProjectSwitcher.svelte';
+	import { watchWork, workStore } from '#lib/stores/work.svelte';
+	import { projectStore } from '#lib/stores/projects.svelte';
+	import { allWorkLabel, attention } from '#lib/work/units';
 
 	interface Props {
 		project?: boolean;
@@ -10,6 +14,12 @@
 
 	const onWorkbench = $derived(page.url.pathname.startsWith('/workbench'));
 	const onWork = $derived(page.url.pathname === '/work');
+	const needing = $derived(attention(workStore.units).length);
+
+	$effect(() => {
+		const id = projectStore.selectedId;
+		if (id) return untrack(() => watchWork(id));
+	});
 </script>
 
 <header class="topbar">
@@ -36,11 +46,14 @@
 		</a>
 	</nav>
 
-	<a href="/work" class="topbar__work" class:topbar__work--on={onWork} aria-current={onWork ? 'page' : undefined} aria-label="All work" title="All work">
+	<a href="/work" class="topbar__work" class:topbar__work--on={onWork} aria-current={onWork ? 'page' : undefined} aria-label={allWorkLabel(needing)} title={allWorkLabel(needing)}>
 		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 			<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" />
 		</svg>
 		<span class="topbar__work-label">All work</span>
+		{#if needing > 0}
+			<span class="topbar__count" aria-hidden="true">{needing}</span>
+		{/if}
 	</a>
 </header>
 
@@ -83,6 +96,18 @@
 				background: $primary-50;
 				border-color: $primary-300;
 			}
+		}
+
+		&__count {
+			min-width: 1.25rem;
+			padding: 0 $space-1;
+			font-size: $text-xs;
+			font-weight: $font-semibold;
+			line-height: 1.25rem;
+			text-align: center;
+			color: $neutral-0;
+			background: $warning-700;
+			border-radius: 999px;
 		}
 
 		&__work-label {

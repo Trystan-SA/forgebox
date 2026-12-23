@@ -70,6 +70,7 @@ pub struct UnitRun {
     pub factory_id: String,
     pub line_id: String,
     pub line_name: String,
+    pub exit_id: String,
     pub model: String,
     pub status: RunStatus,
     pub paused: bool,
@@ -92,6 +93,9 @@ pub enum Then {
     MoveAndWait(String, String),
     Wait(String),
     Stall(String),
+    Deliver(String),
+    Reject(String),
+    Done(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +122,8 @@ pub trait UnitRuns: Send + Sync {
 
     async fn keep_given(&self, id: &str, given: &Given) -> Result<()>;
 
+    async fn keep_left(&self, id: &str, left: &Given) -> Result<()>;
+
     async fn report_run(&self, id: &str, progress: &Progress) -> Result<Signal>;
 
     async fn set_paused(&self, unit_id: &str, paused: bool) -> Result<bool>;
@@ -127,6 +133,7 @@ pub trait UnitRuns: Send + Sync {
     async fn lose_runs(&self, unreported_secs: i64, error: &str) -> Result<Vec<UnitRun>>;
 
     async fn list_runs(&self, unit_id: &str) -> Result<Vec<UnitRun>>;
+    async fn changes_of(&self, unit_id: &str) -> Result<Option<String>>;
 }
 
 #[cfg(test)]

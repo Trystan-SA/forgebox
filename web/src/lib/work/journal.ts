@@ -13,12 +13,13 @@ const KIND_LABELS: Record<RecordKind, string> = {
 	setup: 'Setup',
 	thought: 'Thinking',
 	output: 'Output',
+	changes: 'Changes',
 	action: 'Action',
 	result: 'Result',
 	failed: 'Failed'
 };
 
-const RAW: RecordKind[] = ['prompt', 'setup', 'thought', 'output', 'failed', 'action', 'result'];
+const RAW: RecordKind[] = ['prompt', 'setup', 'thought', 'output', 'changes', 'failed', 'action', 'result'];
 
 export function kindLabel(kind: RecordKind): string {
 	return KIND_LABELS[kind];
@@ -33,6 +34,10 @@ export function detail(record: UnitRecord, factories: Factory[]): string {
 	switch (record.kind) {
 		case 'moved': {
 			const from = lineName(factories, record.factory_id, record.from_line_id);
+			const exit = factories
+				.find((f) => f.id === record.factory_id)
+				?.exits?.find((e) => e.id === record.node_id);
+			if (exit) return from ? `${from} → ${exit.name}` : exit.name;
 			return from && line ? `${from} → ${line}` : line;
 		}
 		case 'state':
@@ -77,7 +82,7 @@ export function elapsed(from: string, to: string): string {
 
 const LARGE_LINES = 6;
 const LARGE_CHARS = 400;
-const AGENT: RecordKind[] = ['prompt', 'setup', 'thought', 'output', 'action', 'result'];
+const AGENT: RecordKind[] = ['prompt', 'setup', 'thought', 'output', 'changes', 'action', 'result'];
 
 export interface Action {
 	tool: string;
@@ -102,7 +107,7 @@ export function isLarge(text: string): boolean {
 	return text.length > LARGE_CHARS || text.split('\n').length > LARGE_LINES;
 }
 
-const ALWAYS_FOLDED: RecordKind[] = ['result', 'prompt', 'setup'];
+const ALWAYS_FOLDED: RecordKind[] = ['result', 'prompt', 'setup', 'changes'];
 
 export function isFolded(kind: RecordKind, text: string): boolean {
 	return ALWAYS_FOLDED.includes(kind) || isLarge(text);
@@ -195,10 +200,4 @@ export function thinkingSince(items: Row[]): string | null {
 	const last = items.at(-1);
 	if (!last || waiting(items, items.length - 1)) return null;
 	return last.action?.ended ?? last.record.at;
-}
-
-export function ofLatestRun(records: UnitRecord[], since: string | null) {
-	const cut = since ? records.findIndex((r) => Date.parse(r.at) >= Date.parse(since)) : 0;
-	const at = cut < 0 ? records.length : cut;
-	return { previous: records.slice(0, at), latest: records.slice(at) };
 }

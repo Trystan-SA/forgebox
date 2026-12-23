@@ -272,6 +272,7 @@ export function withExit(draft: Draft, kind: ExitKind, lineId = '', name = ''): 
 		detached: lineId === '',
 		harness: kind === 'pull_request' ? DEFAULT_HARNESS : null,
 		model: '',
+		body: '',
 		at: null
 	};
 	return { ...draft, exits: [...draft.exits, exit] };
@@ -280,7 +281,7 @@ export function withExit(draft: Draft, kind: ExitKind, lineId = '', name = ''): 
 export function withExitAgent(
 	draft: Draft,
 	id: string,
-	patch: { harness?: HarnessKind | null; model?: string }
+	patch: { harness?: HarnessKind | null; model?: string; body?: string }
 ): Draft {
 	return {
 		...draft,
@@ -461,9 +462,15 @@ export function canSave(draft: Draft): boolean {
 	return (
 		draft.name.trim() !== '' &&
 		draft.entries.every((e) => entryProblem(e.name) === null && formProblem(e.form) === null) &&
-		draft.exits.every((e) => entryProblem(e.name) === null && (e.kind !== 'pull_request' || e.harness !== null)) &&
+		draft.exits.every((e) => entryProblem(e.name) === null && (e.kind !== 'pull_request' || (e.harness !== null && e.body.length <= MAX_LINE_BODY))) &&
 		draft.lines.every((l) => lineProblem(l) === null)
 	);
+}
+
+export function saveHint(draft: Draft, saving: boolean): string {
+	if (saving) return 'Saving the factory';
+	if (factoryName(draft.name) === null) return 'Name the factory to save';
+	return canSave(draft) ? 'Save the changes to this factory' : 'Fix the flagged node to save';
 }
 
 function lineShape(l: FactoryLine) {
@@ -525,6 +532,7 @@ export function requestOf(draft: Draft): ReviseFactoryRequest {
 				line_ids: e.line_ids,
 				...(e.detached ? { detached: true } : {}),
 				...(e.kind === 'pull_request' && e.harness ? { harness: e.harness, model: e.model } : {}),
+				...(e.body ? { body: e.body } : {}),
 				...spotRequest(e.at)
 			})
 		),

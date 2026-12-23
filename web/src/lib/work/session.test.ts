@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { WorkbenchSession, WorkbenchSessionState } from '#lib/api/types';
+import type { WorkbenchSession, WorkbenchSessionState, UnitRun } from '#lib/api/types';
 import {
 	POLL_DELAY_MS,
 	PREVIEW_SANDBOX,
@@ -12,7 +12,11 @@ import {
 	showPreview,
 	showLog,
 	showTerminal,
-	unitStatus
+	unitStatus,
+	canPreview,
+	hasTerminals,
+	missingPreview,
+	previewOf
 } from './session';
 
 function session(patch: Partial<WorkbenchSession>): WorkbenchSession {
@@ -25,6 +29,7 @@ function session(patch: Partial<WorkbenchSession>): WorkbenchSession {
 		reason: '',
 		sandbox_id: '',
 		preview_port: null,
+		purpose: 'work',
 		preview_url: '',
 		log: '',
 		created_by: 'someone',
@@ -168,5 +173,37 @@ describe('unitStatus', () => {
 		['stopped', 'idle']
 	] as const)('%s is %s', (state, expected) => {
 		expect(unitStatus(state === null ? null : session({ state }))).toBe(expected);
+	});
+});
+
+describe('the preview of a request', () => {
+	const runs = (...statuses: string[]) => statuses.map((status) => ({ status }) as UnitRun);
+
+	it.each([
+		['factory', ['succeeded', 'failed'], true],
+		['factory', ['failed'], false],
+		['workbench', ['succeeded'], false]
+	] as const)('in a %s with runs %j can be started: %s', (place, statuses, expected) => {
+		expect(canPreview({ place }, runs(...statuses))).toBe(expected);
+	});
+
+	it('is read from a preview session only', () => {
+		expect(previewOf(session({ purpose: 'work' }))).toBeNull();
+		expect(previewOf(session({ purpose: 'preview' }))?.purpose).toBe('preview');
+	});
+
+	it.each([
+		['work', true],
+		['preview', false]
+	] as const)('a ready %s session has terminals: %s', (purpose, expected) => {
+		expect(hasTerminals(session({ state: 'ready', purpose }))).toBe(expected);
+	});
+
+	it.each([
+		['ready', null, true],
+		['ready', 3000, false],
+		['cloning', null, false]
+	] as const)('a %s session with port %s says why it has no preview: %s', (state, port, said) => {
+		expect(missingPreview(session({ state, preview_port: port })) !== '').toBe(said);
 	});
 });

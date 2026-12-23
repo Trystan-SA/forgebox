@@ -8,6 +8,7 @@
 	import { loadSession, sessionStore } from '#lib/stores/sessions.svelte';
 	import {
 		failure,
+		missingPreview,
 		PREVIEW_SANDBOX,
 		showPreview,
 		showLog,
@@ -36,6 +37,7 @@
 	const notice = $derived(bench && current ? signInNotice(bench.kinds, current.kind) : null);
 
 	const failedStep = $derived(failure(session));
+	const missing = $derived(missingPreview(session));
 
 	$effect(() => {
 		session?.log;
@@ -84,6 +86,10 @@
 
 		{#if showLog(session, refreshError)}
 			<pre class="session__log" aria-label="Log" bind:this={logElement}>{session?.log ?? ''}</pre>
+		{/if}
+
+		{#if missing}
+			<div class="session__notice" role="status">{missing}</div>
 		{/if}
 
 		{#if session && showTerminal(session) && notice}

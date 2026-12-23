@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use fb_workbench::{Agent, State, Step};
+use fb_workbench::{Agent, Purpose, State, Step};
 use serde::{Serialize, Serializer};
 
 use crate::error::Result;
@@ -17,6 +17,7 @@ pub struct Session {
     pub id: String,
     pub unit_id: String,
     pub agent: Agent,
+    pub purpose: Purpose,
     pub state: State,
     #[serde(serialize_with = "step_or_empty")]
     pub step: Option<Step>,
@@ -42,6 +43,7 @@ impl Session {
             id: id.to_owned(),
             unit_id: unit_id.to_owned(),
             agent,
+            purpose: Purpose::Work,
             state: State::Starting,
             step: State::Starting.step(),
             reason: String::new(),
@@ -51,6 +53,14 @@ impl Session {
             created_at: at,
             updated_at: at,
             ended_at: None,
+        }
+    }
+
+    #[must_use]
+    pub fn previewing(id: &str, unit_id: &str, user_id: &str, at: DateTime<Utc>) -> Self {
+        Self {
+            purpose: Purpose::Preview,
+            ..Self::starting(id, unit_id, Agent::Claude, user_id, at)
         }
     }
 

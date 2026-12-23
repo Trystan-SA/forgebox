@@ -11,15 +11,10 @@
 		listSkills,
 		listUnits,
 	receiveRequest,
-		rejectUnit,
 		setLineSkills,
 		shareSkill,
-		relaunchUnit,
-		cancelRun,
-		takeUnit
+		relaunchUnit
 	} from '#lib/api/client';
-	import AttentionList from '#lib/components/work/AttentionList.svelte';
-	import UnitPanel from '#lib/components/work/UnitPanel.svelte';
 	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
 	import ContextMenu, { type MenuItem } from '#lib/components/work/ContextMenu.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
@@ -30,6 +25,7 @@
 		remapped,
 		rebased,
 		withLineSkills,
+		saveHint,
 		holdsUnits,
 		isBlank,
 		isDirty,
@@ -73,6 +69,7 @@
 	} from '#lib/work/layout';
 	import { refusalMessage } from '#lib/work/links';
 	import { ids, knowing, lineSkillsOf, withSkill, withoutSkill } from '#lib/skills/line';
+	import FactoryToolbar from '#lib/components/work/FactoryToolbar.svelte';
 	import FactoryCanvas from '#lib/components/work/FactoryCanvas.svelte';
 	import LaunchPanel from '#lib/components/work/LaunchPanel.svelte';
 	import { testEntries, type Body } from '#lib/work/replay';
@@ -85,7 +82,7 @@
 	import { shownFactory } from '#lib/work/nav';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
-	import { attention, lineName, onFloor, stations } from '#lib/work/units';
+	import { onFloor, stations } from '#lib/work/units';
 	import { failureMessage } from '#lib/work/errors';
 
 	const factories = $derived(factoryStore.factories);
@@ -94,7 +91,6 @@
 	let launchButton = $state<HTMLButtonElement | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
-	let selectedId = $state<string | null>(page.url.searchParams.get('unit'));
 	let busy = $state(false);
 	let skills = $state<Skill[]>([]);
 	let skillsError = $state<string | null>(null);
@@ -190,10 +186,6 @@
 	);
 	const unsaved = $derived(factory && draft ? isDirty(draft, factory) : false);
 	const addableNow = $derived(factory ? addable(draft ?? draftOf(factory), automations) : []);
-	const selected = $derived(
-		units.find((u) => u.id === selectedId && u.factory_id === factory?.id) ?? null
-	);
-
 	$effect(() => {
 		if (!loading && draft && factory && page.url.searchParams.has('edit')) {
 			const addNode = page.url.searchParams.has('node');
@@ -278,7 +270,7 @@
 		change((d) => withLineEdited(d, id, patch));
 	}
 
-	async function setExitAgent(id: string, patch: { harness?: HarnessKind | null; model?: string }) {
+	async function setExitAgent(id: string, patch: { harness?: HarnessKind | null; model?: string; body?: string }) {
 		await ensureDraft();
 		change((d) => withExitAgent(d, id, patch));
 	}
@@ -610,28 +602,11 @@
 		try {
 			const unit = await receiveRequest(factory.id, entryId, body);
 			units = [...units, unit];
-			select(unit.id);
 			pushToast('Request sent', 'success', 3000);
 			return true;
 		} catch (err) {
 			pushToast(failureMessage('Request not sent', err), 'error', 5000);
 			return false;
-		}
-	}
-
-	function select(id: string) {
-		selectedId = id;
-	}
-
-	async function take(unit: Unit) {
-		busy = true;
-		try {
-			await takeUnit(unit.id);
-			await goto(`/workbench?unit=${unit.id}`);
-		} catch (err) {
-			pushToast(failureMessage('Not taken', err), 'error', 5000);
-		} finally {
-			busy = false;
 		}
 	}
 
@@ -642,32 +617,6 @@
 			units = units.map((u) => (u.id === relaunched.id ? relaunched : u));
 		} catch (err) {
 			pushToast(failureMessage('Not relaunched', err), 'error', 5000);
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function cancel(unit: Unit) {
-		busy = true;
-		try {
-			const cancelled = await cancelRun(unit.id);
-			units = units.map((u) => (u.id === cancelled.id ? cancelled : u));
-		} catch (err) {
-			pushToast(failureMessage('Not cancelled', err), 'error', 5000);
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function reject(unit: Unit, reason: string): Promise<boolean> {
-		busy = true;
-		try {
-			const rejected = await rejectUnit(unit.id, reason);
-			units = units.map((u) => (u.id === rejected.id ? rejected : u));
-			return true;
-		} catch (err) {
-			pushToast(failureMessage('Not rejected', err), 'error', 5000);
-			return false;
 		} finally {
 			busy = false;
 		}
@@ -741,21 +690,17 @@
 				<div class="board__canvas">
 					<div class="tools">
 						{#if draft}
-							<div class="tools__bar">
-								<input class="tools__name" aria-label="Factory name" bind:value={draft.name} />
-								{#if unsaved}
-									<span class="tools__state" role="status">Unsaved changes</span>
-									<button type="button" class="btn-ghost tools__button" disabled={saving} onclick={discard}>Discard</button>
-									<button type="button" class="btn-primary tools__button" disabled={!savable} onclick={persist}>
-										{saving ? 'Saving' : 'Save'}
-									</button>
-								{/if}
-								<button type="button" class="tools__more" aria-label="More" aria-haspopup="menu" onclick={openMore}>
-									<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-										<circle cx="5" cy="12" r="1.75" /><circle cx="12" cy="12" r="1.75" /><circle cx="19" cy="12" r="1.75" />
-									</svg>
-								</button>
-							</div>
+							<FactoryToolbar
+								bind:name={draft.name}
+								{unsaved}
+								{saving}
+								{savable}
+								hint={saveHint(draft, saving)}
+								menuOpen={nodeMenu?.label === 'Factory'}
+								onsave={persist}
+								ondiscard={discard}
+								onmore={openMore}
+							/>
 						{:else}
 							<div class="tools__bar">
 								<h1 class="tools__title">{factory.name}</h1>
@@ -793,39 +738,14 @@
 							onextend={extend}
 							{selection}
 							onpick={choose}
-							selected={selected?.id ?? null}
-							onselect={select}
 						/>
 					</FactoryCanvas>
-					<AttentionList
-						units={attention(graph)}
-						lineOf={(unit) => lineName(factories, unit.factory_id, unit.line_id)}
-						selected={selected?.id ?? null}
-						onselect={select}
-							{busy}
-							onrelaunch={relaunch}
-					/>
-					{#if !launching && !selected}
+					{#if !launching}
 						<button type="button" class="launch-button" bind:this={launchButton} onclick={() => (launching = true)}>
 							<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
 							Launch
 						</button>
 					{/if}
-			{#if selected}
-				{#key selected.id}
-					<UnitPanel
-						unit={selected}
-						line={lineName(factories, selected.factory_id, selected.line_id)}
-						{factories}
-						{busy}
-						onrelaunch={relaunch}
-						oncancel={cancel}
-						ontake={take}
-						onreject={reject}
-						onclose={() => (selectedId = null)}
-					/>
-				{/key}
-			{/if}
 				</div>
 				{#if target}
 					<NodePanel
@@ -943,17 +863,19 @@
 		z-index: 5;
 		top: $space-3;
 		left: $space-3;
-		max-width: calc(100% - 8rem);
+		max-width: calc(100% - 2 * #{$space-3});
+
+		@include sm { max-width: calc(100% - 8rem); }
 
 		&__bar {
 			display: flex;
 			align-items: center;
-			gap: $space-2;
-			padding: $space-1 $space-1 $space-1 $space-3;
+			height: 2.625rem;
+			padding: 0 $space-4;
 			background: $neutral-0;
 			border: 1px solid $neutral-200;
-			border-radius: $radius-lg;
-			box-shadow: $shadow-sm;
+			border-radius: $radius-xl;
+			box-shadow: $shadow-md;
 		}
 
 		&__title {
@@ -962,48 +884,6 @@
 			font-weight: $font-semibold;
 			color: $neutral-900;
 			@include truncate;
-		}
-
-		&__button {
-			flex: 0 0 auto;
-			padding-top: $space-1;
-			padding-bottom: $space-1;
-		}
-
-		&__state {
-			flex-shrink: 0;
-			font-size: $text-xs;
-			color: $neutral-500;
-
-		}
-
-		&__name {
-			@include input-base;
-			width: 12rem;
-			min-width: 0;
-			padding-top: $space-1;
-			padding-bottom: $space-1;
-		}
-
-
-		&__more {
-			display: inline-flex;
-			align-items: center;
-			justify-content: center;
-			flex: 0 0 auto;
-			width: 1.75rem;
-			height: 1.75rem;
-			padding: 0;
-			color: $neutral-600;
-			background: transparent;
-			border: none;
-			border-radius: $radius-md;
-			cursor: pointer;
-
-			svg { width: 1rem; height: 1rem; }
-
-			&:hover { background: $neutral-100; color: $neutral-900; }
-			&:focus-visible { outline: 2px solid $primary-500; }
 		}
 	}
 

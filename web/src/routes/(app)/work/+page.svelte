@@ -2,65 +2,28 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Handoff, Unit, UnitState } from '#lib/api/types';
-	import { cancelRun, getUnit, rejectUnit, relaunchUnit, replayRun, searchRequests, sendUnit, takeUnit } from '#lib/api/client';
+	import type { Handoff, Unit } from '#lib/api/types';
+	import { cancelRun, getUnit, rejectUnit, relaunchUnit,
+		continueUnit, replayRun, sendUnit, takeUnit } from '#lib/api/client';
 	import UnitHistory from '#lib/components/work/UnitHistory.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
+	import { keepWork, loadWork, workStore } from '#lib/stores/work.svelte';
 	import { poll } from '#lib/work/live';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
 	import { factoryStore } from '#lib/stores/factories.svelte';
-	import { projectStore } from '#lib/stores/projects.svelte';
 	import { failureMessage } from '#lib/work/errors';
-	import { defaultTarget, sendTargets, unitHref, whereLabel, workQuery } from '#lib/work/history';
+	import { defaultTarget, sendTargets, unitHref, whereLabel } from '#lib/work/history';
 	import { formatAt } from '#lib/work/journal';
-	import { latest } from '#lib/work/latest';
-	import { PAGE_SIZE, appendPage } from '#lib/work/replay';
-	import { STATE_LABELS, stateLabel } from '#lib/work/units';
+	import { canRelaunch, workGroups } from '#lib/work/units';
 
-	const projectId = projectStore.selectedId ?? '';
-	const states = Object.entries(STATE_LABELS);
-	const begin = latest();
+	const SHOWN = 20;
 
-	let typed = $state('');
 	let text = $state('');
-	let chosen = $state<UnitState>('');
-	let units = $state<Unit[]>([]);
-	let more = $state(false);
-	let loading = $state(true);
-	let failure = $state('');
+	let whole = $state<string[]>([]);
 
-	const filtered = $derived(text.trim() !== '' || chosen !== '');
-
-	async function load(offset: number) {
-		const current = begin();
-		loading = true;
-		failure = '';
-		try {
-			const page = await searchRequests(workQuery({ text, state: chosen }, projectId, offset));
-			if (!current()) return;
-			units = offset === 0 ? page : appendPage(units, page);
-			more = page.length === PAGE_SIZE;
-		} catch (err) {
-			if (!current()) return;
-			failure = failureMessage('Work not loaded', err);
-		} finally {
-			if (current()) loading = false;
-		}
-	}
-
-	$effect(() => {
-		const next = typed;
-		const timer = setTimeout(() => (text = next), 250);
-		return () => clearTimeout(timer);
-	});
-
-	$effect(() => {
-		text;
-		chosen;
-		untrack(() => load(0));
-	});
+	const groups = $derived(workGroups(workStore.units, text));
 
 	const openedId = $derived(page.url.searchParams.get('unit'));
 	let opened = $state<Unit | null>(null);
@@ -77,7 +40,7 @@
 
 	function keep(unit: Unit) {
 		if (unit.id === openedId) opened = unit;
-		units = units.map((u) => (u.id === unit.id ? unit : u));
+		keepWork(unit);
 	}
 
 	async function read(id: string) {
@@ -106,7 +69,7 @@
 		const id = openedId;
 		if (!id) return;
 		untrack(() => {
-			opened = units.find((u) => u.id === id) ?? null;
+			opened = workStore.units.find((u) => u.id === id) ?? null;
 			handoffs = [];
 			picked = '';
 			void open(id);
@@ -155,6 +118,7 @@
 					onsend={send}
 					onreplay={(unit, runId) => act('Not replayed', () => replayRun(unit.id, runId))}
 					onrelaunch={(unit) => act('Not relaunched', () => relaunchUnit(unit.id))}
+					oncontinue={(unit) => act('Not continued', () => continueUnit(unit.id))}
 					oncancel={(unit) => act('Not cancelled', () => cancelRun(unit.id))}
 					ontake={take}
 					onreject={(unit, reason) => act('Not rejected', () => rejectUnit(unit.id, reason))}
@@ -163,49 +127,57 @@
 		{/if}
 	</div>
 {:else}
+{#snippet row(unit: Unit)}
+	<a class="work__row" href={unitHref(unit)}>
+		<span class="work__name" title={unit.title}>{unit.title || unit.request}</span>
+		<span class="work__where">{whereLabel(unit, factoryStore.factories)}</span>
+		<time class="work__at" datetime={unit.created_at}>{formatAt(unit.created_at)}</time>
+		{#if unit.reason && unit.state !== 'done'}
+			<span class="work__reason">{unit.reason}</span>
+		{/if}
+	</a>
+{/snippet}
 <div class="work">
 	<h1 class="work__title">All work</h1>
 
-	<div class="work__filters">
-		<input class="work__search" type="search" aria-label="Search work" placeholder="Search" autocomplete="off" bind:value={typed} />
-		<select class="work__state" aria-label="State" bind:value={chosen}>
-			<option value="">Any state</option>
-			{#each states as [value, label] (value)}
-				<option {value}>{label}</option>
-			{/each}
-		</select>
-	</div>
+	<input class="work__search" type="search" aria-label="Search work" placeholder="Search" autocomplete="off" bind:value={text} />
 
-	{#if failure}
-		<LoadError message={failure} busy={loading} onaction={() => load(0)} />
-	{:else if units.length === 0 && loading}
-		<div class="work__loading" role="status"><Spinner /><span>Loading</span></div>
-	{:else if units.length === 0 && filtered}
-		<p class="work__none">No work matches.</p>
-	{:else if units.length === 0}
+	{#if workStore.failure}
+		<LoadError message={workStore.failure} onaction={() => loadWork().catch(() => {})} />
+	{/if}
+
+	{#if !workStore.loaded}
+		{#if !workStore.failure}
+			<div class="work__loading" role="status"><Spinner /><span>Loading</span></div>
+		{/if}
+	{:else if workStore.units.length === 0}
 		<EmptyState title="No work yet" description="Each request run in a factory and each worker shows here.">
 			{#snippet action()}
 				<a href="/factory" class="btn-primary">Open factory</a>
 			{/snippet}
 		</EmptyState>
+	{:else if groups.length === 0}
+		<p class="work__none">No work matches.</p>
 	{:else}
-		<ul class="work__list">
-			{#each units as unit (unit.id)}
-				<li>
-					<a class="work__row" href={unitHref(unit)}>
-						<span class="work__name" title={unit.title}>{unit.title || unit.request}</span>
-						<span class="work__where">{whereLabel(unit, factoryStore.factories)}</span>
-						<span class="work__status work__status--{unit.state || 'none'}">{stateLabel(unit.state)}</span>
-						<time class="work__at" datetime={unit.created_at}>{formatAt(unit.created_at)}</time>
-					</a>
-				</li>
-			{/each}
-		</ul>
-		{#if more}
-			<button type="button" title="Show older work" class="btn-secondary work__more" disabled={loading} onclick={() => load(units.length)}>
-				Load more
-			</button>
-		{/if}
+		{#each groups as group (group.key)}
+			{@const all = whole.includes(group.key)}
+			<section class="work__group" aria-labelledby="group-{group.key}">
+				<h2 class="work__heading work__heading--{group.key}" id="group-{group.key}">{group.label} ({group.units.length})</h2>
+				<ul class="work__list">
+					{#each all ? group.units : group.units.slice(0, SHOWN) as unit (unit.id)}
+						<li class="work__item">
+							{@render row(unit)}
+							{#if canRelaunch(unit)}
+								<button type="button" class="btn-secondary work__action" title="Run the node it stopped on again" aria-label="Relaunch {unit.title}" disabled={busy} onclick={() => act('Not relaunched', () => relaunchUnit(unit.id))}>Relaunch</button>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+				{#if !all && group.units.length > SHOWN}
+					<button type="button" title="Show every unit of this group" class="btn-secondary work__more" onclick={() => (whole = [...whole, group.key])}>Show all</button>
+				{/if}
+			</section>
+		{/each}
 	{/if}
 </div>
 {/if}
@@ -217,6 +189,15 @@
 		gap: $space-4;
 		max-width: 70rem;
 		margin: 0 auto;
+
+		&--unit {
+			box-sizing: border-box;
+			max-width: none;
+			height: 100%;
+			padding: $space-4;
+			overflow-y: auto;
+			@include scrollbar-thin;
+		}
 
 		&__back {
 			font-size: $text-sm;
@@ -232,22 +213,8 @@
 			color: $neutral-900;
 		}
 
-		&__filters {
-			display: flex;
-			flex-wrap: wrap;
-			gap: $space-2;
-		}
-
 		&__search {
 			@include input-base;
-			flex: 1 1 14rem;
-			width: auto;
-		}
-
-		&__state {
-			@include input-base;
-			flex: 0 1 14rem;
-			width: auto;
 		}
 
 		&__loading {
@@ -285,11 +252,46 @@
 
 			@include md {
 				display: grid;
-				grid-template-columns: minmax(0, 1fr) 10rem 10rem 9rem;
+				grid-template-columns: minmax(0, 1fr) 10rem 9rem;
 			}
 
 			&:hover { background: $neutral-50; }
 			&:focus-visible { outline: 2px solid $primary-500; outline-offset: -2px; }
+		}
+
+		&__group {
+			display: flex;
+			flex-direction: column;
+			gap: $space-2;
+		}
+
+		&__heading {
+			font-size: $text-sm;
+			font-weight: $font-semibold;
+			color: $neutral-900;
+
+			&--waiting,
+			&--stalled { color: $warning-700; }
+			&--rejected { color: $error-700; }
+			&--done { color: $success-700; }
+		}
+
+		&__item {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+
+			.work__row { flex: 1 1 14rem; min-width: 0; }
+		}
+
+		&__action { margin: 0 $space-4 0 auto; }
+
+		&__reason {
+			width: 100%;
+			grid-column: 1 / -1;
+			font-size: $text-xs;
+			color: $neutral-600;
+			overflow-wrap: anywhere;
 		}
 
 		&__name {
@@ -308,16 +310,10 @@
 			@include truncate;
 		}
 
-		&__status,
 		&__at {
 			font-size: $text-xs;
 			color: $neutral-500;
 		}
-
-		&__status--stalled,
-		&__status--waiting { color: $warning-700; }
-		&__status--rejected { color: $error-700; }
-		&__status--done { color: $success-700; }
 
 		&__at { white-space: nowrap; }
 

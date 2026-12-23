@@ -1,6 +1,7 @@
 mod accounts;
 mod claude;
 mod commands;
+mod doctor;
 mod fakes;
 mod github;
 mod github_shared;

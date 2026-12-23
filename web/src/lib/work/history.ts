@@ -1,23 +1,5 @@
 import type { Factory, Handoff, Unit, UnitRecord, UnitRun, UnitState } from '#lib/api/types';
 import { factoryHref } from '#lib/work/nav';
-import { PAGE_SIZE } from '#lib/work/replay';
-
-export interface WorkSearch {
-	text: string;
-	state: UnitState;
-}
-
-export function workQuery(
-	search: WorkSearch,
-	projectId: string,
-	offset: number
-): Record<string, string> {
-	const query: Record<string, string> = { project_id: projectId };
-	const text = search.text.trim();
-	if (text !== '') query.q = text;
-	if (search.state !== '') query.state = search.state;
-	return { ...query, newest_first: 'true', limit: String(PAGE_SIZE), offset: String(offset) };
-}
 
 export function whereLabel(unit: Unit, factories: Factory[]): string {
 	if (unit.place === 'workbench') return 'Workbench';
@@ -31,7 +13,7 @@ export function unitHref(unit: Unit): string {
 export function sourceLink(unit: Unit): { label: string; href: string } {
 	return unit.place === 'workbench'
 		? { label: 'Open worker', href: `/workbench?unit=${unit.id}` }
-		: { label: 'Open factory', href: `${factoryHref(unit.factory_id)}&unit=${unit.id}` };
+		: { label: 'Open factory', href: factoryHref(unit.factory_id) };
 }
 
 export interface SendTarget {
@@ -83,6 +65,17 @@ export function runRecords(records: UnitRecord[], runs: UnitRun[], runId: string
 
 export function numberedRuns(runs: UnitRun[]): { run: UnitRun; n: number }[] {
 	return runs.map((run, index) => ({ run, n: index + 1 })).reverse();
+}
+
+const OPENED = /^Pull request opened: (https:\/\/github\.com\/\S+)$/;
+
+export function openedPull(reason: string): string | null {
+	return OPENED.exec(reason)?.[1] ?? null;
+}
+
+export function replayLabel(run: Pick<UnitRun, 'line_name'>, place: Unit['place']): string {
+	const label = `Replay node ${run.line_name}`;
+	return place === 'workbench' ? `${label} (stops the worker)` : label;
 }
 
 export function replayable(unit: Pick<Unit, 'state'>, runs: number): boolean {

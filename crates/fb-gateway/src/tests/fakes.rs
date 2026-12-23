@@ -348,6 +348,7 @@ pub struct WorkState {
     pub handoffs: Vec<Handoff>,
     pub records: Vec<UnitRecord>,
     pub runs: Vec<fb_storage::UnitRun>,
+    pub diagnoses: Vec<fb_storage::Diagnosis>,
     pub attachments: Vec<(String, Attachment)>,
     pub factories: Vec<Factory>,
     pub skills: Vec<Skill>,
@@ -519,6 +520,18 @@ impl UnitStore for MemWork {
                 unit.holder.clear();
                 unit.factory_id.clone_from(&factory_id);
                 unit.line_id.clone_from(&line_id);
+                unit.state = Some(UnitState::InProgress);
+                unit.reason.clear();
+                None
+            },
+        )
+    }
+
+    async fn continue_unit(&self, id: &str, _user_id: &str) -> fb_storage::Result<Move> {
+        self.change(
+            id,
+            |unit, _| unit.place == Place::Factory && unit.state == Some(UnitState::Waiting),
+            |unit| {
                 unit.state = Some(UnitState::InProgress);
                 unit.reason.clear();
                 None
@@ -1481,6 +1494,22 @@ impl WorkbenchApi for FakeWorkbench {
             .ok_or_else(|| fb_workbench::Error::Backend("docker is away".into()))
     }
 
+    async fn preview(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StartError> {
+        if let Some(err) = self.start_error.lock().unwrap().take() {
+            return Err(err);
+        }
+        Ok(fb_storage::workbench::Session::previewing(
+            "p1",
+            unit_id,
+            user_id,
+            chrono::Utc::now(),
+        ))
+    }
+
     async fn start(
         &self,
         unit_id: &str,
@@ -1788,7 +1817,53 @@ impl Drop for TestApp {
 }
 
 #[async_trait]
+impl fb_storage::Diagnoses for MemWork {
+    async fn open_diagnosis(&self, diagnosis: &fb_storage::Diagnosis) -> fb_storage::Result<bool> {
+        self.check()?;
+        let mut state = self.lock();
+        let running = state.diagnoses.iter().any(|d| {
+            d.unit_id == diagnosis.unit_id && d.status == fb_storage::DiagnosisStatus::Running
+        });
+        if !running {
+            state.diagnoses.push(diagnosis.clone());
+        }
+        Ok(!running)
+    }
+
+    async fn claim_diagnosis(&self) -> fb_storage::Result<Option<fb_storage::Diagnosis>> {
+        Ok(None)
+    }
+
+    async fn end_diagnosis(&self, _: &str, _: &fb_storage::DiagnosisEnd) -> fb_storage::Result<()> {
+        Ok(())
+    }
+
+    async fn lose_diagnoses(&self, _: i64, _: &str) -> fb_storage::Result<u64> {
+        Ok(0)
+    }
+
+    async fn list_diagnoses(
+        &self,
+        unit_id: &str,
+    ) -> fb_storage::Result<Vec<fb_storage::Diagnosis>> {
+        self.check()?;
+        Ok(self
+            .lock()
+            .diagnoses
+            .iter()
+            .rev()
+            .filter(|d| d.unit_id == unit_id)
+            .cloned()
+            .collect())
+    }
+}
+
+#[async_trait]
 impl fb_storage::UnitRuns for MemWork {
+    async fn changes_of(&self, _unit_id: &str) -> fb_storage::Result<Option<String>> {
+        Ok(None)
+    }
+
     async fn claim_run<'a>(
         &self,
         _: Option<&'a str>,
@@ -1797,6 +1872,10 @@ impl fb_storage::UnitRuns for MemWork {
     }
 
     async fn keep_given(&self, _: &str, _: &fb_storage::Given) -> fb_storage::Result<()> {
+        Ok(())
+    }
+
+    async fn keep_left(&self, _id: &str, _left: &fb_storage::Given) -> fb_storage::Result<()> {
         Ok(())
     }
 

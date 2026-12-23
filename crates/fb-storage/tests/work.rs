@@ -817,6 +817,7 @@ fn exit(kind: ExitKind, name: &str) -> Exit {
         detached: false,
         harness: (kind == ExitKind::PullRequest).then_some(Harness::ClaudeCode),
         model: String::new(),
+        body: String::new(),
     }
 }
 
@@ -1157,6 +1158,9 @@ async fn a_unit_can_be_replayed_from_its_first_request_to_its_last_state() {
     s.note_unit(&unit.id, "Triage", Note::Output, "Looks like a bug")
         .await
         .unwrap();
+    s.note_unit(&unit.id, "Triage", Note::Changes, "diff --git a/x b/x")
+        .await
+        .unwrap();
     let advanced = moved(s.advance_unit(&unit.id, &code, "Triage").await.unwrap());
     assert_eq!(advanced.line_id, code);
     moved(
@@ -1190,6 +1194,7 @@ async fn a_unit_can_be_replayed_from_its_first_request_to_its_last_state() {
             RecordKind::Sent,
             RecordKind::Thought,
             RecordKind::Output,
+            RecordKind::Changes,
             RecordKind::Moved,
             RecordKind::State,
             RecordKind::State,
@@ -1203,11 +1208,11 @@ async fn a_unit_can_be_replayed_from_its_first_request_to_its_last_state() {
         (sent.line_id.as_str(), sent.to_state),
         (triage.as_str(), Some(UnitState::InProgress))
     );
-    let moves = &journal[4];
+    let moves = &journal[5];
     assert_eq!(moves.from_line_id, triage);
     assert_eq!(moves.line_id, code);
     assert_eq!(moves.actor, "Triage");
-    let asked = &journal[5];
+    let asked = &journal[6];
     assert_eq!(
         (asked.from_state, asked.to_state, asked.text.as_str()),
         (
@@ -1216,7 +1221,7 @@ async fn a_unit_can_be_replayed_from_its_first_request_to_its_last_state() {
             "Which branch?"
         )
     );
-    let failed = &journal[7];
+    let failed = &journal[8];
     assert_eq!(
         (failed.from_state, failed.to_state, failed.text.as_str()),
         (
@@ -1225,7 +1230,7 @@ async fn a_unit_can_be_replayed_from_its_first_request_to_its_last_state() {
             "container exited with 137"
         )
     );
-    let taken = &journal[8];
+    let taken = &journal[9];
     assert_eq!(taken.actor, "ana");
     assert_eq!(taken.from_state, Some(UnitState::Stalled));
     assert_eq!(taken.to_state, None);

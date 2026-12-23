@@ -11,8 +11,8 @@ use fb_sdk::{
     AgentStore, AppStore, AutomationStore, ProviderStore, SessionStore, TaskStore, UserStore,
 };
 use fb_storage::{
-    CommandStore, FactoryStore, ProjectStore, SignIn, SignInStore, SkillStore, UnitJournal,
-    UnitRuns, UnitStore,
+    CommandStore, Diagnoses, FactoryStore, ProjectStore, SignIn, SignInStore, SkillStore,
+    UnitJournal, UnitRuns, UnitStore,
 };
 use tokio::sync::mpsc;
 
@@ -35,7 +35,14 @@ impl<T> Store for T where
 }
 
 pub trait Work:
-    UnitStore + UnitJournal + UnitRuns + FactoryStore + ProjectStore + SkillStore + CommandStore
+    UnitStore
+    + UnitJournal
+    + UnitRuns
+    + FactoryStore
+    + ProjectStore
+    + SkillStore
+    + CommandStore
+    + Diagnoses
 {
 }
 
@@ -46,6 +53,11 @@ pub trait WorkbenchApi: Send + Sync {
         unit_id: &str,
         user_id: &str,
         agent: fb_workbench::Agent,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StartError>;
+    async fn preview(
+        &self,
+        unit_id: &str,
+        user_id: &str,
     ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StartError>;
 
     async fn stop(
@@ -119,6 +131,14 @@ impl WorkbenchApi for fb_engine::workbench::Service {
         agent: fb_workbench::Agent,
     ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StartError> {
         self.workbench.start(unit_id, user_id, agent).await
+    }
+
+    async fn preview(
+        &self,
+        unit_id: &str,
+        user_id: &str,
+    ) -> Result<fb_storage::workbench::Session, fb_engine::workbench::StartError> {
+        self.workbench.preview(unit_id, user_id).await
     }
 
     async fn stop(
@@ -287,7 +307,14 @@ impl GitHub for fb_github::Client {
 }
 
 impl<T> Work for T where
-    T: UnitStore + UnitJournal + UnitRuns + FactoryStore + ProjectStore + SkillStore + CommandStore
+    T: UnitStore
+        + UnitJournal
+        + UnitRuns
+        + FactoryStore
+        + ProjectStore
+        + SkillStore
+        + CommandStore
+        + Diagnoses
 {
 }
 

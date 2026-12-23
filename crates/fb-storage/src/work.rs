@@ -489,6 +489,11 @@ pub struct Line {
 }
 
 impl Line {
+    #[must_use]
+    pub fn runs(&self) -> bool {
+        self.kind == LineKind::Agent && self.harness == Some(Harness::ClaudeCode)
+    }
+
     pub fn workflow(id: &str, name: &str) -> Self {
         Self {
             automation_id: id.to_owned(),
@@ -891,6 +896,8 @@ impl ExitKind {
     }
 }
 
+const MAX_EXIT_BODY: usize = 20_000;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExitError {
     #[error("exit kind must be message, merge or pull_request (kind: unknown value {0:?})")]
@@ -901,6 +908,10 @@ pub enum ExitError {
     NameTooLong,
     #[error("only a pull_request exit names a harness or a model")]
     AgentNotAllowed,
+    #[error("only a pull_request exit has an instruction")]
+    InstructionNotAllowed,
+    #[error("exit instruction must be at most 20000 characters")]
+    InstructionTooLong,
     #[error("an exit cannot be disconnected and fed by a line")]
     DetachedAndFed,
     #[error("exit feeds a line twice: {0}")]
@@ -918,6 +929,7 @@ pub struct Exit {
     pub detached: bool,
     pub harness: Option<Harness>,
     pub model: String,
+    pub body: String,
     pub at: Option<Point>,
 }
 
@@ -955,8 +967,21 @@ impl Exit {
             detached: false,
             harness: (kind == ExitKind::PullRequest).then_some(Harness::ClaudeCode),
             model: String::new(),
+            body: String::new(),
             at: None,
         })
+    }
+
+    pub fn with_instruction(mut self, body: &str) -> std::result::Result<Self, ExitError> {
+        let body = body.trim();
+        if self.kind != ExitKind::PullRequest && !body.is_empty() {
+            return Err(ExitError::InstructionNotAllowed);
+        }
+        if body.chars().count() > MAX_EXIT_BODY {
+            return Err(ExitError::InstructionTooLong);
+        }
+        body.clone_into(&mut self.body);
+        Ok(self)
     }
 
     pub fn detach(mut self, detached: bool) -> std::result::Result<Self, ExitError> {
@@ -1076,6 +1101,8 @@ pub trait UnitStore: Send + Sync {
     async fn relaunch_unit(&self, id: &str, user_id: &str) -> Result<Move>;
 
     async fn replay_unit(&self, id: &str, user_id: &str, run_id: &str) -> Result<Move>;
+
+    async fn continue_unit(&self, id: &str, user_id: &str) -> Result<Move>;
 
     async fn cancel_unit(&self, id: &str, user_id: &str) -> Result<Move>;
 
@@ -1577,6 +1604,22 @@ mod tests {
     ) {
         let built = Exit::parse("x1", kind, name, &[]);
         assert_eq!(built.map(|e| e.name), expected.map(str::to_owned));
+    }
+
+    #[rstest]
+    #[case("pull_request", " Reject without tests ".to_owned(), Ok("Reject without tests".to_owned()))]
+    #[case("merge", " ".to_owned(), Ok(String::new()))]
+    #[case("merge", "x".to_owned(), Err(ExitError::InstructionNotAllowed))]
+    #[case("pull_request", "é".repeat(20_001), Err(ExitError::InstructionTooLong))]
+    fn only_a_pull_request_exit_has_an_instruction(
+        #[case] kind: &str,
+        #[case] body: String,
+        #[case] expected: std::result::Result<String, ExitError>,
+    ) {
+        let built = Exit::parse("x1", kind, "Out", &[])
+            .and_then(|exit| exit.with_instruction(&body))
+            .map(|exit| exit.body);
+        assert_eq!(built, expected);
     }
 
     #[rstest]

@@ -15,7 +15,7 @@
 	import { canAddProject } from '#lib/work/projects';
 	import { rememberLocation } from '#lib/work/settingsReturn';
 	import { factoryStore, loadFactories, openNewFactory } from '#lib/stores/factories.svelte';
-	import { factoryLinks } from '#lib/work/nav';
+	import { factoryLinks, isEditor, isFullscreen } from '#lib/work/nav';
 	import { loadProviders } from '#lib/stores/providers.svelte';
 	import { loadGitHub } from '#lib/stores/github.svelte';
 	import { failureMessage } from '#lib/work/errors';
@@ -32,12 +32,8 @@
 	const isWorkbench = $derived(page.url.pathname.startsWith('/workbench'));
 	const isSettings = $derived(page.url.pathname.startsWith('/settings'));
 	const showSidebar = $derived(!isWorkbench && !isSettings);
-	const isEditor = $derived(
-		/^\/apps\/new$/.test(page.url.pathname) ||
-		/^\/apps\/[^/]+$/.test(page.url.pathname)
-	);
-	const isFactory = $derived(page.url.pathname === '/factory');
-	const isFullscreen = $derived(isWorkbench || isEditor || isFactory);
+	const editing = $derived(isEditor(page.url.pathname));
+	const fullscreen = $derived(isFullscreen(page.url.pathname, page.url.searchParams));
 	afterNavigate((nav) => {
 		if (nav.to) rememberLocation(nav.to.url);
 	});
@@ -46,7 +42,7 @@
 	let projectsError = $state<string | null>(null);
 
 	$effect(() => {
-		if (isEditor) sidebarCollapsed = true;
+		if (editing) sidebarCollapsed = true;
 	});
 
 	async function fetchProjects() {
@@ -133,7 +129,7 @@
 				{#if showSidebar}
 					<TopBar project={false} />
 				{/if}
-				<main class="layout__content" class:layout__content--fullscreen={isFullscreen}>
+				<main class="layout__content" class:layout__content--fullscreen={fullscreen}>
 					{#key projectStore.selectedId}
 						{@render children()}
 					{/key}

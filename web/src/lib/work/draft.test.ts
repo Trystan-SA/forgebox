@@ -19,6 +19,7 @@ import {
 	withEntryForm,
 	relinkable,
 	removesLink,
+	saveHint,
 	withLinkCut,
 	withRelink,
 	withUnlink,
@@ -44,6 +45,7 @@ import {
 	withoutLine,
 	withRouterMode,
 	namedByPerson,
+	MAX_LINE_BODY
 } from './draft';
 
 const factory: Factory = {
@@ -51,7 +53,7 @@ const factory: Factory = {
 	project_id: 'p1',
 	name: 'Product',
 	entries: [{ id: 'e1', kind: 'sentry', name: 'Sentry errors', line_id: 'a2', detached: false, form: null, at: null }],
-	exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: [], detached: false, harness: null, model: '', at: null }],
+	exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: [], detached: false, harness: null, model: '', body: '', at: null }],
 	lines: [
 		{ automation_id: 'a1', name: 'Review', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] },
 		{ automation_id: 'a2', name: 'Code', kind: 'workflow' as const, body: '', harness: null, model: '', router: null, at: null, skills: [], next: [] },
@@ -148,6 +150,22 @@ describe('exits', () => {
 			{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: [] },
 			{ kind: 'message', name: 'Tell the team', line_ids: [], detached: true }
 		]);
+	});
+});
+
+describe('saveHint', () => {
+	it.each([
+		['a draft that can be stored', draftOf(factory), false, 'Save the changes to this factory'],
+		['a save under way', draftOf(factory), true, 'Saving the factory'],
+		['a factory with no name', { ...draftOf(factory), name: '  ' }, false, 'Name the factory to save'],
+		[
+			'a broken rule in a node',
+			withExitNamed(withExit(draftOf(factory), 'message', '', 'Tell the team'), 'x1', ' '),
+			false,
+			'Fix the flagged node to save'
+		]
+	])('says what Save does for %s', (_, draft, saving, hint) => {
+		expect(saveHint(draft, saving)).toBe(hint);
 	});
 });
 
@@ -667,7 +685,7 @@ describe('relinking a link', () => {
 		const moved = withRelink(base, entryEdge, 'to', { kind: 'line', id: 'a3' });
 		expect(moved?.entries[0].line_id).toBe('a3');
 		const exitMoved = withRelink(
-			{ ...base, exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: ['a2'], detached: false, harness: null, model: '', at: null }] },
+			{ ...base, exits: [{ id: 'x1', kind: 'merge', name: 'Merge', line_ids: ['a2'], detached: false, harness: null, model: '', body: '', at: null }] },
 			exitEdge,
 			'from',
 			{ kind: 'line', id: 'a3' }
@@ -902,7 +920,7 @@ describe('an exit fed by several lines', () => {
 describe('rebased', () => {
 	const entryAt = (id: string, line: string) => ({ id, kind: 'manual', name: id, line_id: line, detached: false, form: null, at: null }) as never;
 	const exitAt = (id: string, lines: string[]) =>
-		({ id, kind: 'merge', name: id, line_ids: lines, detached: lines.length === 0, harness: null, model: '', at: null }) as never;
+		({ id, kind: 'merge', name: id, line_ids: lines, detached: lines.length === 0, harness: null, model: '', body: '', at: null }) as never;
 	const lineAt = (id: string, next: string[], router: unknown = null) =>
 		({ automation_id: id, name: id, kind: 'agent', body: '', harness: null, model: '', router, at: null, next, skills: [] }) as never;
 	const make = (entries: unknown[], exits: unknown[], lines: unknown[]) =>
@@ -955,5 +973,20 @@ describe('namedByPerson', () => {
 		['workflow', false]
 	])('a new %s is named at once: %s', (kind, expected) => {
 		expect(namedByPerson(kind)).toBe(expected);
+	});
+});
+
+describe('the instruction of a pull request exit', () => {
+	const empty = { name: 'F', entries: [], exits: [], lines: [] };
+	const added = withExit(empty, 'pull_request');
+	const written = withExitAgent(added, added.exits[0].id, { body: 'Reject without tests' });
+
+	it('is saved with the exit', () => {
+		expect(requestOf(written).exits[0].body).toBe('Reject without tests');
+	});
+
+	it('stops the save when too long', () => {
+		const long = withExitAgent(added, added.exits[0].id, { body: 'x'.repeat(MAX_LINE_BODY + 1) });
+		expect([canSave(written), canSave(long)]).toEqual([true, false]);
 	});
 });

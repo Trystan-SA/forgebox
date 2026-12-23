@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Unit } from '#lib/api/types';
-import { listAttachments, listJournal, listRuns } from '#lib/api/client';
+import { listAttachments, listDiagnoses, listJournal, listRuns } from '#lib/api/client';
 import { downloadExport } from './download';
 
 vi.mock('#lib/api/client', () => ({
 	listRuns: vi.fn(),
 	listJournal: vi.fn(),
-	listAttachments: vi.fn()
+	listAttachments: vi.fn(),
+	listDiagnoses: vi.fn()
 }));
 
 const unit = { id: 'abcdef12', title: 'T', request: '', branch: '', reason: '', state: '' } as Unit;
@@ -16,7 +17,7 @@ const create = vi.fn(() => 'blob:x');
 beforeEach(() => {
 	vi.stubGlobal('URL', { createObjectURL: create, revokeObjectURL: vi.fn() });
 	vi.stubGlobal('document', { createElement: () => ({ click }) });
-	for (const read of [listRuns, listJournal, listAttachments]) vi.mocked(read).mockResolvedValue([]);
+	for (const read of [listRuns, listJournal, listAttachments, listDiagnoses]) vi.mocked(read).mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -33,7 +34,8 @@ describe('downloadExport', () => {
 	it.each([
 		['runs', listRuns],
 		['journal', listJournal],
-		['images', listAttachments]
+		['images', listAttachments],
+		['diagnoses', listDiagnoses]
 	])('writes no file when the %s cannot be read', async (_, read) => {
 		vi.mocked(read).mockRejectedValue(new Error('down'));
 		await expect(downloadExport(unit, [])).rejects.toThrow('down');

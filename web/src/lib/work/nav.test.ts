@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Factory } from '#lib/api/types';
-import { factoryHref, factoryLinks, HOME_PATH, shownFactory } from './nav';
+import { factoryHref, factoryLinks, HOME_PATH, isFullscreen, shownFactory } from './nav';
 
 const make = (id: string, name: string) => ({ id, name }) as Factory;
 const factories = [make('f1', 'Product'), make('f2', 'Bugs')];
@@ -49,5 +49,19 @@ describe('HOME_PATH', () => {
 
 	it('is the path the factory links are built on', () => {
 		expect(factoryHref('f1').startsWith(HOME_PATH)).toBe(true);
+	});
+});
+
+describe('isFullscreen', () => {
+	it.each([
+		['/factory', '', true],
+		['/workbench', '', true],
+		['/apps/new', '', true],
+		['/apps/a1', '', true],
+		['/work', 'unit=u1', true],
+		['/work', '', false],
+		['/skills', '', false]
+	])('%s?%s fills the window: %s', (path, query, full) => {
+		expect(isFullscreen(path, new URLSearchParams(query))).toBe(full);
 	});
 });

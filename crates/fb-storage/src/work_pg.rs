@@ -123,8 +123,8 @@ async fn insert_exits(
 ) -> Result<()> {
     for (position, exit) in (0_i32..).zip(exits) {
         sqlx::query(
-            "INSERT INTO factory_exits (id, factory_id, kind, name, position, line_ids, harness, model, detached, x, y)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            "INSERT INTO factory_exits (id, factory_id, kind, name, position, line_ids, harness, model, detached, x, y, body)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(&exit.id)
         .bind(factory_id)
@@ -137,6 +137,7 @@ async fn insert_exits(
         .bind(exit.detached)
         .bind(exit.at.map(|p| p.x))
         .bind(exit.at.map(|p| p.y))
+        .bind(&exit.body)
         .execute(&mut **tx)
         .await
         .map_err(Error::query(context))?;
@@ -246,7 +247,7 @@ impl PgStore {
     async fn exits_of(&self, factory_id: Option<&str>) -> Result<HashMap<String, Vec<Exit>>> {
         const C: &str = "list factory exits";
         let rows = sqlx::query(
-            "SELECT id, factory_id, kind, name, line_ids, harness, model, detached, x, y FROM factory_exits
+            "SELECT id, factory_id, kind, name, line_ids, harness, model, detached, x, y, body FROM factory_exits
              WHERE $1 = '' OR factory_id = $1
              ORDER BY factory_id, position",
         )
@@ -269,6 +270,7 @@ impl PgStore {
                     harness: harness_of(row, C)?
                         .or((kind == ExitKind::PullRequest).then_some(Harness::ClaudeCode)),
                     model: get(row, "model", C)?,
+                    body: get(row, "body", C)?,
                     detached: get(row, "detached", C)?,
                     at: point(row, C)?,
                 });
@@ -438,6 +440,11 @@ impl UnitStore for PgStore {
                  SELECT $4, unit_id, NOW(), 'taken', $2, was_factory, was_line, was_node, '',
                         was_state, '', was_reason
                  FROM prev
+             ), ended AS (
+                 UPDATE workbench_sessions
+                 SET state = 'stopped', step = '', ended_at = NOW(), updated_at = NOW()
+                 WHERE unit_id IN (SELECT id FROM moved)
+                   AND state NOT IN ('failed', 'stopped')
              )
              SELECT {UNIT_COLUMNS} FROM moved"
         );
@@ -562,10 +569,10 @@ impl UnitStore for PgStore {
     async fn replay_unit(&self, id: &str, user_id: &str, run_id: &str) -> Result<Move> {
         let sql = format!(
             "WITH source AS (
-                 SELECT factory_id AS to_factory, line_id AS to_line
+                 SELECT factory_id AS to_factory, line_id AS to_line, exit_id AS to_exit
                  FROM unit_runs WHERE id = $3 AND unit_id = $1
              ), prev AS (
-                 SELECT u.id AS unit_id, u.place AS was_place, s.to_factory, s.to_line
+                 SELECT u.id AS unit_id, u.place AS was_place, s.to_factory, s.to_line, s.to_exit
                  FROM units_of_work u CROSS JOIN source s
                  WHERE u.id = $1
                    AND ((u.place = 'workbench' AND u.holder = $2)
@@ -574,13 +581,16 @@ impl UnitStore for PgStore {
                                JOIN factories f ON f.id = l.factory_id
                                WHERE l.factory_id = s.to_factory AND l.automation_id = s.to_line
                                  AND f.project_id = u.project_id)
+                   AND (s.to_exit = '' OR EXISTS (SELECT 1 FROM factory_exits x
+                        WHERE x.factory_id = s.to_factory AND x.id = s.to_exit))
                  FOR UPDATE OF u
              ), moved AS (
                  UPDATE units_of_work
                  SET place = 'factory', holder = '',
                      factory_id = (SELECT to_factory FROM prev),
                      line_id = (SELECT to_line FROM prev),
-                     node_id = '', state = 'in_progress', reason = '', updated_at = NOW()
+                     node_id = (SELECT to_exit FROM prev), state = 'in_progress', reason = '',
+                     updated_at = NOW()
                  WHERE id IN (SELECT unit_id FROM prev)
                  RETURNING {UNIT_COLUMNS}
              ), logged AS (
@@ -613,6 +623,46 @@ impl UnitStore for PgStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(Error::query("replay a run"))?;
+        self.settle(id, row).await
+    }
+
+    async fn continue_unit(&self, id: &str, user_id: &str) -> Result<Move> {
+        let Some(found) = self.continuation(id).await? else {
+            return self.settle(id, None).await;
+        };
+        let sql = format!(
+            "WITH prev AS (
+                 SELECT u.id AS unit_id FROM units_of_work u
+                 WHERE u.id = $1 AND u.place = 'factory' AND u.state = 'waiting' AND u.line_id = $3
+                 FOR UPDATE OF u
+             ), moved AS (
+                 UPDATE units_of_work
+                 SET line_id = $4, node_id = $8, state = 'in_progress', reason = '',
+                     updated_at = NOW()
+                 WHERE id IN (SELECT unit_id FROM prev)
+                 RETURNING {UNIT_COLUMNS}
+             ), journal AS (
+                 INSERT INTO unit_journal ({JOURNAL_COLUMNS})
+                 SELECT $5, id, NOW(), 'moved', $2, factory_id, line_id, node_id, $3, '', state, ''
+                 FROM moved
+             ), continued AS (
+                 INSERT INTO unit_continuations (record_id, changes, chain)
+                 SELECT $5, $6, $7 FROM moved
+             )
+             SELECT {UNIT_COLUMNS} FROM moved"
+        );
+        let row = sqlx::query(trusted(&sql))
+            .bind(id)
+            .bind(user_id)
+            .bind(&found.from)
+            .bind(&found.to)
+            .bind(Uuid::new_v4().to_string())
+            .bind(&found.changes)
+            .bind(&found.chain)
+            .bind(&found.exit_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::query("continue unit of work"))?;
         self.settle(id, row).await
     }
 
@@ -767,6 +817,20 @@ impl FactoryStore for PgStore {
             .execute(&mut *tx)
             .await
             .map_err(Error::query(C))?;
+        }
+        let exit_ids: Vec<&str> = exits.iter().map(|e| e.id.as_str()).collect();
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM units_of_work
+             WHERE factory_id = $1 AND place = 'factory' AND node_id <> ''
+               AND node_id <> ALL($2))",
+        )
+        .bind(id)
+        .bind(&exit_ids)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(Error::query(C))?;
+        if held {
+            return Ok(Revision::InUse);
         }
         sqlx::query("DELETE FROM factory_entries WHERE factory_id = $1")
             .bind(id)

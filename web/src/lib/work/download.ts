@@ -1,12 +1,13 @@
 import type { Factory, Unit } from '#lib/api/types';
-import { listAttachments, listJournal, listRuns } from '#lib/api/client';
+import { listAttachments, listDiagnoses, listJournal, listRuns } from '#lib/api/client';
 import { exportName, exportReport } from '#lib/work/export';
 
 export async function downloadExport(unit: Unit, factories: Factory[]): Promise<void> {
-	const [runs, records, attachments] = await Promise.all([
+	const [runs, records, attachments, diagnoses] = await Promise.all([
 		listRuns(unit.id),
 		listJournal(unit.id),
-		listAttachments(unit.id)
+		listAttachments(unit.id),
+		listDiagnoses(unit.id)
 	]);
 	const report = exportReport({
 		unit,
@@ -14,6 +15,7 @@ export async function downloadExport(unit: Unit, factories: Factory[]): Promise<
 		runs,
 		records,
 		attachments,
+		diagnoses,
 		exportedAt: new Date().toISOString()
 	});
 	const url = URL.createObjectURL(new Blob([report], { type: 'text/markdown' }));

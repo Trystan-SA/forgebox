@@ -17,6 +17,7 @@ const NOT_FOUND: &str = "unit of work not found";
 const NOT_ON_WORKBENCH: &str = "unit of work is not on your workbench";
 const NOT_REPLAYABLE: &str =
     "this run cannot be replayed: the unit is in progress or the line is gone";
+const NOT_CONTINUABLE: &str = "nothing to continue: no finished line with a next one that can run";
 const NOT_TAKEABLE: &str = "unit of work is not stalled, rejected or waiting";
 const NOT_STALLED: &str = "unit of work is not stalled";
 const NOT_IN_PROGRESS: &str = "unit of work is not in progress";
@@ -251,6 +252,21 @@ pub(super) async fn replay(
         .await
         .map_err(|err| ApiError::internal("failed to replay the run", &err))?;
     settle(outcome, &caller, NOT_REPLAYABLE)
+}
+
+pub(super) async fn resume_chain(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    visible_unit(&state, &caller, &id).await?;
+    let outcome = state
+        .deps
+        .work
+        .continue_unit(&id, &caller.user_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to continue the unit of work", &err))?;
+    settle(outcome, &caller, NOT_CONTINUABLE)
 }
 
 pub(super) async fn cancel(

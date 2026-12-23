@@ -3,7 +3,11 @@ import type { UnitRun } from '#lib/api/types';
 import {
 	atBottom,
 	contextLabel,
-	costExplanation,
+	contextNearlyFull,
+	apiPrice,
+	costNote,
+	limitUsage,
+	tokenDetail,
 	costLabel,
 	headline,
 	runsPerStep,
@@ -23,6 +27,7 @@ function run(patch: Partial<UnitRun> = {}): UnitRun {
 		factory_id: 'f1',
 		line_id: 'a',
 		line_name: 'Coder',
+		exit_id: '',
 		model: '',
 		status: 'running',
 		paused: false,
@@ -36,6 +41,7 @@ function run(patch: Partial<UnitRun> = {}): UnitRun {
 		context_tokens: 0,
 		context_window: 0,
 		cost_usd: null,
+		quota: null,
 		error: '',
 		started_at: '2026-12-22T10:00:00Z',
 		ended_at: null,
@@ -84,7 +90,9 @@ describe('run', () => {
 	it.each([
 		[{ context_tokens: 0 }, '—'],
 		[{ context_tokens: 19_920 }, '19.9k'],
-		[{ context_tokens: 50_000, context_window: 200_000 }, '50k of 200k (25%)']
+		[{ context_tokens: 50_000, context_window: 200_000 }, '50.00/200k (25%)'],
+		[{ context_tokens: 99_400, context_window: 1_000_000 }, '0.10/1M (10%)'],
+		[{ context_tokens: 500, context_window: 200_000 }, '0.50/200k (0%)']
 	])('shows the context %o', (patch, label) => {
 		expect(contextLabel(run(patch))).toBe(label);
 	});
@@ -182,26 +190,73 @@ describe('a paused run', () => {
 	});
 });
 
-describe('where a cost comes from', () => {
-	const counts = { input_tokens: 12, cache_write_tokens: 3400, cache_read_tokens: 1_250_000, output_tokens: 0 };
+describe('the API list price of a run', () => {
+	const quota = { five_hour: { used: 0.42, spent: 0.03, resets_at: 1 }, seven_day: null };
 
-	it('gives every token count in full', () => {
-		expect(costExplanation(run({ ...counts, cost_usd: 0.66, status: 'succeeded' }))?.rows).toEqual([
-			{ label: 'Input', value: '12' },
-			{ label: 'Cache write', value: '3,400' },
-			{ label: 'Cache read', value: '1,250,000' },
-			{ label: 'Output', value: '0' }
-		]);
+	it.each([
+		['billed with an API key', { cost_usd: 0.66, status: 'succeeded' as const }, '$0.66', true],
+		['not billed on a subscription', { cost_usd: 0.66, quota }, '$0.66', false],
+		['under a cent', { cost_usd: 0.004, quota }, '< $0.01', false],
+		['not there yet while it runs', {}, '—', true],
+		['unknown once it ended', { status: 'stopped' as const }, 'Unknown', true]
+	])('is %s', (_, patch, label, billed) => {
+		expect(apiPrice(run(patch))).toEqual({ label, billed });
 	});
 
 	it.each([
-		[{ cost_usd: 0.66, status: 'succeeded' as const }, /^Claude Code computes it .* list price.*subscription/],
-		[{ cost_usd: null, status: 'stopped' as const }, /only when a run ends.*did not report/]
-	])('says who computed it: %o', (patch, note) => {
-		expect(costExplanation(run(patch))?.note).toMatch(note);
+		[{ cost_usd: 0.66, status: 'succeeded' as const }, /^Claude Code computes it .* list price/],
+		[{ cost_usd: 0.66, quota }, /subscription is not billed/],
+		[{}, /when the run ends/],
+		[{ status: 'stopped' as const }, /did not report/]
+	])('says where it comes from: %o', (patch, note) => {
+		expect(costNote(run(patch))).toMatch(note);
+	});
+});
+
+describe('the tokens of a run', () => {
+	it('names each count', () => {
+		const counts = { input_tokens: 12, cache_write_tokens: 3400, cache_read_tokens: 1_250_000, output_tokens: 0 };
+		expect(tokenDetail(run(counts))).toBe('12 input · 3.4k cache write · 1.3M cache read · 0 output');
+	});
+});
+
+describe('a run on a subscription', () => {
+	const quota = {
+		five_hour: { used: 0.42, spent: 0.03, resets_at: 1 },
+		seven_day: { used: 0.12, spent: 0, resets_at: 2 }
+	};
+
+	it.each([
+		[{ quota }, '3% of 5 h · < 1% of week'],
+		[{ quota, status: 'stopped' as const }, '3% of 5 h · < 1% of week'],
+		[{ quota: { five_hour: null, seven_day: quota.seven_day }, cost_usd: 1 }, '< 1% of week']
+	])('costs a share of the limits, %o', (patch, label) => {
+		expect(costLabel(run(patch))).toBe(label);
 	});
 
-	it('has nothing to explain while the run runs', () => {
-		expect(costExplanation(run())).toBeNull();
+	it.each([
+		[
+			quota,
+			[
+				{ label: 'Session (5 h)', spent: '3%', used: '42% used' },
+				{ label: 'Week', spent: '< 1%', used: '12% used' }
+			]
+		],
+		[{ five_hour: null, seven_day: quota.seven_day }, [{ label: 'Week', spent: '< 1%', used: '12% used' }]],
+		[null, []]
+	])('takes a share of each limit: %o', (limits, expected) => {
+		expect(limitUsage(run({ quota: limits }))).toEqual(expected);
+	});
+});
+
+describe('contextNearlyFull', () => {
+	it.each([
+		['an unknown share', null, false],
+		['a small one', 21, false],
+		['just under the limit', 79, false],
+		['the limit', 80, true],
+		['a full window', 100, true]
+	])('reads %s', (_, share, full) => {
+		expect(contextNearlyFull(share)).toBe(full);
 	});
 });

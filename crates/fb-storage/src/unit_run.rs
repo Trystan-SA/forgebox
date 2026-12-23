@@ -48,6 +48,12 @@ pub enum Signal {
     Stop,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Given {
+    pub answer: String,
+    pub changes: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UnitRun {
     pub id: String,
@@ -61,6 +67,8 @@ pub struct UnitRun {
     pub activity: String,
     #[serde(skip)]
     pub sandbox_id: String,
+    #[serde(skip)]
+    pub given: Given,
     #[serde(flatten)]
     pub meter: Meter,
     pub error: String,
@@ -98,6 +106,8 @@ pub struct Progress {
 #[async_trait]
 pub trait UnitRuns: Send + Sync {
     async fn claim_run<'a>(&self, unit_id: Option<&'a str>) -> Result<Option<UnitRun>>;
+
+    async fn keep_given(&self, id: &str, given: &Given) -> Result<()>;
 
     async fn report_run(&self, id: &str, progress: &Progress) -> Result<Signal>;
 

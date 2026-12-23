@@ -185,7 +185,12 @@ async fn a_due_unit_is_run_journaled_and_left_waiting_in_postgres() {
         .collect();
     assert_eq!(
         kinds,
-        [RecordKind::Received, RecordKind::Output, RecordKind::State]
+        [
+            RecordKind::Received,
+            RecordKind::Prompt,
+            RecordKind::Output,
+            RecordKind::State
+        ]
     );
     let unit = store.get_unit(&unit.id).await.unwrap().unwrap();
     assert_eq!(unit.state, Some(UnitState::Waiting));

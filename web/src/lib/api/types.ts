@@ -313,6 +313,8 @@ export type RecordKind =
 	| 'taken'
 	| 'moved'
 	| 'state'
+	| 'prompt'
+	| 'setup'
 	| 'thought'
 	| 'output'
 	| 'failed'
@@ -329,6 +331,7 @@ export interface UnitRun {
 	line_name: string;
 	model: string;
 	status: RunStatus;
+	paused: boolean;
 	activity: string;
 	turns: number;
 	tool_calls: number;
@@ -370,6 +373,15 @@ export interface UpdateUnitRequest {
 	title?: string;
 	request?: string;
 	branch?: string;
+}
+
+export interface Handoff {
+	factory_id: string;
+	line_id: string;
+}
+
+export interface UnitWithHistory extends Unit {
+	history: Handoff[];
 }
 
 export interface SendUnitRequest {

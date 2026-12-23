@@ -77,7 +77,7 @@ pub use unit_journal::{
 };
 #[cfg(feature = "mocks")]
 pub use unit_run::MockUnitRuns;
-pub use unit_run::{Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns};
+pub use unit_run::{Given, Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns};
 pub use work::{
     Direction, Edit, Entry, EntryError, EntryKind, Exit, ExitError, ExitKind, Factory,
     FactoryStore, FeedError, Handoff, Harness, HarnessInfo, Line, LineError, LineKind, Model, Move,

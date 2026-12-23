@@ -9,6 +9,7 @@ ARG AGENTS="copilot claude"
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash build-essential ca-certificates curl git iptables libssl-dev pkg-config procps \
+      python-is-python3 python3 python3-pip python3-venv \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g pnpm \
  && for agent in $AGENTS; do \

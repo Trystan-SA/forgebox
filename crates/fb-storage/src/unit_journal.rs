@@ -17,6 +17,8 @@ pub enum Kind {
     Taken,
     Moved,
     State,
+    Prompt,
+    Setup,
     Thought,
     Action,
     Result,
@@ -34,6 +36,8 @@ impl Kind {
             Self::Taken => "taken",
             Self::Moved => "moved",
             Self::State => "state",
+            Self::Prompt => "prompt",
+            Self::Setup => "setup",
             Self::Thought => "thought",
             Self::Action => "action",
             Self::Result => "result",
@@ -50,6 +54,8 @@ impl Kind {
             "taken" => Self::Taken,
             "moved" => Self::Moved,
             "state" => Self::State,
+            "prompt" => Self::Prompt,
+            "setup" => Self::Setup,
             "thought" => Self::Thought,
             "action" => Self::Action,
             "result" => Self::Result,
@@ -76,6 +82,8 @@ impl Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Note {
+    Prompt,
+    Setup,
     Thought,
     Action,
     Result,
@@ -86,6 +94,8 @@ impl Note {
     #[must_use]
     pub fn kind(self) -> Kind {
         match self {
+            Self::Prompt => Kind::Prompt,
+            Self::Setup => Kind::Setup,
             Self::Thought => Kind::Thought,
             Self::Action => Kind::Action,
             Self::Result => Kind::Result,
@@ -216,6 +226,8 @@ mod tests {
     #[case(Kind::Taken, "taken")]
     #[case(Kind::Moved, "moved")]
     #[case(Kind::State, "state")]
+    #[case(Kind::Prompt, "prompt")]
+    #[case(Kind::Setup, "setup")]
     #[case(Kind::Thought, "thought")]
     #[case(Kind::Output, "output")]
     #[case(Kind::Action, "action")]
@@ -243,6 +255,8 @@ mod tests {
     }
 
     #[rstest]
+    #[case(Note::Prompt, Kind::Prompt)]
+    #[case(Note::Setup, Kind::Setup)]
     #[case(Note::Thought, Kind::Thought)]
     #[case(Note::Action, Kind::Action)]
     #[case(Note::Result, Kind::Result)]

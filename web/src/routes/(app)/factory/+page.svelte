@@ -15,11 +15,11 @@
 		setLineSkills,
 		shareSkill,
 		relaunchUnit,
+		cancelRun,
 		takeUnit
 	} from '#lib/api/client';
-	import UnitJournal from '#lib/components/work/UnitJournal.svelte';
 	import AttentionList from '#lib/components/work/AttentionList.svelte';
-	import RunMonitor from '#lib/components/work/RunMonitor.svelte';
+	import UnitPanel from '#lib/components/work/UnitPanel.svelte';
 	import ConfirmModal from '#lib/components/ConfirmModal.svelte';
 	import ContextMenu, { type MenuItem } from '#lib/components/work/ContextMenu.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
@@ -85,7 +85,7 @@
 	import { shownFactory } from '#lib/work/nav';
 	import { projectStore } from '#lib/stores/projects.svelte';
 	import { pushToast } from '#lib/stores/toasts.svelte';
-	import { canRelaunch, canReject, canTake, attention, lineName, onFloor, stateLabel, stations } from '#lib/work/units';
+	import { attention, lineName, onFloor, stations } from '#lib/work/units';
 	import { failureMessage } from '#lib/work/errors';
 
 	const factories = $derived(factoryStore.factories);
@@ -94,9 +94,7 @@
 	let launchButton = $state<HTMLButtonElement | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
-	let selectedId = $state<string | null>(null);
-	let refreshed = $state(0);
-	let reason = $state('');
+	let selectedId = $state<string | null>(page.url.searchParams.get('unit'));
 	let busy = $state(false);
 	let skills = $state<Skill[]>([]);
 	let skillsError = $state<string | null>(null);
@@ -194,13 +192,6 @@
 	const addableNow = $derived(factory ? addable(draft ?? draftOf(factory), automations) : []);
 	const selected = $derived(
 		units.find((u) => u.id === selectedId && u.factory_id === factory?.id) ?? null
-	);
-	const where = $derived(
-		selected
-			? [stateLabel(selected.state), lineName(factories, selected.factory_id, selected.line_id)]
-					.filter(Boolean)
-					.join(' · ')
-			: ''
 	);
 
 	$effect(() => {
@@ -630,7 +621,6 @@
 
 	function select(id: string) {
 		selectedId = id;
-		reason = '';
 	}
 
 	async function take(unit: Unit) {
@@ -657,15 +647,27 @@
 		}
 	}
 
-	async function reject(event: SubmitEvent, unit: Unit) {
-		event.preventDefault();
+	async function cancel(unit: Unit) {
 		busy = true;
 		try {
-			const rejected = await rejectUnit(unit.id, reason.trim());
+			const cancelled = await cancelRun(unit.id);
+			units = units.map((u) => (u.id === cancelled.id ? cancelled : u));
+		} catch (err) {
+			pushToast(failureMessage('Not cancelled', err), 'error', 5000);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function reject(unit: Unit, reason: string): Promise<boolean> {
+		busy = true;
+		try {
+			const rejected = await rejectUnit(unit.id, reason);
 			units = units.map((u) => (u.id === rejected.id ? rejected : u));
-			reason = '';
+			return true;
 		} catch (err) {
 			pushToast(failureMessage('Not rejected', err), 'error', 5000);
+			return false;
 		} finally {
 			busy = false;
 		}
@@ -810,49 +812,19 @@
 						</button>
 					{/if}
 			{#if selected}
-				<section class="factory__unit" aria-label="Selected unit of work">
-					<div class="factory__unit-text">
-						<h2>{selected.title}</h2>
-						<p class="factory__where">{where}</p>
-						{#if selected.reason}
-							<p>{selected.reason}</p>
-						{/if}
-					</div>
-					{#if canTake(selected)}
-						<div class="factory__actions">
-							{#if canRelaunch(selected)}
-								<button type="button" class="btn-primary" disabled={busy} onclick={() => relaunch(selected)}>
-									Relaunch
-								</button>
-							{/if}
-							<button
-								type="button"
-								class={canRelaunch(selected) ? 'btn-secondary' : 'btn-primary'}
-								disabled={busy}
-								onclick={() => take(selected)}
-							>
-								Take to workbench
-							</button>
-						</div>
-					{:else if canReject(selected)}
-						<form class="factory__reject" onsubmit={(event) => reject(event, selected)}>
-							<label for="reject-reason">Reason</label>
-							<input id="reject-reason" bind:value={reason} />
-							<button type="submit" class="btn-secondary" disabled={busy || !reason.trim()}>Reject</button>
-						</form>
-					{/if}
-					<button type="button" class="factory__close" aria-label="Close unit" onclick={() => (selectedId = null)}>
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-							<path d="M6 6l12 12M18 6L6 18" />
-						</svg>
-					</button>
-					<div class="factory__journal">
-						<RunMonitor unit={selected} onrefresh={() => (refreshed += 1)} />
-					</div>
-					<div class="factory__journal">
-						<UnitJournal unitId={selected.id} version={`${selected.updated_at}:${refreshed}`} {factories} />
-					</div>
-				</section>
+				{#key selected.id}
+					<UnitPanel
+						unit={selected}
+						line={lineName(factories, selected.factory_id, selected.line_id)}
+						{factories}
+						{busy}
+						onrelaunch={relaunch}
+						oncancel={cancel}
+						ontake={take}
+						onreject={reject}
+						onclose={() => (selectedId = null)}
+					/>
+				{/key}
 			{/if}
 				</div>
 				{#if target}
@@ -1052,88 +1024,6 @@
 			padding: $space-8 $space-6;
 			font-size: $text-sm;
 			color: $error-600;
-		}
-		&__unit {
-			@include card;
-			position: absolute;
-			left: $space-4;
-			bottom: $space-4;
-			width: min(40rem, calc(100% - #{$space-8}));
-			max-height: calc(100% - #{$space-8});
-			overflow-y: auto;
-			display: flex;
-			align-items: flex-end;
-			justify-content: space-between;
-			gap: $space-6;
-			flex-wrap: wrap;
-			padding: $space-6;
-		}
-
-		&__close {
-			position: absolute;
-			top: $space-2;
-			right: $space-2;
-			display: inline-flex;
-			width: 1.75rem;
-			height: 1.75rem;
-			align-items: center;
-			justify-content: center;
-			padding: 0;
-			color: $neutral-600;
-			background: transparent;
-			border: none;
-			border-radius: $radius-md;
-			cursor: pointer;
-
-			svg { width: 1rem; height: 1rem; }
-
-			&:hover { background: $neutral-100; }
-			&:focus-visible { outline: 2px solid $primary-500; }
-		}
-
-		&__unit-text {
-			display: flex;
-			flex-direction: column;
-			gap: $space-1;
-			min-width: 0;
-			font-size: $text-sm;
-			color: $neutral-700;
-
-			h2 {
-				font-size: $text-lg;
-				font-weight: $font-semibold;
-				color: $neutral-900;
-			}
-		}
-
-		&__where { color: $neutral-500; }
-
-		&__journal { flex: 1 1 100%; min-width: 0; }
-
-		&__actions {
-			display: flex;
-			flex-wrap: wrap;
-			gap: $space-2;
-		}
-
-		&__reject {
-			display: flex;
-			align-items: flex-end;
-			gap: $space-2;
-			flex-wrap: wrap;
-
-			label {
-				width: 100%;
-				font-size: $text-sm;
-				font-weight: $font-medium;
-				color: $neutral-700;
-			}
-
-			input {
-				@include input-base;
-				width: 16rem;
-				max-width: 100%;
-			}
 		}
 	}
 </style>

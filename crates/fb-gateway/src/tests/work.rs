@@ -1495,6 +1495,10 @@ async fn the_runs_of_a_unit_are_given_oldest_first_with_their_meter() {
         paused: false,
         activity: "Thinking".into(),
         sandbox_id: "secret-box".into(),
+        given: fb_storage::Given {
+            answer: "secret-answer".into(),
+            changes: "secret-diff".into(),
+        },
         meter: fb_workbench::Meter {
             turns: 3,
             ..fb_workbench::Meter::default()
@@ -1513,6 +1517,45 @@ async fn the_runs_of_a_unit_are_given_oldest_first_with_their_meter() {
     assert_eq!(run["cost_usd"], Value::Null);
     assert_eq!(run["ended_at"], Value::Null);
     assert!(run.get("sandbox_id").is_none());
+    assert!(run.get("given").is_none());
+}
+
+#[tokio::test]
+async fn a_run_is_replayed_unless_the_unit_is_in_progress() {
+    let app = seeded(vec![
+        in_factory("u1", FACTORY, UnitState::Stalled),
+        in_factory("u2", FACTORY, UnitState::InProgress),
+    ]);
+    for unit in ["u1", "u2"] {
+        app.work.lock().runs.push(fb_storage::UnitRun {
+            id: format!("run-{unit}"),
+            unit_id: unit.into(),
+            factory_id: FACTORY.into(),
+            line_id: LINE.into(),
+            line_name: "Coder".into(),
+            model: String::new(),
+            status: fb_storage::RunStatus::Failed,
+            paused: false,
+            activity: String::new(),
+            sandbox_id: String::new(),
+            given: fb_storage::Given::default(),
+            meter: fb_workbench::Meter::default(),
+            error: String::new(),
+            started_at: chrono::Utc::now(),
+            ended_at: None,
+        });
+    }
+    let replay = |path: &'static str| call(&app, Method::POST, path, None);
+
+    let done = replay("/api/v1/units/u1/runs/run-u1/replay").await;
+    assert_eq!(done.status, StatusCode::OK);
+    assert_eq!(done.json()["state"], "in_progress");
+    let busy = replay("/api/v1/units/u2/runs/run-u2/replay").await;
+    assert_eq!(busy.status, StatusCode::CONFLICT);
+    let other = replay("/api/v1/units/u1/runs/run-u2/replay").await;
+    assert_eq!(other.status, StatusCode::CONFLICT);
+    let unknown = replay("/api/v1/units/u9/runs/run-u1/replay").await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

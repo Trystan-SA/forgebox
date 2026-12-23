@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use chrono::{SubsecRound, Utc};
 use fb_storage::{
-    Factory, FactoryStore, Harness, Line, LineKind, Note, PgStore, Place, Progress, Project,
-    ProjectStore, RecordKind, RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun,
+    Factory, FactoryStore, Given, Harness, Line, LineKind, Move, Note, PgStore, Place, Progress,
+    Project, ProjectStore, RecordKind, RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun,
     UnitRuns, UnitState, UnitStore,
 };
 use fb_workbench::Meter;
@@ -368,4 +368,65 @@ async fn a_run_is_paused_resumed_then_stopped_by_a_cancel() {
     let stored = s.get_unit(&unit.id).await.unwrap().unwrap();
     assert_eq!(stored.state, Some(UnitState::Stalled));
     assert_eq!(stored.reason, "Cancelled");
+}
+
+#[tokio::test]
+async fn a_replayed_run_is_claimed_with_what_it_was_given() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    let given = Given {
+        answer: "Plan".into(),
+        changes: "diff --git a/x b/x\n".into(),
+    };
+    s.keep_given(&run.id, &given).await.unwrap();
+    let busy = s.replay_unit(&unit.id, "ana", &run.id).await.unwrap();
+    assert!(!matches!(busy, Move::Moved(_)));
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Failed, "boom", Then::Stall("boom".into())),
+    )
+    .await
+    .unwrap();
+    let foreign = s
+        .replay_unit(&unit.id, "ana", "run-of-nobody")
+        .await
+        .unwrap();
+    assert!(!matches!(foreign, Move::Moved(_)));
+
+    let outcome = s.replay_unit(&unit.id, "ana", &run.id).await.unwrap();
+
+    assert!(matches!(outcome, Move::Moved(_)));
+    assert_eq!(stored(&s, &unit).await.state, Some(UnitState::InProgress));
+    let again = claim(&s, &unit).await.unwrap();
+    assert_ne!(again.id, run.id);
+    assert_eq!(again.given, given);
+}
+
+#[tokio::test]
+async fn a_unit_on_a_workbench_is_replayed_only_by_its_holder() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Failed, "boom", Then::Stall("boom".into())),
+    )
+    .await
+    .unwrap();
+    s.take_unit(&unit.id, "ana").await.unwrap();
+
+    let stranger = s.replay_unit(&unit.id, "bob", &run.id).await.unwrap();
+    assert!(!matches!(stranger, Move::Moved(_)));
+    let holder = s.replay_unit(&unit.id, "ana", &run.id).await.unwrap();
+
+    assert!(matches!(holder, Move::Moved(_)));
+    let back = stored(&s, &unit).await;
+    assert_eq!(
+        (back.place, back.line_id),
+        (Place::Factory, unit.line_id.clone())
+    );
+    assert_eq!(s.list_handoffs(&unit.id).await.unwrap().len(), 2);
 }

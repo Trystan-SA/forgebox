@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Factory, RecordKind, UnitRecord } from '#lib/api/types';
-import { detail, elapsed, formatAt, isLarge, isRaw, kindLabel, preview, rows } from './journal';
+import { detail, elapsed, formatAt, isFolded, isLarge, isRaw, kindLabel, ofLatestRun, preview, rows, spent, thinkingSince, waiting } from './journal';
 
 const factories = [
 	{
@@ -112,6 +112,7 @@ describe('rows of the journal', () => {
 			tool: 'Bash',
 			target: 'ls -la\nwc',
 			result: 'a\nb',
+			ended: '2026-12-07T16:24:05Z',
 			outcome: '2 lines',
 			failed: false
 		});
@@ -166,5 +167,66 @@ describe('rows of the journal', () => {
 
 	it('previews the first line with words', () => {
 		expect(preview('\n  \ndiff --git a b\nx')).toBe('diff --git a b');
+	});
+});
+
+describe('the time of a step', () => {
+	const at = (s: number) => `2026-12-23T10:00:${String(s).padStart(2, '0')}Z`;
+	const of = (...list: [RecordKind, number, string][]) =>
+		rows(list.map(([kind, s, text], i) => record({ id: `r${i}`, kind, at: at(s), text })), []);
+
+	it.each([
+		[0, 5, '5 s'],
+		[0, 0, ''],
+		[5, 0, '']
+	])('from %i to %i reads %s', (from, to, expected) => {
+		expect(spent(at(from), at(to))).toBe(expected);
+	});
+
+	it('ends with the result of the action', () => {
+		const items = of(['action', 0, 'Bash: ls'], ['result', 7, 'a']);
+		expect(items[0].action?.ended).toBe(at(7));
+		expect(waiting(items, 0)).toBe(false);
+		expect(thinkingSince(items)).toBe(at(7));
+	});
+
+	it('counts while the actions at the end have no result', () => {
+		const items = of(['action', 0, 'Bash: a'], ['action', 1, 'Bash: b']);
+		expect([waiting(items, 0), waiting(items, 1)]).toEqual([true, true]);
+		expect(thinkingSince(items)).toBeNull();
+	});
+
+	it('stops once the agent went on without joining the result', () => {
+		const items = of(['action', 0, 'Bash: a'], ['output', 3, 'done']);
+		expect(waiting(items, 0)).toBe(false);
+		expect(thinkingSince(items)).toBe(at(3));
+	});
+
+	it.each([
+		['no run to split on', null, 0],
+		['the records before the latest run', at(5), 1],
+		['all of them when the latest run wrote nothing', at(30), 2]
+	])('folds %s', (_, since, folded) => {
+		const records = [record({ at: at(1) }), record({ at: at(6) })];
+		expect(ofLatestRun(records, since).previous).toHaveLength(folded);
+	});
+});
+
+describe('a prompt and a setup', () => {
+	it.each([
+		['prompt', 'Prompt'],
+		['setup', 'Setup']
+	] as const)('names a %s, keeps it as written and folds it', (kind, label) => {
+		expect(kindLabel(kind)).toBe(label);
+		expect(isRaw(kind)).toBe(true);
+		expect(isFolded(kind, 'short')).toBe(true);
+	});
+
+	it.each([
+		['result', 'short', true],
+		['output', 'short', false],
+		['output', 'x'.repeat(401), true]
+	] as const)('folds a %s', (kind, text, folded) => {
+		expect(isFolded(kind, text)).toBe(folded);
 	});
 });

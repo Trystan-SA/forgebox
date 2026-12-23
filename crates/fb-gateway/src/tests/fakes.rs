@@ -498,6 +498,34 @@ impl UnitStore for MemWork {
         )
     }
 
+    async fn replay_unit(&self, id: &str, user_id: &str, run_id: &str) -> fb_storage::Result<Move> {
+        let source = self
+            .lock()
+            .runs
+            .iter()
+            .find(|run| run.id == run_id && run.unit_id == id)
+            .map(|run| (run.factory_id.clone(), run.line_id.clone()));
+        let Some((factory_id, line_id)) = source else {
+            return self.change(id, |_, _| false, |_| None);
+        };
+        self.change(
+            id,
+            |unit, _| {
+                unit.on_workbench_of(user_id)
+                    || (unit.place == Place::Factory && unit.state != Some(UnitState::InProgress))
+            },
+            |unit| {
+                unit.place = Place::Factory;
+                unit.holder.clear();
+                unit.factory_id.clone_from(&factory_id);
+                unit.line_id.clone_from(&line_id);
+                unit.state = Some(UnitState::InProgress);
+                unit.reason.clear();
+                None
+            },
+        )
+    }
+
     async fn cancel_unit(&self, id: &str, _user_id: &str) -> fb_storage::Result<Move> {
         self.change(
             id,
@@ -1766,6 +1794,10 @@ impl fb_storage::UnitRuns for MemWork {
         _: Option<&'a str>,
     ) -> fb_storage::Result<Option<fb_storage::UnitRun>> {
         Ok(None)
+    }
+
+    async fn keep_given(&self, _: &str, _: &fb_storage::Given) -> fb_storage::Result<()> {
+        Ok(())
     }
 
     async fn report_run(

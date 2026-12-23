@@ -82,7 +82,7 @@ A client for an outside service is tested against a local mock server (`wiremock
 
 ## Phase 4: Dashboard (SvelteKit), test first (TDD)
 
-1. Read `web/DESIGN_SYSTEM.md` and invoke the `minimal-ui` skill before any screen or copy. UI labels use the domain's words.
+1. Read `specs/21.0.0-design.md` and `web/DESIGN_SYSTEM.md` and invoke the `minimal-ui` skill before any screen or copy. UI labels use the domain's words.
 2. **Put logic in plain `.ts` modules** under `web/src/lib/` (derivations, validation, URL building, state rules), tested with Vitest in a `*.test.ts` next to the module, table-driven with `it.each`. Components stay thin: they call these functions.
 3. Types in `web/src/lib/api/types.ts` mirror the gateway's JSON exactly; client functions in `web/src/lib/api/client.ts`.
 4. Check the screen in a real browser before calling it done: the flow works, errors show, nothing overflows.

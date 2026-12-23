@@ -8,12 +8,13 @@ use crate::error::{Error, Result};
 use crate::rows::{get, opt_time, trusted};
 use crate::store::PgStore;
 use crate::unit_journal_pg::{advance_on, transition_on};
-use crate::unit_run::{Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns};
+use crate::unit_run::{Given, Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns};
 use crate::work::UnitState;
 
 const RUN_COLUMNS: &str = "id, unit_id, factory_id, line_id, line_name, model, status, activity, \
     sandbox_id, turns, tool_calls, paused, input_tokens, cache_read_tokens, cache_write_tokens, \
-    output_tokens, context_tokens, context_window, cost_usd, error, started_at, ended_at";
+    output_tokens, context_tokens, context_window, cost_usd, error, started_at, ended_at, \
+    given_answer, given_changes";
 
 fn run(row: &PgRow) -> Result<UnitRun> {
     const C: &str = "scan run";
@@ -28,6 +29,10 @@ fn run(row: &PgRow) -> Result<UnitRun> {
         paused: get(row, "paused", C)?,
         activity: get(row, "activity", C)?,
         sandbox_id: get(row, "sandbox_id", C)?,
+        given: Given {
+            answer: get(row, "given_answer", C)?,
+            changes: get(row, "given_changes", C)?,
+        },
         meter: Meter {
             turns: get(row, "turns", C)?,
             tool_calls: get(row, "tool_calls", C)?,
@@ -53,15 +58,19 @@ const ARRIVAL: &str = "SELECT COALESCE(MAX(j.seq), 0) AS arrival FROM unit_journ
 async fn claim_on(conn: &mut PgConnection, unit_id: Option<&str>) -> Result<Option<UnitRun>> {
     let sql = format!(
         "INSERT INTO unit_runs (id, unit_id, factory_id, line_id, line_name, model, arrival,
-                                status, started_at, reported_at)
+                                status, started_at, reported_at, given_answer, given_changes)
          SELECT $1, u.id, u.factory_id, u.line_id, l.name, l.model, a.arrival,
-                'running', NOW(), NOW()
+                'running', NOW(), NOW(),
+                COALESCE(src.given_answer, ''), COALESCE(src.given_changes, '')
          FROM units_of_work u
          JOIN factory_lines l
            ON l.factory_id = u.factory_id AND l.automation_id = u.line_id
          CROSS JOIN LATERAL (
              {ARRIVAL}
          ) a
+         LEFT JOIN unit_journal jr ON jr.seq = a.arrival
+         LEFT JOIN unit_replays p ON p.record_id = jr.id
+         LEFT JOIN unit_runs src ON src.id = p.run_id
          WHERE u.place = 'factory' AND u.state = 'in_progress'
            AND l.kind = 'agent' AND l.harness = 'claude_code'
            AND ($2::text IS NULL OR u.id = $2)
@@ -152,6 +161,17 @@ impl UnitRuns for PgStore {
             .await
             .map_err(Error::query("claim a run"))?;
         claim_on(&mut conn, unit_id).await
+    }
+
+    async fn keep_given(&self, id: &str, given: &Given) -> Result<()> {
+        sqlx::query("UPDATE unit_runs SET given_answer = $2, given_changes = $3 WHERE id = $1")
+            .bind(id)
+            .bind(&given.answer)
+            .bind(&given.changes)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::query("keep what a run was given"))?;
+        Ok(())
     }
 
     async fn report_run(&self, id: &str, progress: &Progress) -> Result<Signal> {

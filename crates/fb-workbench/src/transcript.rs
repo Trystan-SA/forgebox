@@ -197,6 +197,12 @@ fn action_of(block: &Value) -> String {
         .iter()
         .find_map(|field| input[*field].as_str())
         .map_or_else(|| input.to_string(), str::to_owned);
+    let target = match input["description"].as_str() {
+        Some(purpose) if input["command"].is_string() && !purpose.trim().is_empty() => {
+            format!("{}\n{target}", purpose.replace('\n', " "))
+        }
+        _ => target,
+    };
     format!("{}: {target}", text_of(block, "name"))
 }
 
@@ -256,6 +262,7 @@ mod tests {
     #[case(json!({"type":"thinking","thinking":"Hmm"}), Entry::Thought("Hmm".into()), "Thinking")]
     #[case(json!({"type":"text","text":"Done"}), Entry::Message("Done".into()), "Writing")]
     #[case(tool("Bash", json!({"command":"cargo test"})), Entry::Action("Bash: cargo test".into()), "Bash: cargo test")]
+    #[case(tool("Bash", json!({"command":"cargo test","description":"Run the tests"})), Entry::Action("Bash: Run the tests\ncargo test".into()), "Bash: Run the tests")]
     #[case(tool("Read", json!({"file_path":"/workspace/a"})), Entry::Action("Read: /workspace/a".into()), "Read: /workspace/a")]
     #[case(tool("Grep", json!({"pattern":"fn"})), Entry::Action("Grep: fn".into()), "Grep: fn")]
     #[case(tool("TodoWrite", json!({"todos":[]})), Entry::Action("TodoWrite: {\"todos\":[]}".into()), "TodoWrite: {\"todos\":[]}")]

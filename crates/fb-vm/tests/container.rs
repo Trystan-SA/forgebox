@@ -225,6 +225,8 @@ async fn a_command_stopped_with_ctrl_c_leaves_a_shell() {
 #[case("javac -version", "javac 21.")]
 #[case("mvn -v", "Apache Maven 3.9")]
 #[case("cargo --version", "cargo 1.")]
+#[case("python --version", "Python 3.")]
+#[case("python3 -m venv /tmp/venv && /tmp/venv/bin/pip --version", "pip ")]
 #[case("node --version", "v22.")]
 #[case("make --version", "GNU Make")]
 #[tokio::test]

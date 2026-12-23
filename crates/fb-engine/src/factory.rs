@@ -4,8 +4,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use fb_storage::{
-    FactoryStore, Harness, Line, LineKind, MAX_RECORD_TEXT, Note, Progress, ProjectStore, RunEnd,
-    RunStatus, Signal, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
+    FactoryStore, Given, Harness, Line, LineKind, MAX_RECORD_TEXT, Note, Progress, ProjectStore,
+    RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
 };
 use fb_workbench::{
     Agent, CLAUDE_TOKEN_VARIABLE, Checked, Checkout, ClaudeTokens, Connections, Entry, Plan,
@@ -46,6 +46,8 @@ const SEVERAL: &str = "Several lines follow, which cannot run together yet";
 const STOPPING: &str = "ForgeBox stopped while the run was running";
 const MARK_BASE: &str = "git update-ref refs/forgebox/base HEAD";
 const CHANGES: &str = "git add -A -N . && git diff refs/forgebox/base";
+const CARRIED: &str = "git add -A -N . && git diff --binary refs/forgebox/base";
+const APPLY: &str = "git apply --whitespace=nowarn";
 
 fn runnable(line: &Line) -> bool {
     line.kind == LineKind::Agent && line.harness == Some(Harness::ClaudeCode)
@@ -271,11 +273,21 @@ impl Executor {
         let clean = |text: String| reason(&text, &secrets);
         let sandbox = match &chain.sandbox {
             Some(sandbox) => sandbox.clone(),
-            None => self
-                .prepare(&job, &token, chain, progress)
-                .await
-                .map_err(clean)?,
+            None => {
+                chain.previous.clone_from(&run.given.answer);
+                let sandbox = self
+                    .prepare(&job, &token, chain, progress)
+                    .await
+                    .map_err(clean)?;
+                self.restore(&sandbox, &run.given.changes)
+                    .await
+                    .map_err(clean)?;
+                sandbox
+            }
         };
+        self.keep(run, &job, &sandbox, &chain.previous)
+            .await
+            .map_err(clean)?;
         let answer = self
             .converse(&job, &sandbox, &chain.previous, progress)
             .await
@@ -382,11 +394,61 @@ impl Executor {
         if let Some(command) = &plan.install {
             doing(&format!("Installing: {command}"));
             let done = self.sandbox.exec(&sandbox, command).await.map_err(text)?;
+            let printed = format!("$ {command}\n{}", done.output);
+            self.record(job, Note::Setup, &printed).await?;
             if !done.success {
                 return Err(format!("install failed: {}", done.output));
             }
         }
         Ok(sandbox)
+    }
+
+    async fn restore(&self, sandbox: &str, changes: &str) -> Result<(), String> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let text = |err: fb_workbench::Error| err.to_string();
+        let mut applying = self
+            .sandbox
+            .stream(sandbox, APPLY, changes, &[])
+            .await
+            .map_err(text)?;
+        while applying.next_line().await.map_err(text)?.is_some() {}
+        let done = applying.finish().await.map_err(text)?;
+        if done.success {
+            Ok(())
+        } else {
+            Err(format!(
+                "the changes of the previous lines no longer apply: {}",
+                done.output
+            ))
+        }
+    }
+
+    async fn keep(
+        &self,
+        run: &UnitRun,
+        job: &Job,
+        sandbox: &str,
+        previous: &str,
+    ) -> Result<(), String> {
+        let diff = self
+            .sandbox
+            .exec(sandbox, CARRIED)
+            .await
+            .map_err(|err| format!("reading the changes failed: {err}"))?;
+        if !diff.success {
+            return Err(format!("reading the changes failed: {}", diff.output));
+        }
+        let clean = |text: &str| storable(&text.replace(job.claude.expose(), REDACTED));
+        let given = Given {
+            answer: clean(previous),
+            changes: clean(&diff.output),
+        };
+        self.runs
+            .keep_given(&run.id, &given)
+            .await
+            .map_err(said("saving what the run was given failed"))
     }
 
     async fn converse(
@@ -398,12 +460,14 @@ impl Executor {
     ) -> Result<String, String> {
         let text = |err: fb_workbench::Error| err.to_string();
         progress.send_modify(|p| p.activity = "Starting the agent".into());
+        let given = prompt(&job.line, &job.unit, previous);
+        self.record(job, Note::Prompt, &given).await?;
         let mut lines = self
             .sandbox
             .stream(
                 sandbox,
                 &headless_command(&job.line.model),
-                &prompt(&job.line, &job.unit, previous),
+                &given,
                 &[(
                     CLAUDE_TOKEN_VARIABLE.to_owned(),
                     job.claude.expose().to_owned(),
@@ -484,6 +548,8 @@ mod tests {
         prompts: Vec<String>,
         destroyed: usize,
         created: usize,
+        patches: Vec<String>,
+        kept: Vec<(String, Given)>,
         moved: Vec<String>,
     }
 
@@ -531,6 +597,7 @@ mod tests {
             paused: false,
             activity: String::new(),
             sandbox_id: String::new(),
+            given: Given::default(),
             meter: Meter::default(),
             error: String::new(),
             started_at: chrono::Utc::now(),
@@ -544,6 +611,8 @@ mod tests {
         wanted: bool,
         journal_fails: bool,
         claude: bool,
+        given: Given,
+        applies: bool,
     }
 
     impl Default for World {
@@ -554,6 +623,8 @@ mod tests {
                 wanted: true,
                 journal_fails: false,
                 claude: true,
+                given: Given::default(),
+                applies: true,
             }
         }
     }
@@ -568,7 +639,11 @@ mod tests {
 
     fn executor(world: World, seen: &Shared) -> Executor {
         let mut runs = MockUnitRuns::new();
-        let claims = Arc::new(Mutex::new(vec![run("r2", "b"), run("r1", "a")]));
+        let first = UnitRun {
+            given: world.given.clone(),
+            ..run("r1", "a")
+        };
+        let claims = Arc::new(Mutex::new(vec![run("r2", "b"), first]));
         let due = claims.clone();
         runs.expect_claim_run()
             .returning(move |_| Ok(due.lock().unwrap().pop()));
@@ -579,6 +654,11 @@ mod tests {
             } else {
                 Signal::Stop
             })
+        });
+        let s = seen.clone();
+        runs.expect_keep_given().returning(move |id, given| {
+            s.lock().unwrap().kept.push((id.into(), given.clone()));
+            Ok(())
         });
         let s = seen.clone();
         runs.expect_finish_run().returning(move |id, end| {
@@ -668,26 +748,41 @@ mod tests {
         });
         let output = world.output;
         let s = seen.clone();
-        sandbox.expect_stream().returning(move |_, _, input, env| {
-            assert_eq!(
-                env,
-                [(
-                    CLAUDE_TOKEN_VARIABLE.to_owned(),
-                    "sk-ant-oat01-ana".to_owned()
-                )]
-            );
-            s.lock().unwrap().prompts.push(input.into());
-            let mut lines = MockLines::new();
-            let mut left: Vec<String> = output.iter().rev().map(|l| (*l).to_owned()).collect();
-            lines.expect_next_line().returning(move || Ok(left.pop()));
-            lines.expect_finish().returning(|| {
-                Ok(Exec {
-                    success: true,
-                    output: "stderr words".into(),
-                })
+        let applies = world.applies;
+        sandbox
+            .expect_stream()
+            .returning(move |_, command, input, env| {
+                if command == APPLY {
+                    s.lock().unwrap().patches.push(input.into());
+                    let mut lines = MockLines::new();
+                    lines.expect_next_line().returning(|| Ok(None));
+                    lines.expect_finish().returning(move || {
+                        Ok(Exec {
+                            success: applies,
+                            output: "patch does not apply".into(),
+                        })
+                    });
+                    return Ok(Box::new(lines));
+                }
+                assert_eq!(
+                    env,
+                    [(
+                        CLAUDE_TOKEN_VARIABLE.to_owned(),
+                        "sk-ant-oat01-ana".to_owned()
+                    )]
+                );
+                s.lock().unwrap().prompts.push(input.into());
+                let mut lines = MockLines::new();
+                let mut left: Vec<String> = output.iter().rev().map(|l| (*l).to_owned()).collect();
+                lines.expect_next_line().returning(move || Ok(left.pop()));
+                lines.expect_finish().returning(|| {
+                    Ok(Exec {
+                        success: true,
+                        output: "stderr words".into(),
+                    })
+                });
+                Ok(Box::new(lines))
             });
-            Ok(Box::new(lines))
-        });
         let s = seen.clone();
         sandbox.expect_destroy().returning(move |_| {
             s.lock().unwrap().destroyed += 1;
@@ -747,6 +842,10 @@ mod tests {
         assert_eq!(
             seen.notes,
             [
+                (
+                    Note::Prompt,
+                    "Instruction of a\n\n## Request\nMake it dark".to_owned()
+                ),
                 (Note::Thought, "Hmm".to_owned()),
                 (Note::Action, "Bash: ls".to_owned()),
                 (
@@ -773,6 +872,61 @@ mod tests {
             ["Instruction of a\n\n## Request\nMake it dark"]
         );
         assert_eq!((seen.created, seen.destroyed), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_replayed_run_starts_from_what_the_run_was_given() {
+        let given = Given {
+            answer: "Plan".into(),
+            changes: "diff --git a/x b/x".into(),
+        };
+        let seen = ran(World {
+            given: given.clone(),
+            ..World::default()
+        })
+        .await;
+        assert_eq!(seen.patches, ["diff --git a/x b/x"]);
+        assert_eq!(
+            seen.prompts,
+            [
+                "Instruction of a\n\n## Request\nMake it dark\n\n## Answer of the previous line\nPlan"
+            ]
+        );
+        assert_eq!(seen.kept[0].1.answer, "Plan");
+    }
+
+    #[tokio::test]
+    async fn every_run_of_a_chain_keeps_what_it_was_given() {
+        let seen = ran(World {
+            lines: vec![line("a", &["b"]), line("b", &[])],
+            ..World::default()
+        })
+        .await;
+        let kept: Vec<_> = seen
+            .kept
+            .iter()
+            .map(|(id, given)| (id.as_str(), given.answer.as_str(), given.changes.as_str()))
+            .collect();
+        assert_eq!(kept, [("r1", "", "+dark"), ("r2", "Done", "+dark")]);
+        assert!(seen.patches.is_empty());
+    }
+
+    #[tokio::test]
+    async fn changes_that_no_longer_apply_stall_the_unit() {
+        let seen = ran(World {
+            given: Given {
+                answer: String::new(),
+                changes: "diff".into(),
+            },
+            applies: false,
+            ..World::default()
+        })
+        .await;
+        assert_eq!(
+            seen.ends[0].2,
+            "the changes of the previous lines no longer apply: patch does not apply"
+        );
+        assert!(seen.prompts.is_empty());
     }
 
     #[rstest]
@@ -869,6 +1023,12 @@ mod tests {
         let (_progress, seen_progress) = watch::channel(Progress::default());
 
         assert_eq!(executor.watch("r1", seen_progress).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_text_given_to_the_agent_is_recorded_before_what_it_does() {
+        let seen = ran(World::default()).await;
+        assert_eq!(seen.notes[0], (Note::Prompt, seen.prompts[0].clone()));
     }
 
     #[tokio::test]
@@ -1030,6 +1190,10 @@ mod tests {
         executor.run_next(&CancellationToken::new()).await.unwrap();
 
         assert_eq!(seen.lock().unwrap().ends[0].2, "install failed: no rule");
+        assert_eq!(
+            seen.lock().unwrap().notes,
+            [(Note::Setup, "$ make deps\nno rule".to_owned())]
+        );
     }
 
     #[tokio::test]

@@ -48,7 +48,8 @@ import type {
 	WorkbenchSession,
 	WorkbenchTerminal,
 	WorkbenchTerminalKind,
-	WorkbenchTerminals
+	WorkbenchTerminals,
+	UnitWithHistory
 } from './types';
 import type { FormUpload, UnitAttachment } from '#lib/api/types';
 import { getBaseUrl } from '#lib/platform';
@@ -327,6 +328,10 @@ export async function searchRequests(query: Record<string, string>): Promise<Uni
 	return (await request<Unit[] | null>(`/units?${new URLSearchParams(query)}`)) ?? [];
 }
 
+export async function getUnit(id: string): Promise<UnitWithHistory> {
+	return request(`/units/${id}`);
+}
+
 export async function createUnit(req: CreateUnitRequest): Promise<Unit> {
 	return request('/units', {
 		method: 'POST',
@@ -400,6 +405,18 @@ export async function takeUnit(id: string): Promise<Unit> {
 
 export async function relaunchUnit(id: string): Promise<Unit> {
 	return request(`/units/${id}/relaunch`, { method: 'POST' });
+}
+
+export async function replayRun(id: string, runId: string): Promise<Unit> {
+	return request(`/units/${id}/runs/${runId}/replay`, { method: 'POST' });
+}
+
+export async function cancelRun(id: string): Promise<Unit> {
+	return request(`/units/${id}/cancel`, { method: 'POST' });
+}
+
+export async function pauseRun(id: string, paused: boolean): Promise<void> {
+	await request(`/units/${id}/${paused ? 'pause' : 'resume'}`, { method: 'POST' });
 }
 
 export async function sendUnit(id: string, req: SendUnitRequest): Promise<Unit> {

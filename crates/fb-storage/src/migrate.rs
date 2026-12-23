@@ -534,6 +534,12 @@ pub const MIGRATIONS: &[&str] = &[
 		)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_unit_runs_running ON unit_runs(unit_id) WHERE status = 'running'",
     "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS given_answer TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS given_changes TEXT NOT NULL DEFAULT ''",
+    "CREATE TABLE IF NOT EXISTS unit_replays (
+			record_id TEXT PRIMARY KEY,
+			run_id TEXT NOT NULL REFERENCES unit_runs(id) ON DELETE CASCADE
+		)",
 ];
 
 pub(crate) async fn run(pool: &PgPool) -> Result<()> {
@@ -658,6 +664,7 @@ mod tests {
             "unit_disabled_skills",
             "project_commands",
             "unit_runs",
+            "unit_replays",
             "claude_tokens",
         ];
         for table in tables {

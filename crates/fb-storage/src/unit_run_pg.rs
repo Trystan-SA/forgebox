@@ -8,12 +8,20 @@ use crate::error::{Error, Result};
 use crate::rows::{get, opt_time, trusted};
 use crate::store::PgStore;
 use crate::unit_journal_pg::{advance_on, transition_on};
-use crate::unit_run::{Progress, RunEnd, RunStatus, Then, UnitRun, UnitRuns};
+use crate::unit_run::{Given, Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns};
 use crate::work::UnitState;
 
 const RUN_COLUMNS: &str = "id, unit_id, factory_id, line_id, line_name, model, status, activity, \
-    sandbox_id, turns, tool_calls, input_tokens, cache_read_tokens, cache_write_tokens, \
-    output_tokens, context_tokens, context_window, cost_usd, error, started_at, ended_at";
+    sandbox_id, turns, tool_calls, paused, input_tokens, cache_read_tokens, cache_write_tokens, \
+    output_tokens, context_tokens, context_window, cost_usd, error, started_at, ended_at, \
+    given_answer, given_changes";
+
+fn listed_columns() -> String {
+    RUN_COLUMNS.replace(
+        "given_answer, given_changes",
+        "'' AS given_answer, '' AS given_changes",
+    )
+}
 
 fn run(row: &PgRow) -> Result<UnitRun> {
     const C: &str = "scan run";
@@ -25,8 +33,13 @@ fn run(row: &PgRow) -> Result<UnitRun> {
         line_name: get(row, "line_name", C)?,
         model: get(row, "model", C)?,
         status: RunStatus::parse(&get::<String>(row, "status", C)?)?,
+        paused: get(row, "paused", C)?,
         activity: get(row, "activity", C)?,
         sandbox_id: get(row, "sandbox_id", C)?,
+        given: Given {
+            answer: get(row, "given_answer", C)?,
+            changes: get(row, "given_changes", C)?,
+        },
         meter: Meter {
             turns: get(row, "turns", C)?,
             tool_calls: get(row, "tool_calls", C)?,
@@ -52,15 +65,19 @@ const ARRIVAL: &str = "SELECT COALESCE(MAX(j.seq), 0) AS arrival FROM unit_journ
 async fn claim_on(conn: &mut PgConnection, unit_id: Option<&str>) -> Result<Option<UnitRun>> {
     let sql = format!(
         "INSERT INTO unit_runs (id, unit_id, factory_id, line_id, line_name, model, arrival,
-                                status, started_at, reported_at)
+                                status, started_at, reported_at, given_answer, given_changes)
          SELECT $1, u.id, u.factory_id, u.line_id, l.name, l.model, a.arrival,
-                'running', NOW(), NOW()
+                'running', NOW(), NOW(),
+                COALESCE(src.given_answer, ''), COALESCE(src.given_changes, '')
          FROM units_of_work u
          JOIN factory_lines l
            ON l.factory_id = u.factory_id AND l.automation_id = u.line_id
          CROSS JOIN LATERAL (
              {ARRIVAL}
          ) a
+         LEFT JOIN unit_journal jr ON jr.seq = a.arrival
+         LEFT JOIN unit_replays p ON p.record_id = jr.id
+         LEFT JOIN unit_runs src ON src.id = p.run_id
          WHERE u.place = 'factory' AND u.state = 'in_progress'
            AND l.kind = 'agent' AND l.harness = 'claude_code'
            AND ($2::text IS NULL OR u.id = $2)
@@ -153,7 +170,18 @@ impl UnitRuns for PgStore {
         claim_on(&mut conn, unit_id).await
     }
 
-    async fn report_run(&self, id: &str, progress: &Progress) -> Result<bool> {
+    async fn keep_given(&self, id: &str, given: &Given) -> Result<()> {
+        sqlx::query("UPDATE unit_runs SET given_answer = $2, given_changes = $3 WHERE id = $1")
+            .bind(id)
+            .bind(&given.answer)
+            .bind(&given.changes)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::query("keep what a run was given"))?;
+        Ok(())
+    }
+
+    async fn report_run(&self, id: &str, progress: &Progress) -> Result<Signal> {
         let meter = &progress.meter;
         let sql = format!(
             "UPDATE unit_runs r SET
@@ -165,9 +193,10 @@ impl UnitRuns for PgStore {
              FROM units_of_work u
              WHERE r.id = $1 AND r.status = 'running' AND u.id = r.unit_id
                AND u.place = 'factory' AND u.state = 'in_progress' AND u.line_id = r.line_id
-               AND r.arrival = ({ARRIVAL})"
+               AND r.arrival = ({ARRIVAL})
+             RETURNING r.paused"
         );
-        let done = sqlx::query(trusted(&sql))
+        let paused: Option<bool> = sqlx::query_scalar(trusted(&sql))
             .bind(id)
             .bind(&progress.model)
             .bind(&progress.activity)
@@ -181,9 +210,25 @@ impl UnitRuns for PgStore {
             .bind(meter.context_tokens)
             .bind(meter.context_window)
             .bind(meter.cost_usd)
-            .execute(&self.pool)
+            .fetch_optional(&self.pool)
             .await
             .map_err(Error::query("report a run"))?;
+        Ok(match paused {
+            None => Signal::Stop,
+            Some(true) => Signal::Pause,
+            Some(false) => Signal::Proceed,
+        })
+    }
+
+    async fn set_paused(&self, unit_id: &str, paused: bool) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE unit_runs SET paused = $2 WHERE unit_id = $1 AND status = 'running'",
+        )
+        .bind(unit_id)
+        .bind(paused)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::query("pause a run"))?;
         Ok(done.rows_affected() == 1)
     }
 
@@ -196,13 +241,14 @@ impl UnitRuns for PgStore {
             _ => RunStatus::Stopped,
         };
         let meter = &finish.meter;
-        let done = sqlx::query(
+        let paused: Option<bool> = sqlx::query_scalar(
             "UPDATE unit_runs SET
                  status = $2, error = $3, activity = '', turns = $4, tool_calls = $5,
                  input_tokens = $6, cache_read_tokens = $7, cache_write_tokens = $8,
                  output_tokens = $9, context_tokens = $10, context_window = $11,
                  cost_usd = $12, ended_at = NOW()
-             WHERE id = $1 AND status = 'running'",
+             WHERE id = $1 AND status = 'running'
+             RETURNING paused",
         )
         .bind(id)
         .bind(status.as_str())
@@ -216,15 +262,21 @@ impl UnitRuns for PgStore {
         .bind(meter.context_tokens)
         .bind(meter.context_window)
         .bind(meter.cost_usd)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(Error::query(C))?;
-        let next = match held {
-            Some(held) if held.wanted && done.rows_affected() == 1 => {
-                follow_on(&mut tx, &held, &finish.then).await?
-            }
+        let mut next = match (held, paused) {
+            (Some(held), Some(_)) if held.wanted => follow_on(&mut tx, &held, &finish.then).await?,
             _ => None,
         };
+        if let Some(next) = next.as_mut().filter(|_| paused == Some(true)) {
+            sqlx::query("UPDATE unit_runs SET paused = TRUE WHERE id = $1")
+                .bind(&next.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(Error::query(C))?;
+            next.paused = true;
+        }
         tx.commit().await.map_err(Error::query(C))?;
         Ok(next)
     }
@@ -266,7 +318,8 @@ impl UnitRuns for PgStore {
 
     async fn list_runs(&self, unit_id: &str) -> Result<Vec<UnitRun>> {
         let sql = format!(
-            "SELECT {RUN_COLUMNS} FROM unit_runs WHERE unit_id = $1 ORDER BY arrival, started_at"
+            "SELECT {} FROM unit_runs WHERE unit_id = $1 ORDER BY arrival, started_at",
+            listed_columns()
         );
         let rows = sqlx::query(trusted(&sql))
             .bind(unit_id)

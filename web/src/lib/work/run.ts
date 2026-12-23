@@ -1,4 +1,5 @@
-import type { RunStatus, UnitRun, UnitState } from '#lib/api/types';
+import type { RunStatus, Unit, UnitRun, UnitState } from '#lib/api/types';
+import { stateLabel } from '#lib/work/units';
 
 const STATUS_LABELS: Record<RunStatus, string> = {
 	running: 'Running',
@@ -24,8 +25,8 @@ export function runTokens(run: UnitRun): number {
 	return run.input_tokens + run.cache_read_tokens + run.cache_write_tokens + run.output_tokens;
 }
 
-export function costLabel(run: UnitRun): string {
-	if (run.cost_usd === null) return run.status === 'running' ? 'At the end' : 'Unknown';
+export function costLabel(run: UnitRun): string | null {
+	if (run.cost_usd === null) return run.status === 'running' ? null : 'Unknown';
 	if (run.cost_usd > 0 && run.cost_usd < 0.01) return '< $0.01';
 	return `$${run.cost_usd.toFixed(2)}`;
 }
@@ -61,6 +62,42 @@ export function atBottom(box: { scrollTop: number; clientHeight: number; scrollH
 
 export function journalMoved(before: UnitRun[], after: UnitRun[]): boolean {
 	const mark = (runs: UnitRun[]) =>
-		runs.map((r) => [r.id, r.status, r.activity, r.turns, r.tool_calls].join('|')).join();
+		runs.map((r) => [r.id, r.status, r.paused, r.activity, r.turns, r.tool_calls].join('|')).join();
 	return mark(before) !== mark(after);
+}
+
+export type Tone = 'running' | 'success' | 'warning' | 'error' | 'neutral';
+
+const STATE_TONES: Record<UnitState, Tone> = {
+	'': 'neutral',
+	in_progress: 'neutral',
+	waiting: 'warning',
+	stalled: 'warning',
+	rejected: 'error',
+	done: 'success'
+};
+
+export function headline(
+	unit: Pick<Unit, 'state' | 'line_id'>,
+	latest: UnitRun | null
+): { label: string; tone: Tone; model: string } {
+	const running = unit.state === 'in_progress' && latest?.status === 'running';
+	return {
+		label: running ? (latest.paused ? 'Paused' : runStatusLabel('running')) : stateLabel(unit.state),
+		tone: running ? (latest.paused ? 'warning' : 'running') : STATE_TONES[unit.state],
+		model: latest && latest.line_id === unit.line_id ? latest.model : ''
+	};
+}
+
+export function runError(run: UnitRun, reason: string): string {
+	return run.error === reason ? '' : run.error;
+}
+
+export function runsPerStep(runs: UnitRun[]): { line_id: string; name: string; count: number }[] {
+	const steps = new Map<string, { line_id: string; name: string; count: number }>();
+	for (const { line_id, line_name } of runs) {
+		const count = (steps.get(line_id)?.count ?? 0) + 1;
+		steps.set(line_id, { line_id, name: line_name, count });
+	}
+	return [...steps.values()];
 }

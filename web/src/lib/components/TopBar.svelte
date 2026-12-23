@@ -9,6 +9,7 @@
 	let { project = true }: Props = $props();
 
 	const onWorkbench = $derived(page.url.pathname.startsWith('/workbench'));
+	const onWork = $derived(page.url.pathname === '/work');
 </script>
 
 <header class="topbar">
@@ -34,6 +35,13 @@
 			Factory
 		</a>
 	</nav>
+
+	<a href="/work" class="topbar__work" class:topbar__work--on={onWork} aria-current={onWork ? 'page' : undefined} aria-label="All work" title="All work">
+		<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" />
+		</svg>
+		<span class="topbar__work-label">All work</span>
+	</a>
 </header>
 
 <style lang="scss">
@@ -47,6 +55,41 @@
 		padding: 0 $space-4;
 		border-bottom: 1px solid $neutral-200;
 		background: $neutral-0;
+
+		&__work {
+			justify-self: end;
+			display: inline-flex;
+			align-items: center;
+			gap: $space-2;
+			padding: $space-2 $space-3;
+			font-size: $text-sm;
+			font-weight: $font-medium;
+			color: $neutral-700;
+			white-space: nowrap;
+			text-decoration: none;
+			border: 1px solid $neutral-200;
+			border-radius: $radius-lg;
+
+			&:hover { background: $neutral-50; }
+
+			&:focus-visible {
+				outline: 2px solid $primary-500;
+				outline-offset: 2px;
+			}
+
+			&--on,
+			&--on:hover {
+				color: $primary-700;
+				background: $primary-50;
+				border-color: $primary-300;
+			}
+		}
+
+		&__work-label {
+			display: none;
+
+			@include md { display: inline; }
+		}
 
 		&__modes {
 			display: flex;

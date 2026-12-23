@@ -12,7 +12,7 @@ A UI request names a symptom, not the whole job. Doing only the literal edit, or
 ## Process
 
 1. **Audit the whole element, not the sentence.** Read the component, its states and its spec chapter. List what a user would trip on, beyond what was named: affordance, hierarchy, alignment, spacing, copy, states, keyboard, contrast, narrow widths.
-2. **Decide, do not ask.** "Wrongly designed" with no detail is a brief to fix it, not a question. Pick the direction from `web/DESIGN_SYSTEM.md`, the neighbouring screens and common sense. Ask only when the answer changes the product and cannot be inferred, once, in one card.
+2. **Decide, do not ask.** "Wrongly designed" with no detail is a brief to fix it, not a question. Pick the direction from `specs/21.0.0-design.md`, `web/DESIGN_SYSTEM.md`, the neighbouring screens and common sense. Ask only when the answer changes the product and cannot be inferred, once, in one card.
 3. **Make every control say what it does.** A thing that opens looks like it opens (visible chevron, hover and focus state, open state shown). A primary action is the only filled button. A destructive or rare action is quiet. A disabled thing shows why. Nothing is a bare link where a button belongs.
 4. **Cover all the states, not the happy path.** Empty, loading, error, long text, many items, disconnected, no permission, hover, focus, active, disabled, open. Name the ones that do not apply.
 5. **Follow the design system, then go further inside it.** Use its tokens, mixins and global classes. Missing component: build it as a reusable component with the same tokens, not a one-off style.

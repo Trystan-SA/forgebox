@@ -94,6 +94,8 @@ Four global classes defined in `global.scss`:
 
 All buttons use `$text-sm`, `$font-medium`, `$radius-lg`, and disable with `opacity: 0.5`.
 
+Every button has a tooltip (`specs/21.0.0-design.md`, 21.1.1).
+
 ### Badges
 ```scss
 @include badge;

@@ -95,7 +95,7 @@ Verify changes respect the non-negotiable architecture decisions from CLAUDE.md:
 
 ### 7. Frontend Compliance
 
-If frontend files are changed, read `web/DESIGN_SYSTEM.md` and verify:
+If frontend files are changed, read `specs/21.0.0-design.md` and `web/DESIGN_SYSTEM.md` and verify:
 - Color tokens, spacing, typography match the design system
 - SCSS uses `&__` BEM nesting with `vitePreprocess`
 - No comment of any kind in Svelte, TS or SCSS files

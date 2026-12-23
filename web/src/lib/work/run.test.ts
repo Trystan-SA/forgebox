@@ -5,6 +5,7 @@ import {
 	contextLabel,
 	costLabel,
 	headline,
+	runsPerStep,
 	runError,
 	durationLabel,
 	journalMoved,
@@ -23,6 +24,7 @@ function run(patch: Partial<UnitRun> = {}): UnitRun {
 		line_name: 'Coder',
 		model: '',
 		status: 'running',
+		paused: false,
 		activity: '',
 		turns: 0,
 		tool_calls: 0,
@@ -158,5 +160,22 @@ describe('the status line of a unit', () => {
 		['', '', '']
 	])('shows the run error %j beside the reason %j as %j', (error, reason, shown) => {
 		expect(runError(run({ error }), reason)).toBe(shown);
+	});
+});
+
+describe('runsPerStep', () => {
+	it.each([
+		[[], []],
+		[['a'], [1]],
+		[['a', 'b', 'a', 'a'], [3, 1]]
+	])('counts the runs of %j on each line', (lines, expected) => {
+		const steps = runsPerStep(lines.map((line_id) => run({ line_id })));
+		expect(steps.map((step) => step.count)).toEqual(expected);
+	});
+});
+
+describe('a paused run', () => {
+	it('reads Paused', () => {
+		expect(headline({ state: 'in_progress', line_id: 'a' }, run({ paused: true }))).toMatchObject({ label: 'Paused', tone: 'warning' });
 	});
 });

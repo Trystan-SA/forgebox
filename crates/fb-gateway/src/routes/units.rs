@@ -15,6 +15,8 @@ use crate::state::{AppState, Caller, SignedIn};
 
 const NOT_FOUND: &str = "unit of work not found";
 const NOT_ON_WORKBENCH: &str = "unit of work is not on your workbench";
+const NOT_REPLAYABLE: &str =
+    "this run cannot be replayed: the unit is in progress or the line is gone";
 const NOT_TAKEABLE: &str = "unit of work is not stalled, rejected or waiting";
 const NOT_STALLED: &str = "unit of work is not stalled";
 const NOT_IN_PROGRESS: &str = "unit of work is not in progress";
@@ -234,6 +236,65 @@ pub(super) async fn relaunch(
         .await
         .map_err(|err| ApiError::internal("failed to relaunch unit of work", &err))?;
     settle(outcome, &caller, NOT_STALLED)
+}
+
+pub(super) async fn replay(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path((id, run_id)): Path<(String, String)>,
+) -> ApiResult {
+    visible_unit(&state, &caller, &id).await?;
+    let outcome = state
+        .deps
+        .work
+        .replay_unit(&id, &caller.user_id, &run_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to replay the run", &err))?;
+    settle(outcome, &caller, NOT_REPLAYABLE)
+}
+
+pub(super) async fn cancel(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let outcome = state
+        .deps
+        .work
+        .cancel_unit(&id, &caller.user_id)
+        .await
+        .map_err(|err| ApiError::internal("failed to cancel the run", &err))?;
+    settle(outcome, &caller, NOT_IN_PROGRESS)
+}
+
+pub(super) async fn pause(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    set_paused(&state, &caller, &id, true).await
+}
+
+pub(super) async fn resume(
+    State(state): State<AppState>,
+    SignedIn(caller): SignedIn,
+    Path(id): Path<String>,
+) -> ApiResult {
+    set_paused(&state, &caller, &id, false).await
+}
+
+async fn set_paused(state: &AppState, caller: &Caller, id: &str, paused: bool) -> ApiResult {
+    let unit = visible_unit(state, caller, id).await?;
+    let found = state
+        .deps
+        .work
+        .set_paused(id, paused)
+        .await
+        .map_err(|err| ApiError::internal("failed to pause or resume the run", &err))?;
+    if !found {
+        return Err(ApiError::conflict("no run is going"));
+    }
+    Ok(json_response(StatusCode::OK, &unit))
 }
 
 #[derive(Debug, Default, Deserialize)]

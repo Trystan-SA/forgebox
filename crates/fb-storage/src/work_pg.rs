@@ -482,6 +482,36 @@ impl UnitStore for PgStore {
         self.settle(id, row).await
     }
 
+    async fn cancel_unit(&self, id: &str, user_id: &str) -> Result<Move> {
+        let sql = format!(
+            "WITH prev AS (
+                 SELECT id AS unit_id, reason AS was_reason
+                 FROM units_of_work
+                 WHERE id = $1 AND place = 'factory' AND state = 'in_progress'
+                 FOR UPDATE
+             ), moved AS (
+                 UPDATE units_of_work
+                 SET state = 'stalled', reason = 'Cancelled', updated_at = NOW()
+                 WHERE id IN (SELECT unit_id FROM prev)
+                 RETURNING {UNIT_COLUMNS}
+             ), journal AS (
+                 INSERT INTO unit_journal ({JOURNAL_COLUMNS})
+                 SELECT $3, id, NOW(), 'state', $2, factory_id, line_id, node_id, '',
+                        'in_progress', state, reason
+                 FROM moved
+             )
+             SELECT {UNIT_COLUMNS} FROM moved"
+        );
+        let row = sqlx::query(trusted(&sql))
+            .bind(id)
+            .bind(user_id)
+            .bind(Uuid::new_v4().to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::query("cancel unit of work"))?;
+        self.settle(id, row).await
+    }
+
     async fn send_unit(
         &self,
         id: &str,
@@ -526,6 +556,63 @@ impl UnitStore for PgStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(Error::query("send unit of work"))?;
+        self.settle(id, row).await
+    }
+
+    async fn replay_unit(&self, id: &str, user_id: &str, run_id: &str) -> Result<Move> {
+        let sql = format!(
+            "WITH source AS (
+                 SELECT factory_id AS to_factory, line_id AS to_line
+                 FROM unit_runs WHERE id = $3 AND unit_id = $1
+             ), prev AS (
+                 SELECT u.id AS unit_id, u.place AS was_place, s.to_factory, s.to_line
+                 FROM units_of_work u CROSS JOIN source s
+                 WHERE u.id = $1
+                   AND ((u.place = 'workbench' AND u.holder = $2)
+                        OR (u.place = 'factory' AND u.state <> 'in_progress'))
+                   AND EXISTS (SELECT 1 FROM factory_lines l
+                               JOIN factories f ON f.id = l.factory_id
+                               WHERE l.factory_id = s.to_factory AND l.automation_id = s.to_line
+                                 AND f.project_id = u.project_id)
+                 FOR UPDATE OF u
+             ), moved AS (
+                 UPDATE units_of_work
+                 SET place = 'factory', holder = '',
+                     factory_id = (SELECT to_factory FROM prev),
+                     line_id = (SELECT to_line FROM prev),
+                     node_id = '', state = 'in_progress', reason = '', updated_at = NOW()
+                 WHERE id IN (SELECT unit_id FROM prev)
+                 RETURNING {UNIT_COLUMNS}
+             ), logged AS (
+                 INSERT INTO unit_handoffs ({HANDOFF_COLUMNS})
+                 SELECT $4, moved.id, 'send', $2, NOW(), moved.factory_id, moved.line_id,
+                        moved.node_id, moved.state, moved.reason
+                 FROM moved JOIN prev ON prev.unit_id = moved.id
+                 WHERE prev.was_place = 'workbench'
+             ), journal AS (
+                 INSERT INTO unit_journal ({JOURNAL_COLUMNS})
+                 SELECT $5, id, NOW(), 'sent', $2, factory_id, line_id, node_id, '', '', state, ''
+                 FROM moved
+             ), replayed AS (
+                 INSERT INTO unit_replays (record_id, run_id)
+                 SELECT $5, $3 FROM moved
+             ), ended AS (
+                 UPDATE workbench_sessions
+                 SET state = 'stopped', step = '', ended_at = NOW(), updated_at = NOW()
+                 WHERE unit_id IN (SELECT id FROM moved)
+                   AND state NOT IN ('failed', 'stopped')
+             )
+             SELECT {UNIT_COLUMNS} FROM moved"
+        );
+        let row = sqlx::query(trusted(&sql))
+            .bind(id)
+            .bind(user_id)
+            .bind(run_id)
+            .bind(Uuid::new_v4().to_string())
+            .bind(Uuid::new_v4().to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::query("replay a run"))?;
         self.settle(id, row).await
     }
 

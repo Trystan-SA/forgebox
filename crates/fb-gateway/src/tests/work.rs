@@ -1492,8 +1492,13 @@ async fn the_runs_of_a_unit_are_given_oldest_first_with_their_meter() {
         line_name: "Coder".into(),
         model: "claude-haiku-5-5".into(),
         status: fb_storage::RunStatus::Running,
+        paused: false,
         activity: "Thinking".into(),
         sandbox_id: "secret-box".into(),
+        given: fb_storage::Given {
+            answer: "secret-answer".into(),
+            changes: "secret-diff".into(),
+        },
         meter: fb_workbench::Meter {
             turns: 3,
             ..fb_workbench::Meter::default()
@@ -1512,6 +1517,45 @@ async fn the_runs_of_a_unit_are_given_oldest_first_with_their_meter() {
     assert_eq!(run["cost_usd"], Value::Null);
     assert_eq!(run["ended_at"], Value::Null);
     assert!(run.get("sandbox_id").is_none());
+    assert!(run.get("given").is_none());
+}
+
+#[tokio::test]
+async fn a_run_is_replayed_unless_the_unit_is_in_progress() {
+    let app = seeded(vec![
+        in_factory("u1", FACTORY, UnitState::Stalled),
+        in_factory("u2", FACTORY, UnitState::InProgress),
+    ]);
+    for unit in ["u1", "u2"] {
+        app.work.lock().runs.push(fb_storage::UnitRun {
+            id: format!("run-{unit}"),
+            unit_id: unit.into(),
+            factory_id: FACTORY.into(),
+            line_id: LINE.into(),
+            line_name: "Coder".into(),
+            model: String::new(),
+            status: fb_storage::RunStatus::Failed,
+            paused: false,
+            activity: String::new(),
+            sandbox_id: String::new(),
+            given: fb_storage::Given::default(),
+            meter: fb_workbench::Meter::default(),
+            error: String::new(),
+            started_at: chrono::Utc::now(),
+            ended_at: None,
+        });
+    }
+    let replay = |path: &'static str| call(&app, Method::POST, path, None);
+
+    let done = replay("/api/v1/units/u1/runs/run-u1/replay").await;
+    assert_eq!(done.status, StatusCode::OK);
+    assert_eq!(done.json()["state"], "in_progress");
+    let busy = replay("/api/v1/units/u2/runs/run-u2/replay").await;
+    assert_eq!(busy.status, StatusCode::CONFLICT);
+    let other = replay("/api/v1/units/u1/runs/run-u2/replay").await;
+    assert_eq!(other.status, StatusCode::CONFLICT);
+    let unknown = replay("/api/v1/units/u9/runs/run-u1/replay").await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -2050,6 +2094,10 @@ async fn only_a_signed_in_person_changes_what_a_factory_runs() {
         (Method::DELETE, "/api/v1/units/u1"),
         (Method::POST, "/api/v1/units/u1/take"),
         (Method::POST, "/api/v1/units/u1/relaunch"),
+        (Method::POST, "/api/v1/units/u1/cancel"),
+        (Method::POST, "/api/v1/units/u1/pause"),
+        (Method::POST, "/api/v1/units/u1/resume"),
+        (Method::POST, "/api/v1/units/u1/runs/r1/replay"),
         (Method::POST, "/api/v1/units/u1/reject"),
         (Method::POST, "/api/v1/units/u1/session"),
         (Method::DELETE, "/api/v1/units/u1/session"),
@@ -2087,4 +2135,27 @@ async fn only_a_stalled_unit_of_a_factory_is_relaunched() {
     assert_eq!(reply.json()["state"], "in_progress");
     let again = call(&app, Method::POST, "/api/v1/units/u9/relaunch", None).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
+}
+
+#[rstest::rstest]
+#[case("/api/v1/units/running/pause", StatusCode::OK)]
+#[case("/api/v1/units/running/resume", StatusCode::OK)]
+#[case("/api/v1/units/idle/pause", StatusCode::CONFLICT)]
+#[case("/api/v1/units/running/cancel", StatusCode::OK)]
+#[case("/api/v1/units/idle/cancel", StatusCode::CONFLICT)]
+#[case("/api/v1/units/nope/pause", StatusCode::NOT_FOUND)]
+#[case("/api/v1/units/nope/resume", StatusCode::NOT_FOUND)]
+#[case("/api/v1/units/nope/cancel", StatusCode::NOT_FOUND)]
+#[tokio::test]
+async fn a_run_is_paused_resumed_and_cancelled(#[case] path: &str, #[case] status: StatusCode) {
+    let app = TestApp::new();
+    let mut running = on_workbench("running", "");
+    running.place = Place::Factory;
+    running.state = Some(UnitState::InProgress);
+    let mut idle = on_workbench("idle", "");
+    idle.place = Place::Factory;
+    idle.state = Some(UnitState::Waiting);
+    app.work.lock().units = vec![running, idle];
+    let reply = call(&app, Method::POST, path, None).await;
+    assert_eq!(reply.status, status, "{}", reply.text());
 }

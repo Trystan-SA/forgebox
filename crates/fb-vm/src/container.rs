@@ -530,6 +530,14 @@ impl Sandbox for Container {
         Err(failed(&self.docker, &args, &out))
     }
 
+    async fn pause(&self, id: &str) -> Result<(), Error> {
+        self.docker_ok(&strings(&["pause", id])).await.map(drop)
+    }
+
+    async fn resume(&self, id: &str) -> Result<(), Error> {
+        self.docker_ok(&strings(&["unpause", id])).await.map(drop)
+    }
+
     async fn destroy(&self, id: &str) -> Result<(), Error> {
         self.tunnels
             .lock()
@@ -1012,6 +1020,21 @@ mod tests {
         assert_eq!(got, ["exec -i -u forge", "first", "second"]);
         assert_eq!(end.success, success);
         assert_eq!(end.output, "oops\n");
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_is_paused_and_resumed_by_docker() {
+        let dir = tempfile::tempdir().unwrap();
+        let (docker, log) = fake_docker(dir.path(), false);
+        let container = Container {
+            docker,
+            ..Container::default()
+        };
+
+        container.pause("box").await.unwrap();
+        container.resume("box").await.unwrap();
+
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "pause\nunpause\n");
     }
 
     #[tokio::test]

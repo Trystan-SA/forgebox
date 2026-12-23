@@ -7,7 +7,7 @@ description: Use before creating or changing any screen, form, empty state, erro
 
 Every screen shows what the user needs to do the next step, and nothing else. When in doubt, cut. Information that is rarely needed goes in the docs or the spec, not on the screen.
 
-Read `web/DESIGN_SYSTEM.md` for the look. This skill decides what is shown.
+Read `specs/21.0.0-design.md` for the design rules and `web/DESIGN_SYSTEM.md` for the look. This skill decides what is shown.
 
 ## Process
 
@@ -37,7 +37,7 @@ Read `web/DESIGN_SYSTEM.md` for the look. This skill decides what is shown.
 - Words: `seamless`, `powerful`, `effortlessly`, `Welcome to`, `Let's get started`, `Oops!`, `Please note`, `Simply`, `Unlock`, `Supercharge`.
 - Exclamation marks, emoji, and filler like `Don't worry`.
 - Three bullets of features under a form.
-- Tooltips and help links on self-explanatory fields.
+- Tooltips and help links on self-explanatory fields (buttons always have one, `specs/21.0.0-design.md`).
 - A badge, a heading and a subtitle all saying the same thing.
 - Loading text longer than one word, `Creating account...` included when a spinner already says it.
 - Confirmation dialogs for reversible actions.

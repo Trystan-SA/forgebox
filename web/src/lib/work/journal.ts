@@ -8,6 +8,8 @@ const KIND_LABELS: Record<RecordKind, string> = {
 	taken: 'Taken out',
 	moved: 'Moved',
 	state: 'State',
+	prompt: 'Prompt',
+	setup: 'Setup',
 	thought: 'Thinking',
 	output: 'Output',
 	action: 'Action',
@@ -15,7 +17,7 @@ const KIND_LABELS: Record<RecordKind, string> = {
 	failed: 'Failed'
 };
 
-const RAW: RecordKind[] = ['thought', 'output', 'failed', 'action', 'result'];
+const RAW: RecordKind[] = ['prompt', 'setup', 'thought', 'output', 'failed', 'action', 'result'];
 
 export function kindLabel(kind: RecordKind): string {
 	return KIND_LABELS[kind];
@@ -70,4 +72,113 @@ export function elapsed(from: string, to: string): string {
 	const minutes = Math.floor(seconds / 60);
 	if (minutes < 60) return `+${minutes} min ${seconds % 60} s`;
 	return `+${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+const LARGE_LINES = 6;
+const LARGE_CHARS = 400;
+const AGENT: RecordKind[] = ['prompt', 'setup', 'thought', 'output', 'action', 'result'];
+
+export interface Action {
+	tool: string;
+	target: string;
+	result: string | null;
+	ended: string | null;
+	outcome: string;
+	failed: boolean;
+}
+
+export interface Row {
+	record: UnitRecord;
+	day: string;
+	time: string;
+	who: string;
+	action: Action | null;
+}
+
+export function isLarge(text: string): boolean {
+	return text.length > LARGE_CHARS || text.split('\n').length > LARGE_LINES;
+}
+
+const ALWAYS_FOLDED: RecordKind[] = ['result', 'prompt', 'setup'];
+
+export function isFolded(kind: RecordKind, text: string): boolean {
+	return ALWAYS_FOLDED.includes(kind) || isLarge(text);
+}
+
+export function preview(text: string): string {
+	return text.split('\n').find((line) => line.trim()) ?? '';
+}
+
+function actionOf(text: string): Action {
+	const cut = text.indexOf(': ');
+	const tool = cut < 0 ? text : text.slice(0, cut);
+	const target = cut < 0 ? '' : text.slice(cut + 2);
+	return { tool, target, result: null, ended: null, outcome: '', failed: false };
+}
+
+function answered(action: Action, result: string, at: string): Action {
+	const failed = result.startsWith('Error:');
+	const count = result.trimEnd() ? result.trimEnd().split('\n').length : 0;
+	const outcome = failed ? 'Failed' : `${count} ${count === 1 ? 'line' : 'lines'}`;
+	return { ...action, result, ended: at, outcome, failed };
+}
+
+export function rows(records: UnitRecord[], factories: Factory[], timeZone?: string): Row[] {
+	const out: Row[] = [];
+	let waiting = 0;
+	let day = '';
+	let who = '';
+	for (const record of records) {
+		const last = out.at(-1);
+		if (record.kind === 'result') {
+			const joins = waiting === 1 && last?.record.kind === 'action' && last.action?.result === null;
+			waiting = Math.max(0, waiting - 1);
+			if (joins && last?.action) {
+				last.action = answered(last.action, record.text, record.at);
+				continue;
+			}
+		} else if (record.kind === 'action') {
+			waiting += 1;
+		} else {
+			waiting = 0;
+		}
+		const [date, time = ''] = formatAt(record.at, timeZone).split(' ');
+		const here = [detail(record, factories), record.actor].filter(Boolean).join(' · ');
+		out.push({
+			record,
+			day: date === day ? '' : date,
+			time,
+			who: AGENT.includes(record.kind) && here === who ? '' : here,
+			action: record.kind === 'action' ? actionOf(record.text) : null
+		});
+		day = date;
+		who = here;
+	}
+	return out;
+}
+
+export function spent(from: string, to: string | number): string {
+	const seconds = Math.floor((new Date(to).getTime() - new Date(from).getTime()) / 1000);
+	if (!(seconds >= 1)) return '';
+	if (seconds < 60) return `${seconds} s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes} min ${seconds % 60} s`;
+	return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+export function waiting(items: Row[], index: number): boolean {
+	const action = items[index]?.action;
+	return !!action && action.result === null && items.slice(index).every((row) => row.action);
+}
+
+export function thinkingSince(items: Row[]): string | null {
+	const last = items.at(-1);
+	if (!last || waiting(items, items.length - 1)) return null;
+	return last.action?.ended ?? last.record.at;
+}
+
+export function ofLatestRun(records: UnitRecord[], since: string | null) {
+	const cut = since ? records.findIndex((r) => Date.parse(r.at) >= Date.parse(since)) : 0;
+	const at = cut < 0 ? records.length : cut;
+	return { previous: records.slice(0, at), latest: records.slice(at) };
 }

@@ -1,16 +1,17 @@
 @use 'variables' as *;
 @use 'mixins' as *;
 @use 'reset';
+@use 'theme';
 
 h1 { font-size: $text-2xl; font-weight: $font-bold; color: $neutral-900; }
 h2 { font-size: $text-lg; font-weight: $font-semibold; color: $neutral-900; }
 
 .btn-primary {
 	@include btn;
-	background: $primary-600;
-	color: $neutral-0;
+	background: $solid-primary-600;
+	color: $white;
 
-	&:hover { background: $primary-700; }
+	&:hover { background: $solid-primary-700; }
 }
 
 .btn-secondary {
@@ -24,10 +25,10 @@ h2 { font-size: $text-lg; font-weight: $font-semibold; color: $neutral-900; }
 
 .btn-danger {
 	@include btn;
-	background: $error-600;
-	color: $neutral-0;
+	background: $solid-error-600;
+	color: $white;
 
-	&:hover { background: $error-700; }
+	&:hover { background: $solid-error-700; }
 }
 
 .btn-ghost {

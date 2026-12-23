@@ -6,6 +6,10 @@
 		<link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
 		<link rel="icon" href="%sveltekit.assets%/favicon.png" type="image/png" />
 		<title>ForgeBox</title>
+		<script>
+			const theme = localStorage.getItem('forgebox_theme');
+			if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+		</script>
 		%sveltekit.head%
 	</head>
 	<body>

@@ -162,14 +162,14 @@
 			font-family: $font-mono;
 			font-size: $text-sm;
 
-			&[aria-invalid='true'] { border-color: $error-600; }
+			&[aria-invalid='true'] { border-color: $solid-error-600; }
 		}
 
 		&__overlay {
 			position: fixed;
 			inset: 0;
 			z-index: 60;
-			background: rgba($neutral-900, 0.4);
+			background: $scrim;
 			border: 0;
 			cursor: default;
 			animation: mdf-fade 0.15s ease-out;

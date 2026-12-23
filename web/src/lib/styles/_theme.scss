@@ -1,0 +1,127 @@
+@mixin light {
+	color-scheme: light;
+	--primary-50: #eef2ff;
+	--primary-100: #e0e7ff;
+	--primary-200: #c7d2fe;
+	--primary-300: #a5b4fc;
+	--primary-400: #818cf8;
+	--primary-500: #6366f1;
+	--primary-600: #4f46e5;
+	--primary-700: #4338ca;
+	--primary-800: #3730a3;
+	--primary-900: #312e81;
+	--neutral-0: #ffffff;
+	--neutral-50: #f9fafb;
+	--neutral-100: #f3f4f6;
+	--neutral-200: #e5e7eb;
+	--neutral-300: #d1d5db;
+	--neutral-400: #9ca3af;
+	--neutral-500: #6b7280;
+	--neutral-600: #4b5563;
+	--neutral-700: #374151;
+	--neutral-800: #1f2937;
+	--neutral-900: #111827;
+	--success-50: #ecfdf5;
+	--success-100: #d1fae5;
+	--success-500: #10b981;
+	--success-600: #059669;
+	--success-700: #047857;
+	--warning-50: #fffbeb;
+	--warning-100: #fef3c7;
+	--warning-500: #f59e0b;
+	--warning-600: #d97706;
+	--warning-700: #b45309;
+	--error-50: #fef2f2;
+	--error-100: #fee2e2;
+	--error-500: #ef4444;
+	--error-600: #dc2626;
+	--error-700: #b91c1c;
+	--info-50: #eff6ff;
+	--info-100: #dbeafe;
+	--info-500: #3b82f6;
+	--info-600: #2563eb;
+	--teal-100: #ccfbf1;
+	--teal-200: #99f6e4;
+	--teal-700: #0f766e;
+	--tag-amber-bg: #fef3c7;
+	--tag-amber-text: #92400e;
+	--tag-purple-bg: #ede9fe;
+	--tag-purple-text: #5b21b6;
+	--tag-orange-bg: #ffedd5;
+	--tag-orange-text: #9a3412;
+	--tag-cyan-bg: #cffafe;
+	--tag-cyan-text: #155e75;
+	--tag-pink-bg: #fce7f3;
+	--tag-pink-text: #9d174d;
+}
+
+@mixin dark {
+	color-scheme: dark;
+	--primary-50: #1d1f42;
+	--primary-100: #272a5c;
+	--primary-200: #3b3f8c;
+	--primary-300: #a5b4fc;
+	--primary-400: #818cf8;
+	--primary-500: #6366f1;
+	--primary-600: #a5b4fc;
+	--primary-700: #c7d2fe;
+	--primary-800: #e0e7ff;
+	--primary-900: #eef2ff;
+	--neutral-0: #161c2a;
+	--neutral-50: #0b0f19;
+	--neutral-100: #202838;
+	--neutral-200: #2b3446;
+	--neutral-300: #3d475c;
+	--neutral-400: #7c869a;
+	--neutral-500: #9ca3af;
+	--neutral-600: #b8c0cc;
+	--neutral-700: #d1d5db;
+	--neutral-800: #e5e7eb;
+	--neutral-900: #f3f4f6;
+	--success-50: #0c2a22;
+	--success-100: #123d30;
+	--success-500: #10b981;
+	--success-600: #34d399;
+	--success-700: #6ee7b7;
+	--warning-50: #2b2110;
+	--warning-100: #453214;
+	--warning-500: #f59e0b;
+	--warning-600: #fbbf24;
+	--warning-700: #fcd34d;
+	--error-50: #2d161a;
+	--error-100: #4c1d24;
+	--error-500: #ef4444;
+	--error-600: #f87171;
+	--error-700: #fca5a5;
+	--info-50: #132038;
+	--info-100: #1b3157;
+	--info-500: #3b82f6;
+	--info-600: #60a5fa;
+	--teal-100: #10393a;
+	--teal-200: #175250;
+	--teal-700: #5eead4;
+	--tag-amber-bg: #453214;
+	--tag-amber-text: #fcd34d;
+	--tag-purple-bg: #2e2353;
+	--tag-purple-text: #c4b5fd;
+	--tag-orange-bg: #43240f;
+	--tag-orange-text: #fdba74;
+	--tag-cyan-bg: #0f3944;
+	--tag-cyan-text: #67e8f9;
+	--tag-pink-bg: #471c35;
+	--tag-pink-text: #f9a8d4;
+}
+
+:root {
+	@include light;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme='light']) {
+		@include dark;
+	}
+}
+
+:root[data-theme='dark'] {
+	@include dark;
+}

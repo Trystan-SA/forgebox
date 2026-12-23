@@ -441,8 +441,8 @@
 			:global(.art-fill) { fill: $neutral-100; stroke: $neutral-400; stroke-width: 1.5; }
 			:global(.art-line) { stroke: $neutral-400; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 			:global(.art-accent) { fill: $primary-500; stroke: $primary-500; stroke-width: 1; stroke-linejoin: round; }
-			:global(.art-accent-fill) { fill: $primary-600; }
-			:global(.art-plus) { stroke: $neutral-0; stroke-width: 2; stroke-linecap: round; }
+			:global(.art-accent-fill) { fill: $solid-primary-600; }
+			:global(.art-plus) { stroke: $white; stroke-width: 2; stroke-linecap: round; }
 		}
 
 		&__start-text {

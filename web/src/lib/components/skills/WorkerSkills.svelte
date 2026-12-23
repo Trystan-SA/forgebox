@@ -210,7 +210,7 @@
 			right: -3px;
 			width: 0.5rem;
 			height: 0.5rem;
-			background: $warning-600;
+			background: $solid-warning-600;
 			border-radius: $radius-full;
 		}
 

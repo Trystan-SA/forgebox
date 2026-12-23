@@ -481,7 +481,7 @@
 <style lang="scss">
 	$tone-indigo: $primary-500;
 	$tone-amber: $warning-500;
-	$tone-teal: #0d9488;
+	$tone-teal: $solid-teal;
 	$tone-slate: $neutral-500;
 
 	.section {
@@ -500,7 +500,7 @@
 		padding: 9px $space-4;
 		font-size: $text-sm;
 		font-weight: $font-semibold;
-		color: $neutral-0;
+		color: $white;
 		background: $primary-500;
 		border: none;
 		border-radius: $radius-md;
@@ -508,9 +508,9 @@
 		transition: background $transition-fast;
 		flex-shrink: 0;
 
-		&:hover { background: $primary-600; }
+		&:hover { background: $solid-primary-600; }
 
-		svg { color: $neutral-0; }
+		svg { color: $white; }
 	}
 
 	.toolbar {
@@ -537,7 +537,7 @@
 
 		&:focus-within {
 			border-color: $primary-500;
-			box-shadow: 0 0 0 3px rgba($primary-500, 0.12);
+			box-shadow: 0 0 0 3px color-mix(in srgb, #{$primary-500} 12%, transparent);
 		}
 
 		svg { color: $neutral-400; flex-shrink: 0; }
@@ -604,9 +604,9 @@
 				border-color: $neutral-900;
 			}
 
-			&--indigo.filter__chip--on { background: $primary-600; border-color: $primary-600; }
-			&--amber.filter__chip--on { background: $warning-600; border-color: $warning-600; }
-			&--teal.filter__chip--on { background: $tone-teal; border-color: $tone-teal; }
+			&--indigo.filter__chip--on { color: $white; background: $solid-primary-600; border-color: $solid-primary-600; }
+			&--amber.filter__chip--on { color: $white; background: $solid-warning-600; border-color: $solid-warning-600; }
+			&--teal.filter__chip--on { color: $white; background: $tone-teal; border-color: $tone-teal; }
 			&--slate.filter__chip--on { background: $neutral-700; border-color: $neutral-700; }
 		}
 	}
@@ -672,7 +672,7 @@
 		flex-shrink: 0;
 		border-radius: 999px;
 		background: var(--tone);
-		color: $neutral-0;
+		color: $white;
 		font-size: 12px;
 		font-weight: $font-semibold;
 		letter-spacing: 0.02em;
@@ -731,9 +731,9 @@
 		}
 
 		&--teal {
-			color: #0f766e;
-			background: #ccfbf1;
-			border-color: #99f6e4;
+			color: $teal-700;
+			background: $teal-100;
+			border-color: $teal-200;
 			.pill__dot { background: $tone-teal; }
 		}
 
@@ -766,7 +766,7 @@
 
 			.status__dot {
 				background: $success-500;
-				box-shadow: 0 0 0 3px rgba($success-500, 0.2);
+				box-shadow: 0 0 0 3px color-mix(in srgb, #{$success-500} 20%, transparent);
 				animation: pulse-dot 2s ease-in-out infinite;
 			}
 		}
@@ -783,8 +783,8 @@
 	}
 
 	@keyframes pulse-dot {
-		0%, 100% { box-shadow: 0 0 0 3px rgba($success-500, 0.2); }
-		50% { box-shadow: 0 0 0 5px rgba($success-500, 0.1); }
+		0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, #{$success-500} 20%, transparent); }
+		50% { box-shadow: 0 0 0 5px color-mix(in srgb, #{$success-500} 10%, transparent); }
 	}
 
 	.active-time {
@@ -964,7 +964,7 @@
 		position: fixed;
 		inset: 0;
 		z-index: 60;
-		background: rgba($neutral-900, 0.4);
+		background: $scrim;
 		backdrop-filter: blur(2px);
 		border: none;
 		cursor: default;
@@ -1106,7 +1106,7 @@
 
 			&--on {
 				border-color: $primary-500;
-				box-shadow: 0 0 0 3px rgba($primary-500, 0.12);
+				box-shadow: 0 0 0 3px color-mix(in srgb, #{$primary-500} 12%, transparent);
 				background: $primary-50;
 			}
 		}

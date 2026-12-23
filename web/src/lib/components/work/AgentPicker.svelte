@@ -165,7 +165,7 @@
 			cursor: pointer;
 
 			&:hover { border-color: $neutral-300; }
-			&--bad { border-color: $error-700; }
+			&--bad { border-color: $solid-error-700; }
 		}
 
 		&__logo {

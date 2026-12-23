@@ -193,11 +193,11 @@
 			@include btn;
 			padding: $space-3 $space-5;
 			font-weight: $font-semibold;
-			color: $neutral-0;
-			background: $primary-600;
+			color: $white;
+			background: $solid-primary-600;
 			border-radius: $radius-xl;
 
-			&:hover:not(:disabled) { background: $primary-700; }
+			&:hover:not(:disabled) { background: $solid-primary-700; }
 			&:disabled { opacity: 0.5; cursor: not-allowed; }
 		}
 	}
@@ -243,7 +243,7 @@
 			&:hover:not(:disabled) { border-color: $primary-300; }
 
 			&--on {
-				border-color: $primary-600;
+				border-color: $solid-primary-600;
 				background: $primary-50;
 
 				strong { color: $primary-700; }

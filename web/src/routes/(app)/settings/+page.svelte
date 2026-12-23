@@ -5,6 +5,8 @@
 	import { closeTarget } from '#lib/work/settingsReturn';
 	import { tabFromQuery, tabsFor, type TabKey } from '#lib/work/settingsTabs';
 	import { userRole } from '#lib/stores/auth';
+	import { setTheme, themeStore } from '#lib/stores/theme.svelte';
+	import { parseTheme, themes } from '#lib/work/theme';
 	import GitHubAccount from '#lib/components/work/GitHubAccount.svelte';
 	import ProjectForm from '#lib/components/work/ProjectForm.svelte';
 	import { deleteProvider, disconnectClaude } from '#lib/api/client';
@@ -152,8 +154,17 @@
 			<p class="section__hint">Display, theme, and notification defaults.</p>
 			<div class="settings-card">
 				<div class="settings-row">
-					<span class="settings-row__label">Theme</span>
-					<span class="settings-row__value">System default</span>
+					<label class="settings-row__label" for="theme">Theme</label>
+					<select
+						id="theme"
+						class="settings-row__select"
+						value={themeStore.theme}
+						onchange={(event) => setTheme(parseTheme(event.currentTarget.value))}
+					>
+						{#each themes as theme (theme.value)}
+							<option value={theme.value}>{theme.label}</option>
+						{/each}
+					</select>
 				</div>
 				<div class="settings-row">
 					<span class="settings-row__label">Notifications</span>
@@ -414,6 +425,11 @@
 
 		&__label { color: $neutral-600; }
 		&__value { font-weight: $font-medium; color: $neutral-900; }
+
+		&__select {
+			@include input-base;
+			width: auto;
+		}
 	}
 
 	.provider-grid {

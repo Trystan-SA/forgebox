@@ -451,7 +451,7 @@
 			&:focus-visible { outline: none; }
 
 			&:focus-visible::after,
-			.panel--dragging &::after { background: $primary-600; }
+			.panel--dragging &::after { background: $solid-primary-600; }
 		}
 
 		&__head {

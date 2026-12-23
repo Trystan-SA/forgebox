@@ -436,7 +436,7 @@
 		}
 
 		.record--action::before { border-color: $primary-500; }
-		.record--failed::before { border-color: $error-600; }
+		.record--failed::before { border-color: $solid-error-600; }
 		.record__body { grid-column: 1; grid-row: 1; }
 		.record__at { grid-column: 2; grid-row: 1; }
 	}

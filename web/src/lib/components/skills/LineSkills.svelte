@@ -166,7 +166,7 @@
 
 			&[aria-expanded='true'] {
 				color: $primary-700;
-				border-color: $primary-600;
+				border-color: $solid-primary-600;
 			}
 
 			&:focus-visible {

@@ -205,8 +205,8 @@
 			width: 2.25rem;
 			height: 2.25rem;
 			padding: 0;
-			color: $neutral-0;
-			background: $primary-600;
+			color: $white;
+			background: $solid-primary-600;
 			border: 0;
 			border-radius: $radius-lg;
 			cursor: pointer;
@@ -214,7 +214,7 @@
 
 			svg { width: 1rem; height: 1rem; }
 
-			&:hover { background: $primary-700; }
+			&:hover { background: $solid-primary-700; }
 
 			&:focus-visible {
 				outline: 2px solid $primary-500;

@@ -190,7 +190,7 @@
 
 			input { @include input-base; }
 
-			input[aria-invalid='true'] { border-color: $error-600; }
+			input[aria-invalid='true'] { border-color: $solid-error-600; }
 		}
 
 		&__mono { font-family: $font-mono; }

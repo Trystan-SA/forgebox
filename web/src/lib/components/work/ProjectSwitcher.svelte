@@ -154,7 +154,7 @@
 
 		&--inverse &__button {
 			width: 100%;
-			color: $neutral-100;
+			color: $ink-100;
 
 			&:hover,
 			&[aria-expanded='true'] {
@@ -162,7 +162,7 @@
 			}
 
 			svg {
-				color: $neutral-400;
+				color: $ink-400;
 			}
 		}
 

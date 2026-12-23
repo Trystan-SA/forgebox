@@ -69,7 +69,7 @@
 		position: fixed;
 		inset: 0;
 		z-index: 50;
-		background: rgba($neutral-900, 0.4);
+		background: $scrim;
 		border: none;
 		cursor: default;
 		animation: overlay-in 0.15s ease-out;

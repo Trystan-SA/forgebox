@@ -150,21 +150,21 @@
 		height: $statusbar-height;
 		padding: 0 $space-4;
 		flex-shrink: 0;
-		background: $neutral-900;
+		background: $ink-900;
 		border-top: 1px solid rgba(255, 255, 255, 0.07);
 		font-size: $text-xs;
-		color: $neutral-400;
+		color: $ink-400;
 
 		&__pulse {
 			width: 7px;
 			height: 7px;
 			border-radius: 50%;
 			background: $success-500;
-			box-shadow: 0 0 0 2px rgba($success-500, 0.2);
+			box-shadow: 0 0 0 2px color-mix(in srgb, #{$success-500} 20%, transparent);
 
 			&--off {
 				background: $error-500;
-				box-shadow: 0 0 0 2px rgba($error-500, 0.2);
+				box-shadow: 0 0 0 2px color-mix(in srgb, #{$error-500} 20%, transparent);
 			}
 		}
 
@@ -176,7 +176,7 @@
 			height: 8px;
 			border-radius: 50%;
 			background: $warning-500;
-			box-shadow: 0 0 0 2px $neutral-900;
+			box-shadow: 0 0 0 2px $ink-900;
 		}
 
 		&__account {
@@ -192,7 +192,7 @@
 			background: transparent;
 			padding: 0 $space-1;
 			font: inherit;
-			color: $neutral-100;
+			color: $ink-100;
 			font-weight: $font-medium;
 			cursor: default;
 			@include truncate;
@@ -207,7 +207,7 @@
 			flex-direction: column;
 			gap: 2px;
 			padding: $space-3;
-			background: $neutral-800;
+			background: $ink-800;
 			border: 1px solid rgba(255, 255, 255, 0.1);
 			border-radius: $radius-lg;
 			box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
@@ -215,7 +215,7 @@
 		}
 
 		&__popup-name {
-			color: $neutral-100;
+			color: $ink-100;
 			font-weight: $font-semibold;
 		}
 
@@ -266,7 +266,7 @@
 			padding: 2px $space-2;
 			font: inherit;
 			font-weight: $font-medium;
-			color: $neutral-100;
+			color: $ink-100;
 			background: rgba(255, 255, 255, 0.08);
 			border: 1px solid rgba(255, 255, 255, 0.12);
 			border-radius: $radius-md;
@@ -300,11 +300,11 @@
 			width: 30px;
 			height: 30px;
 			border-radius: $radius-md;
-			color: $neutral-400;
+			color: $ink-400;
 			transition: color $transition-fast, background $transition-fast;
 
 			&:hover {
-				color: $neutral-100;
+				color: $ink-100;
 				background: rgba(255, 255, 255, 0.06);
 			}
 		}

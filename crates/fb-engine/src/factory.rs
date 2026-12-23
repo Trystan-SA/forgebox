@@ -1,3 +1,5 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +13,7 @@ use fb_workbench::{
     Agent, CLAUDE_TOKEN_VARIABLE, Checked, Checkout, ClaudeTokens, Connections, Entry, Plan,
     Sandbox, SandboxSpec, Token, Transcript, Verdict, headless_command, reason,
 };
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
@@ -44,10 +46,15 @@ const LOST: &str = "the worker running it was lost";
 const LAST_LINE: &str = "The last line has finished";
 const SEVERAL: &str = "Several lines follow, which cannot run together yet";
 const STOPPING: &str = "ForgeBox stopped while the run was running";
-const MARK_BASE: &str = "git update-ref refs/forgebox/base HEAD";
+const MARK_BASE: &str = "cp .git/index .git/forgebox-index && export GIT_INDEX_FILE=.git/forgebox-index \
+    && git add -A . && tree=$(git write-tree) \
+    && base=$(git -c user.name=ForgeBox -c user.email=forgebox@localhost commit-tree \"$tree\" \
+    -p HEAD -m base) && git update-ref refs/forgebox/base \"$base\"";
 const CHANGES: &str = "git add -A -N . && git diff refs/forgebox/base";
-const CARRIED: &str = "git add -A -N . && git diff --binary refs/forgebox/base";
-const APPLY: &str = "git apply --whitespace=nowarn";
+const CARRIED: &str = "patch=$(mktemp) && { git add -A -N . \
+    && git diff --binary refs/forgebox/base >\"$patch\"; } 2>\"$patch.log\" && base64 \"$patch\" \
+    || { cat \"$patch.log\"; exit 1; }";
+const APPLY: &str = "base64 -d | git apply --whitespace=nowarn";
 
 fn runnable(line: &Line) -> bool {
     line.kind == LineKind::Agent && line.harness == Some(Harness::ClaudeCode)
@@ -101,6 +108,24 @@ fn explained(why: String) -> String {
     } else {
         why
     }
+}
+
+fn without_secret(patch: &str, secret: &str) -> Result<String, String> {
+    let packed: String = patch.split_whitespace().collect();
+    let mut bytes = STANDARD
+        .decode(packed)
+        .map_err(|err| format!("reading the changes failed: {err}"))?;
+    let secret = secret.as_bytes();
+    let mut at = 0;
+    while let Some(found) = bytes[at..]
+        .windows(secret.len().max(1))
+        .position(|window| window == secret)
+    {
+        let from = at + found;
+        bytes.splice(from..from + secret.len(), REDACTED.bytes());
+        at = from + REDACTED.len();
+    }
+    Ok(STANDARD.encode(bytes))
 }
 
 struct Job {
@@ -167,13 +192,14 @@ impl Executor {
                 sandbox_id: chain.sandbox.clone().unwrap_or_default(),
                 ..Progress::default()
             });
+            let gate = Arc::new(Mutex::new(()));
             let end = tokio::select! {
                 () = stop.cancelled() => End::Failed(STOPPING.into()),
-                done = self.work(&run, chain, &progress) => match done {
+                done = self.work(&run, chain, &progress, &gate) => match done {
                     Ok((job, answer)) => End::Answered(job, answer),
                     Err(cause) => End::Failed(cause),
                 },
-                lost = self.watch(&run.id, seen.clone()) => match lost {
+                lost = self.watch(&run.id, seen.clone(), &gate) => match lost {
                     Some(cause) => End::Failed(cause),
                     None => End::Unwanted,
                 },
@@ -204,14 +230,19 @@ impl Executor {
         }
     }
 
-    async fn watch(&self, id: &str, mut seen: watch::Receiver<Progress>) -> Option<String> {
+    async fn watch(
+        &self,
+        id: &str,
+        mut seen: watch::Receiver<Progress>,
+        gate: &Mutex<()>,
+    ) -> Option<String> {
         let limit = self.settings.run_limit;
         let mut worked = Duration::ZERO;
-        let mut frozen = false;
+        let mut frozen = None;
         let mut since = Instant::now();
         loop {
             let left = limit.saturating_sub(worked);
-            let wait = if frozen {
+            let wait = if frozen.is_some() {
                 self.settings.report_every
             } else {
                 self.settings.report_every.min(left)
@@ -221,7 +252,7 @@ impl Executor {
                 () = tokio::time::sleep(wait) => {}
             }
             let now = Instant::now();
-            if !frozen {
+            if frozen.is_none() {
                 worked += now - since;
             }
             since = now;
@@ -240,18 +271,19 @@ impl Executor {
                 Err(err) => return Some(format!("saving the run failed: {err}")),
             };
             let freeze = paused && progress.agent_working;
-            if freeze != frozen {
-                let done = if freeze {
-                    self.sandbox.pause(&progress.sandbox_id).await
-                } else {
-                    self.sandbox.resume(&progress.sandbox_id).await
-                };
-                match done {
-                    Ok(()) => frozen = freeze,
-                    Err(err) => {
-                        tracing::warn!(run = %id, error = %err, freeze, "factory: sandbox not paused or resumed");
+            if freeze && frozen.is_none() {
+                let guard = gate.lock().await;
+                if seen.borrow().agent_working {
+                    if let Err(err) = self.sandbox.pause(&progress.sandbox_id).await {
+                        return Some(format!("pausing the sandbox failed: {err}"));
                     }
+                    frozen = Some(guard);
                 }
+            } else if !freeze && frozen.is_some() {
+                if let Err(err) = self.sandbox.resume(&progress.sandbox_id).await {
+                    return Some(format!("resuming the sandbox failed: {err}"));
+                }
+                frozen = None;
             }
         }
     }
@@ -261,6 +293,7 @@ impl Executor {
         run: &UnitRun,
         chain: &mut Chain,
         progress: &watch::Sender<Progress>,
+        gate: &Mutex<()>,
     ) -> Result<(Box<Job>, String), String> {
         let job = self.job(run).await?;
         let token = self
@@ -292,6 +325,7 @@ impl Executor {
             .converse(&job, &sandbox, &chain.previous, progress)
             .await
             .map_err(clean)?;
+        drop(gate.lock().await);
         let diff = self
             .sandbox
             .exec(&sandbox, CHANGES)
@@ -383,10 +417,6 @@ impl Executor {
             .copy_in(&sandbox, checked.path())
             .await
             .map_err(text)?;
-        let marked = self.sandbox.exec(&sandbox, MARK_BASE).await.map_err(text)?;
-        if !marked.success {
-            return Err(format!("marking the clone failed: {}", marked.output));
-        }
         self.sandbox
             .allow(&sandbox, &plan.domains)
             .await
@@ -399,6 +429,10 @@ impl Executor {
             if !done.success {
                 return Err(format!("install failed: {}", done.output));
             }
+        }
+        let marked = self.sandbox.exec(&sandbox, MARK_BASE).await.map_err(text)?;
+        if !marked.success {
+            return Err(format!("marking the clone failed: {}", marked.output));
         }
         Ok(sandbox)
     }
@@ -443,7 +477,7 @@ impl Executor {
         let clean = |text: &str| storable(&text.replace(job.claude.expose(), REDACTED));
         let given = Given {
             answer: clean(previous),
-            changes: clean(&diff.output),
+            changes: without_secret(&diff.output, job.claude.expose())?,
         };
         self.runs
             .keep_given(&run.id, &given)
@@ -740,10 +774,14 @@ mod tests {
         });
         sandbox.expect_copy_in().returning(|_, _| Ok(()));
         sandbox.expect_allow().returning(|_, _| Ok(()));
-        sandbox.expect_exec().returning(|_, _| {
+        sandbox.expect_exec().returning(|_, command| {
             Ok(Exec {
                 success: true,
-                output: "+dark".into(),
+                output: if command == CARRIED {
+                    "K2Rhcms=".into()
+                } else {
+                    "+dark".into()
+                },
             })
         });
         let output = world.output;
@@ -907,7 +945,7 @@ mod tests {
             .iter()
             .map(|(id, given)| (id.as_str(), given.answer.as_str(), given.changes.as_str()))
             .collect();
-        assert_eq!(kept, [("r1", "", "+dark"), ("r2", "Done", "+dark")]);
+        assert_eq!(kept, [("r1", "", "K2Rhcms="), ("r2", "Done", "K2Rhcms=")]);
         assert!(seen.patches.is_empty());
     }
 
@@ -1005,7 +1043,7 @@ mod tests {
             ..Progress::default()
         });
 
-        assert_eq!(executor.watch("r1", seen_progress).await, None);
+        assert_eq!(executor.watch("r1", seen_progress, &gate()).await, None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1022,7 +1060,179 @@ mod tests {
         executor.sandbox = Arc::new(sandbox);
         let (_progress, seen_progress) = watch::channel(Progress::default());
 
-        assert_eq!(executor.watch("r1", seen_progress).await, None);
+        assert_eq!(executor.watch("r1", seen_progress, &gate()).await, None);
+    }
+
+    fn gate() -> Arc<tokio::sync::Mutex<()>> {
+        Arc::default()
+    }
+
+    fn pausing(signals: Vec<Signal>) -> MockUnitRuns {
+        let mut runs = MockUnitRuns::new();
+        let signals = Mutex::new(signals.into_iter().rev().collect::<Vec<_>>());
+        runs.expect_report_run()
+            .returning(move |_, _| Ok(signals.lock().unwrap().pop().unwrap_or(Signal::Stop)));
+        runs
+    }
+
+    fn working() -> Progress {
+        Progress {
+            sandbox_id: "box".into(),
+            agent_working: true,
+            ..Progress::default()
+        }
+    }
+
+    #[rstest]
+    #[case(false, "pausing the sandbox failed: no docker")]
+    #[case(true, "resuming the sandbox failed: no docker")]
+    #[tokio::test(start_paused = true)]
+    async fn a_sandbox_that_cannot_be_frozen_or_thawed_fails_the_run(
+        #[case] pauses: bool,
+        #[case] cause: &str,
+    ) {
+        let mut executor = executor(World::default(), &Shared::default());
+        executor.runs = Arc::new(pausing(vec![Signal::Pause, Signal::Proceed]));
+        let mut sandbox = MockSandbox::new();
+        sandbox.expect_pause().returning(move |_| {
+            if pauses {
+                Ok(())
+            } else {
+                Err(fb_workbench::Error::Backend("no docker".into()))
+            }
+        });
+        sandbox
+            .expect_resume()
+            .returning(|_| Err(fb_workbench::Error::Backend("no docker".into())));
+        executor.sandbox = Arc::new(sandbox);
+        let (_progress, seen) = watch::channel(working());
+
+        assert_eq!(
+            executor.watch("r1", seen, &gate()).await,
+            Some(cause.to_owned())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_has_ended_is_not_frozen() {
+        let mut executor = executor(World::default(), &Shared::default());
+        executor.runs = Arc::new(pausing(vec![Signal::Pause]));
+        let mut sandbox = MockSandbox::new();
+        sandbox.expect_pause().never();
+        executor.sandbox = Arc::new(sandbox);
+        let gate = gate();
+        let held = gate.clone().lock_owned().await;
+        let (progress, seen) = watch::channel(working());
+
+        let ends = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            progress.send_modify(|p| p.agent_working = false);
+            drop(held);
+        };
+        let (watched, ()) = tokio::join!(executor.watch("r1", seen, &gate), ends);
+
+        assert_eq!(watched, None);
+    }
+
+    #[tokio::test]
+    async fn the_base_of_the_changes_is_marked_after_the_install() {
+        let seen = Shared::default();
+        let mut executor = executor(World::default(), &seen);
+        let mut checkout = MockCheckout::new();
+        checkout.expect_checkout().returning(|_, _| {
+            Ok(Checked::new(
+                tempfile::tempdir().unwrap(),
+                Root {
+                    files: vec![],
+                    package_json: None,
+                    forgebox_yml: Some("install: make deps".into()),
+                },
+            ))
+        });
+        executor.checkout = Arc::new(checkout);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut sandbox = MockSandbox::new();
+        sandbox.expect_create().returning(|_| Ok("box".into()));
+        sandbox.expect_copy_in().returning(|_, _| Ok(()));
+        sandbox.expect_allow().returning(|_, _| Ok(()));
+        sandbox.expect_destroy().returning(|_| Ok(()));
+        let ran = order.clone();
+        sandbox.expect_exec().returning(move |_, command| {
+            ran.lock().unwrap().push(command.to_owned());
+            Ok(Exec {
+                success: command != CARRIED,
+                output: String::new(),
+            })
+        });
+        executor.sandbox = Arc::new(sandbox);
+
+        executor.run_next(&CancellationToken::new()).await.unwrap();
+
+        assert_eq!(order.lock().unwrap()[..2], ["make deps", MARK_BASE]);
+    }
+
+    fn sh(dir: &std::path::Path, command: &str, input: &str) -> String {
+        use std::io::Write;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", command])
+            .current_dir(dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{command}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn the_changes_of_an_agent_apply_again_after_the_same_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        sh(
+            repo,
+            "git init -q && echo one > lock && printf 'caf\\351\\n' > latin && \
+             git add . && git -c user.name=a -c user.email=a@b commit -qm base",
+            "",
+        );
+        let install = "echo installed >> lock && echo made > made";
+        sh(repo, install, "");
+        sh(repo, MARK_BASE, "");
+        sh(repo, "printf 'th\\351\\n' >> latin && echo new > agent", "");
+        let carried = sh(repo, CARRIED, "");
+        sh(repo, "git reset -q --hard && git clean -qfd", "");
+        sh(repo, install, "");
+
+        sh(repo, APPLY, &carried);
+
+        assert_eq!(
+            std::fs::read(repo.join("latin")).unwrap(),
+            b"caf\xe9\nth\xe9\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("agent")).unwrap(),
+            "new\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("lock")).unwrap(),
+            "one\ninstalled\n"
+        );
+    }
+
+    #[test]
+    fn a_token_in_the_carried_changes_is_removed() {
+        use base64::Engine as _;
+        let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        assert_eq!(
+            without_secret(&encode("+key=tok\n"), "tok").unwrap(),
+            encode(&format!("+key={REDACTED}\n"))
+        );
     }
 
     #[tokio::test]

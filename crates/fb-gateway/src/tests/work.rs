@@ -2097,6 +2097,7 @@ async fn only_a_signed_in_person_changes_what_a_factory_runs() {
         (Method::POST, "/api/v1/units/u1/cancel"),
         (Method::POST, "/api/v1/units/u1/pause"),
         (Method::POST, "/api/v1/units/u1/resume"),
+        (Method::POST, "/api/v1/units/u1/runs/r1/replay"),
         (Method::POST, "/api/v1/units/u1/reject"),
         (Method::POST, "/api/v1/units/u1/session"),
         (Method::DELETE, "/api/v1/units/u1/session"),
@@ -2142,6 +2143,9 @@ async fn only_a_stalled_unit_of_a_factory_is_relaunched() {
 #[case("/api/v1/units/idle/pause", StatusCode::CONFLICT)]
 #[case("/api/v1/units/running/cancel", StatusCode::OK)]
 #[case("/api/v1/units/idle/cancel", StatusCode::CONFLICT)]
+#[case("/api/v1/units/nope/pause", StatusCode::NOT_FOUND)]
+#[case("/api/v1/units/nope/resume", StatusCode::NOT_FOUND)]
+#[case("/api/v1/units/nope/cancel", StatusCode::NOT_FOUND)]
 #[tokio::test]
 async fn a_run_is_paused_resumed_and_cancelled(#[case] path: &str, #[case] status: StatusCode) {
     let app = TestApp::new();

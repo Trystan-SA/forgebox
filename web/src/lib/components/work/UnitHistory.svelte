@@ -7,7 +7,7 @@
 	import { pushToast } from '#lib/stores/toasts.svelte';
 	import { downloadExport } from '#lib/work/download';
 	import { failureMessage } from '#lib/work/errors';
-	import { numberedRuns, runRecords, type SendTarget } from '#lib/work/history';
+	import { numberedRuns, replayable, runRecords, sendable, type SendTarget } from '#lib/work/history';
 	import { formatAt } from '#lib/work/journal';
 	import {
 		contextLabel,
@@ -61,8 +61,8 @@
 	const status = $derived(headline(unit, latest));
 	const failure = $derived(shown ? runError(shown, unit.reason) : '');
 	const cost = $derived(shown ? costLabel(shown) : null);
-	const replayable = $derived(unit.state !== 'in_progress' && listed.length > 0);
-	const sendable = $derived(unit.place === 'workbench' && (listed.length === 0 || targets.length > 1));
+	const canReplay = $derived(replayable(unit, listed.length));
+	const canSend = $derived(sendable(unit, listed.length, targets));
 	const unitId = $derived(unit.id);
 	const factory = $derived(factories.find((f) => f.id === unit.factory_id));
 
@@ -186,7 +186,7 @@
 		</form>
 	{/if}
 
-	{#if sendable}
+	{#if canSend}
 		{#if target}
 			<form class="history__form" onsubmit={(event) => { event.preventDefault(); onsend(unit); }}>
 				<select class="history__input" aria-label="Line" value={target.key} onchange={(event) => onpick(event.currentTarget.value)}>
@@ -240,7 +240,7 @@
 						{#if shown.context_tokens}<div><dt>Context</dt><dd>{contextLabel(shown)}</dd></div>{/if}
 					</dl>
 					<div class="history__actions">
-						{#if replayable}
+						{#if canReplay}
 							<button type="button" class="history__icon" aria-label="Replay run {number}" title={unit.place === 'workbench' ? `Replay run ${number} (stops the worker)` : `Replay run ${number}`} disabled={busy} onclick={() => onreplay(unit, shown.id)}>
 								<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 									<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5" />

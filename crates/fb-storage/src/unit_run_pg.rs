@@ -16,6 +16,13 @@ const RUN_COLUMNS: &str = "id, unit_id, factory_id, line_id, line_name, model, s
     output_tokens, context_tokens, context_window, cost_usd, error, started_at, ended_at, \
     given_answer, given_changes";
 
+fn listed_columns() -> String {
+    RUN_COLUMNS.replace(
+        "given_answer, given_changes",
+        "'' AS given_answer, '' AS given_changes",
+    )
+}
+
 fn run(row: &PgRow) -> Result<UnitRun> {
     const C: &str = "scan run";
     Ok(UnitRun {
@@ -234,13 +241,14 @@ impl UnitRuns for PgStore {
             _ => RunStatus::Stopped,
         };
         let meter = &finish.meter;
-        let done = sqlx::query(
+        let paused: Option<bool> = sqlx::query_scalar(
             "UPDATE unit_runs SET
                  status = $2, error = $3, activity = '', turns = $4, tool_calls = $5,
                  input_tokens = $6, cache_read_tokens = $7, cache_write_tokens = $8,
                  output_tokens = $9, context_tokens = $10, context_window = $11,
                  cost_usd = $12, ended_at = NOW()
-             WHERE id = $1 AND status = 'running'",
+             WHERE id = $1 AND status = 'running'
+             RETURNING paused",
         )
         .bind(id)
         .bind(status.as_str())
@@ -254,15 +262,21 @@ impl UnitRuns for PgStore {
         .bind(meter.context_tokens)
         .bind(meter.context_window)
         .bind(meter.cost_usd)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(Error::query(C))?;
-        let next = match held {
-            Some(held) if held.wanted && done.rows_affected() == 1 => {
-                follow_on(&mut tx, &held, &finish.then).await?
-            }
+        let mut next = match (held, paused) {
+            (Some(held), Some(_)) if held.wanted => follow_on(&mut tx, &held, &finish.then).await?,
             _ => None,
         };
+        if let Some(next) = next.as_mut().filter(|_| paused == Some(true)) {
+            sqlx::query("UPDATE unit_runs SET paused = TRUE WHERE id = $1")
+                .bind(&next.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(Error::query(C))?;
+            next.paused = true;
+        }
         tx.commit().await.map_err(Error::query(C))?;
         Ok(next)
     }
@@ -304,7 +318,8 @@ impl UnitRuns for PgStore {
 
     async fn list_runs(&self, unit_id: &str) -> Result<Vec<UnitRun>> {
         let sql = format!(
-            "SELECT {RUN_COLUMNS} FROM unit_runs WHERE unit_id = $1 ORDER BY arrival, started_at"
+            "SELECT {} FROM unit_runs WHERE unit_id = $1 ORDER BY arrival, started_at",
+            listed_columns()
         );
         let rows = sqlx::query(trusted(&sql))
             .bind(unit_id)

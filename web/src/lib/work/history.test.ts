@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Factory, Unit, UnitRecord, UnitRun } from '#lib/api/types';
-import { defaultTarget, numberedRuns, runRecords, sendTargets, sourceLink, unitHref, whereLabel, workQuery } from '#lib/work/history';
+import { defaultTarget, numberedRuns, runRecords, sendTargets, sourceLink, unitHref, whereLabel, workQuery, replayable, sendable } from '#lib/work/history';
 
 describe('workQuery', () => {
 	it.each([
@@ -103,5 +103,27 @@ describe('the list of runs', () => {
 			['b', 2],
 			['a', 1]
 		]);
+	});
+});
+
+describe('replayable and sendable', () => {
+	const unit = (state: string, place: string) => ({ state, place }) as Unit;
+	const target = { key: 'a', factoryId: 'f', lineId: 'l', label: 'L' };
+
+	it.each([
+		['in_progress', 1, false],
+		['stalled', 0, false],
+		['stalled', 1, true]
+	])('replays a %s unit with %i runs: %s', (state, runs, expected) => {
+		expect(replayable(unit(state, 'factory'), runs)).toBe(expected);
+	});
+
+	it.each([
+		['factory', 0, 2, false],
+		['workbench', 0, 0, true],
+		['workbench', 1, 1, false],
+		['workbench', 1, 2, true]
+	])('offers a send from the %s with %i runs and %i lines: %s', (place, runs, lines, expected) => {
+		expect(sendable(unit('', place), runs, Array(lines).fill(target))).toBe(expected);
 	});
 });

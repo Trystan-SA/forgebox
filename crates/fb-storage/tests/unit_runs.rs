@@ -430,3 +430,134 @@ async fn a_unit_on_a_workbench_is_replayed_only_by_its_holder() {
     );
     assert_eq!(s.list_handoffs(&unit.id).await.unwrap().len(), 2);
 }
+
+async fn failed(s: &PgStore, unit: &Unit) -> UnitRun {
+    let run = claim(s, unit).await.unwrap();
+    s.finish_run(
+        &run.id,
+        &ended(&run, RunStatus::Failed, "boom", Then::Stall("boom".into())),
+    )
+    .await
+    .unwrap();
+    run
+}
+
+#[tokio::test]
+async fn the_run_that_follows_a_paused_run_is_paused() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let factory = s.get_factory(&unit.factory_id).await.unwrap().unwrap();
+    let second = Line {
+        automation_id: id("line"),
+        name: "Reviewer".into(),
+        ..factory.lines[0].clone()
+    };
+    let lines = [factory.lines[0].clone(), second.clone()];
+    s.revise_factory(&unit.factory_id, "F", &[], &[], &lines, Utc::now())
+        .await
+        .unwrap();
+    let run = claim(&s, &unit).await.unwrap();
+    assert!(s.set_paused(&unit.id, true).await.unwrap());
+
+    let next = s
+        .finish_run(
+            &run.id,
+            &ended(
+                &run,
+                RunStatus::Succeeded,
+                "",
+                Then::Run(second.automation_id.clone()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(next.paused);
+    assert!(s.list_runs(&unit.id).await.unwrap()[1].paused);
+}
+
+#[tokio::test]
+async fn listed_runs_do_not_carry_what_they_were_given() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = claim(&s, &unit).await.unwrap();
+    let given = Given {
+        answer: "Plan".into(),
+        changes: "eA==".into(),
+    };
+    s.keep_given(&run.id, &given).await.unwrap();
+
+    assert_eq!(
+        s.list_runs(&unit.id).await.unwrap()[0].given,
+        Given::default()
+    );
+}
+
+#[tokio::test]
+async fn a_unit_not_in_progress_is_not_cancelled_nor_its_run_paused() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    failed(&s, &unit).await;
+    let records = s.list_journal(&unit.id).await.unwrap().len();
+
+    assert!(!s.set_paused(&unit.id, true).await.unwrap());
+    let outcome = s.cancel_unit(&unit.id, "ana").await.unwrap();
+
+    assert!(!matches!(outcome, Move::Moved(_)));
+    assert_eq!(s.list_journal(&unit.id).await.unwrap().len(), records);
+}
+
+#[tokio::test]
+async fn a_cancel_is_recorded_once_with_who_did_it() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+
+    let (one, two) = tokio::join!(
+        s.cancel_unit(&unit.id, "ana"),
+        s.cancel_unit(&unit.id, "bob")
+    );
+
+    let moved = [one.unwrap(), two.unwrap()]
+        .iter()
+        .filter(|outcome| matches!(outcome, Move::Moved(_)))
+        .count();
+    assert_eq!(moved, 1);
+    let journal = s.list_journal(&unit.id).await.unwrap();
+    let cancels: Vec<_> = journal.iter().filter(|r| r.text == "Cancelled").collect();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0].kind, RecordKind::State);
+    assert!(["ana", "bob"].contains(&cancels[0].actor.as_str()));
+}
+
+#[tokio::test]
+async fn a_run_is_replayed_once_and_only_on_a_line_that_is_still_there() {
+    let _claims = CLAIMS.lock().await;
+    let s = store().await;
+    let unit = arrived(&s, Harness::ClaudeCode).await;
+    let run = failed(&s, &unit).await;
+
+    let (one, two) = tokio::join!(
+        s.replay_unit(&unit.id, "ana", &run.id),
+        s.replay_unit(&unit.id, "ana", &run.id)
+    );
+    let moved = [one.unwrap(), two.unwrap()]
+        .iter()
+        .filter(|outcome| matches!(outcome, Move::Moved(_)))
+        .count();
+    assert_eq!(moved, 1);
+
+    failed(&s, &unit).await;
+    s.take_unit(&unit.id, "ana").await.unwrap();
+    s.revise_factory(&unit.factory_id, "F", &[], &[], &[], Utc::now())
+        .await
+        .unwrap();
+
+    let gone = s.replay_unit(&unit.id, "ana", &run.id).await.unwrap();
+
+    assert!(!matches!(gone, Move::Moved(_)));
+}

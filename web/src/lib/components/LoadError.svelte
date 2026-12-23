@@ -3,15 +3,16 @@
 		message: string;
 		action?: string;
 		busy?: boolean;
+		hint?: string;
 		onaction: () => void;
 	}
 
-	let { message, action = 'Retry', busy = false, onaction }: Props = $props();
+	let { message, action = 'Retry', busy = false, hint = 'Load again', onaction }: Props = $props();
 </script>
 
 <div class="load-error" role="alert">
 	<span class="load-error__message">{message}</span>
-	<button type="button" class="btn-secondary load-error__action" onclick={onaction} disabled={busy}>
+	<button type="button" title={hint} class="btn-secondary load-error__action" onclick={onaction} disabled={busy}>
 		{action}
 	</button>
 </div>

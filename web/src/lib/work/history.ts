@@ -84,3 +84,11 @@ export function runRecords(records: UnitRecord[], runs: UnitRun[], runId: string
 export function numberedRuns(runs: UnitRun[]): { run: UnitRun; n: number }[] {
 	return runs.map((run, index) => ({ run, n: index + 1 })).reverse();
 }
+
+export function replayable(unit: Pick<Unit, 'state'>, runs: number): boolean {
+	return unit.state !== 'in_progress' && runs > 0;
+}
+
+export function sendable(unit: Pick<Unit, 'place'>, runs: number, targets: SendTarget[]): boolean {
+	return unit.place === 'workbench' && (runs === 0 || targets.length > 1);
+}

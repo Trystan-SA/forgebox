@@ -287,7 +287,7 @@
 	</div>
 
 	{#if loadError}
-		<LoadError message={loadError} action="Reset" onaction={reset} />
+		<LoadError message={loadError} action="Reset" hint="Reset the saved value" onaction={reset} />
 	{:else}
 		<div class="table">
 			<div class="row row--head" role="row">

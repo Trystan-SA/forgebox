@@ -536,9 +536,17 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS given_answer TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS given_changes TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE unit_runs ADD COLUMN IF NOT EXISTS given_chain TEXT NOT NULL DEFAULT ''",
     "CREATE TABLE IF NOT EXISTS unit_replays (
 			record_id TEXT PRIMARY KEY,
 			run_id TEXT NOT NULL REFERENCES unit_runs(id) ON DELETE CASCADE
+		)",
+    "CREATE TABLE IF NOT EXISTS unit_journal_usage (
+			record_id TEXT PRIMARY KEY REFERENCES unit_journal(id) ON DELETE CASCADE,
+			input_tokens BIGINT NOT NULL,
+			cache_read_tokens BIGINT NOT NULL,
+			cache_write_tokens BIGINT NOT NULL,
+			output_tokens BIGINT NOT NULL
 		)",
 ];
 

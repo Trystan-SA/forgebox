@@ -16,12 +16,21 @@ pub struct Meter {
     pub cost_usd: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub output: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     Thought(String),
     Action(String),
     Result(String),
     Message(String),
+    Spent { response: String, tokens: Tokens },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +44,8 @@ pub struct Transcript {
     pub model: String,
     pub activity: String,
     pub verdict: Option<Verdict>,
+    pub response: String,
+    streaming: HashMap<String, String>,
     responses: HashMap<String, [i64; 4]>,
     tool_calls: i64,
     context_tokens: i64,
@@ -75,7 +86,7 @@ const TARGETS: [&str; 7] = [
 #[must_use]
 pub fn headless_command(model: &str) -> String {
     let mut command = "claude -p --output-format stream-json --verbose \
-        --thinking-display summarized --dangerously-skip-permissions --strict-mcp-config"
+        --include-partial-messages --thinking-display summarized --dangerously-skip-permissions --strict-mcp-config"
         .to_owned();
     if !model.is_empty() {
         command.push_str(&format!(" --model '{}'", model.replace('\'', "'\\''")));
@@ -88,7 +99,9 @@ impl Transcript {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
+        self.response.clear();
         match text_of(&event, "type") {
+            "stream_event" => return self.partial(&event),
             "system" => self.system(&event),
             "assistant" => return self.response(&event),
             "user" => return results(&event),
@@ -131,8 +144,8 @@ impl Transcript {
     fn response(&mut self, event: &Value) -> Vec<Entry> {
         let message = &event["message"];
         let usage = USAGE_FIELDS.map(|field| message["usage"][field].as_i64().unwrap_or(0));
-        self.responses
-            .insert(text_of(message, "id").to_owned(), usage);
+        text_of(message, "id").clone_into(&mut self.response);
+        self.responses.insert(self.response.clone(), usage);
         if event["parent_tool_use_id"].is_null() {
             self.context_tokens = usage[INPUT] + usage[CACHE_READ] + usage[CACHE_WRITE];
         }
@@ -158,6 +171,33 @@ impl Transcript {
             entries.push(entry);
         }
         entries
+    }
+
+    fn partial(&mut self, event: &Value) -> Vec<Entry> {
+        let agent = text_of(event, "parent_tool_use_id").to_owned();
+        let part = &event["event"];
+        match text_of(part, "type") {
+            "message_start" => {
+                let id = text_of(&part["message"], "id").to_owned();
+                self.streaming.insert(agent, id);
+            }
+            "message_delta" => {
+                if let Some(response) = self.streaming.remove(&agent) {
+                    let usage =
+                        USAGE_FIELDS.map(|field| part["usage"][field].as_i64().unwrap_or(0));
+                    self.responses.insert(response.clone(), usage);
+                    let tokens = Tokens {
+                        input: usage[INPUT],
+                        cache_read: usage[CACHE_READ],
+                        cache_write: usage[CACHE_WRITE],
+                        output: usage[OUTPUT],
+                    };
+                    return vec![Entry::Spent { response, tokens }];
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     fn end(&mut self, event: &Value) {
@@ -328,6 +368,68 @@ mod tests {
         assert_eq!(t.meter().input_tokens, 50_002);
     }
 
+    fn partial(parent: Option<&str>, event: Value) -> String {
+        json!({"type": "stream_event", "parent_tool_use_id": parent, "event": event}).to_string()
+    }
+
+    fn started(id: &str) -> Value {
+        json!({"type": "message_start", "message": {"id": id}})
+    }
+
+    fn ended(output: i64) -> Value {
+        json!({"type": "message_delta", "usage": {"input_tokens": 2,
+            "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000,
+            "output_tokens": output}})
+    }
+
+    #[test]
+    fn a_response_that_ends_says_what_it_spent() {
+        let mut t = Transcript::default();
+        assert!(t.read(&partial(None, started("m1"))).is_empty());
+        t.read(&assistant("m1", None, json!({"type":"text","text":"a"}), 6));
+        assert_eq!(t.response, "m1");
+        assert_eq!(
+            t.read(&partial(None, ended(115))),
+            [Entry::Spent {
+                response: "m1".into(),
+                tokens: Tokens {
+                    input: 2,
+                    cache_read: 1000,
+                    cache_write: 100,
+                    output: 115
+                }
+            }]
+        );
+        assert_eq!(t.meter().output_tokens, 115);
+        assert_eq!(t.meter().turns, 1);
+    }
+
+    #[test]
+    fn a_subagent_streaming_at_once_keeps_its_own_response() {
+        let mut t = Transcript::default();
+        t.read(&partial(None, started("m1")));
+        t.read(&partial(Some("t9"), started("s1")));
+        let spent = t.read(&partial(None, ended(9)));
+        assert!(matches!(&spent[..], [Entry::Spent { response, .. }] if response == "m1"));
+    }
+
+    #[test]
+    fn an_end_of_an_unknown_response_is_ignored() {
+        assert!(
+            Transcript::default()
+                .read(&partial(None, ended(9)))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_tool_result_belongs_to_no_response() {
+        let mut t = Transcript::default();
+        t.read(&assistant("m1", None, json!({"type":"text","text":"a"}), 1));
+        t.read(&json!({"type":"user","message":{"content":[]}}).to_string());
+        assert_eq!(t.response, "");
+    }
+
     #[test]
     fn the_end_gives_the_final_figures() {
         let mut t = Transcript::default();
@@ -376,6 +478,10 @@ mod tests {
     fn the_headless_command_streams_and_quotes_the_model(#[case] model: &str, #[case] end: &str) {
         let command = headless_command(model);
         assert!(command.starts_with("claude -p --output-format stream-json --verbose"));
+        assert!(
+            command.contains(" --include-partial-messages "),
+            "{command}"
+        );
         assert!(command.ends_with(end), "{command}");
     }
 

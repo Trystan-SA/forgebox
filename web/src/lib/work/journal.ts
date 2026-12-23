@@ -1,4 +1,5 @@
-import type { Factory, RecordKind, UnitRecord } from '#lib/api/types';
+import type { Factory, RecordKind, UnitRecord, Usage } from '#lib/api/types';
+import { tokensLabel } from '#lib/work/run';
 import { lineName, stateLabel } from '#lib/work/units';
 
 const KIND_LABELS: Record<RecordKind, string> = {
@@ -92,6 +93,8 @@ export interface Row {
 	day: string;
 	time: string;
 	who: string;
+	took: string;
+	tokens: { label: string; detail: string } | null;
 	action: Action | null;
 }
 
@@ -123,12 +126,27 @@ function answered(action: Action, result: string, at: string): Action {
 	return { ...action, result, ended: at, outcome, failed };
 }
 
+const TIMED: RecordKind[] = ['thought', 'output', 'setup'];
+
+function tokensOf(usage: Usage | null): Row['tokens'] {
+	if (!usage) return null;
+	const { input_tokens, output_tokens, cache_read_tokens, cache_write_tokens } = usage;
+	const total = input_tokens + output_tokens + cache_read_tokens + cache_write_tokens;
+	return {
+		label: `${tokensLabel(total)} tokens`,
+		detail: `${input_tokens} input, ${output_tokens} output, ${cache_read_tokens} cache read, ${cache_write_tokens} cache write`
+	};
+}
+
 export function rows(records: UnitRecord[], factories: Factory[], timeZone?: string): Row[] {
 	const out: Row[] = [];
 	let waiting = 0;
 	let day = '';
 	let who = '';
+	let before = '';
 	for (const record of records) {
+		const since = before;
+		before = record.at;
 		const last = out.at(-1);
 		if (record.kind === 'result') {
 			const joins = waiting === 1 && last?.record.kind === 'action' && last.action?.result === null;
@@ -149,6 +167,8 @@ export function rows(records: UnitRecord[], factories: Factory[], timeZone?: str
 			day: date === day ? '' : date,
 			time,
 			who: AGENT.includes(record.kind) && here === who ? '' : here,
+			took: since && TIMED.includes(record.kind) ? spent(since, record.at) : '',
+			tokens: tokensOf(record.usage),
 			action: record.kind === 'action' ? actionOf(record.text) : null
 		});
 		day = date;

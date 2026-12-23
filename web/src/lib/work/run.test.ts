@@ -3,6 +3,7 @@ import type { UnitRun } from '#lib/api/types';
 import {
 	atBottom,
 	contextLabel,
+	costExplanation,
 	costLabel,
 	headline,
 	runsPerStep,
@@ -127,7 +128,8 @@ describe('journalMoved', () => {
 		['a new action', { ...run, tool_calls: 2 }, true],
 		['another activity', { ...run, activity: 'Read a.txt' }, true],
 		['the run ended', { ...run, status: 'succeeded' as const }, true],
-		['only the time passed', { ...run, output_tokens: 9 }, false]
+		['only the time passed', { ...run }, false],
+		['a response ended', { ...run, output_tokens: 9 }, true]
 	])('when %s', (_, next, moved) => {
 		expect(journalMoved([run], [next])).toBe(moved);
 	});
@@ -177,5 +179,29 @@ describe('runsPerStep', () => {
 describe('a paused run', () => {
 	it('reads Paused', () => {
 		expect(headline({ state: 'in_progress', line_id: 'a' }, run({ paused: true }))).toMatchObject({ label: 'Paused', tone: 'warning' });
+	});
+});
+
+describe('where a cost comes from', () => {
+	const counts = { input_tokens: 12, cache_write_tokens: 3400, cache_read_tokens: 1_250_000, output_tokens: 0 };
+
+	it('gives every token count in full', () => {
+		expect(costExplanation(run({ ...counts, cost_usd: 0.66, status: 'succeeded' }))?.rows).toEqual([
+			{ label: 'Input', value: '12' },
+			{ label: 'Cache write', value: '3,400' },
+			{ label: 'Cache read', value: '1,250,000' },
+			{ label: 'Output', value: '0' }
+		]);
+	});
+
+	it.each([
+		[{ cost_usd: 0.66, status: 'succeeded' as const }, /^Claude Code computes it .* list price.*subscription/],
+		[{ cost_usd: null, status: 'stopped' as const }, /only when a run ends.*did not report/]
+	])('says who computed it: %o', (patch, note) => {
+		expect(costExplanation(run(patch))?.note).toMatch(note);
+	});
+
+	it('has nothing to explain while the run runs', () => {
+		expect(costExplanation(run())).toBeNull();
 	});
 });

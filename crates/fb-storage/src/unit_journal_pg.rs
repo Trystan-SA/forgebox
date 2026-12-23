@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::form::Attachment;
 use crate::rows::{get, trusted};
 use crate::store::PgStore;
-use crate::unit_journal::{AttachmentInfo, Kind, Note, Record, UnitJournal, check_text};
+use crate::unit_journal::{AttachmentInfo, Kind, Note, Record, UnitJournal, Usage, check_text};
 use crate::work::{Move, Unit, UnitState};
 use crate::work_pg::{JOURNAL_COLUMNS, UNIT_COLUMNS, insert_record, insert_unit};
 
@@ -26,7 +26,21 @@ fn record(row: &PgRow) -> Result<Record> {
         from_state: UnitState::parse_stored(&get::<String>(row, "from_state", C)?)?,
         to_state: UnitState::parse_stored(&get::<String>(row, "to_state", C)?)?,
         text: get(row, "text", C)?,
+        usage: None,
     })
+}
+
+fn usage(row: &PgRow) -> Result<Option<Usage>> {
+    const C: &str = "scan journal usage";
+    let Some(input_tokens) = get::<Option<i64>>(row, "input_tokens", C)? else {
+        return Ok(None);
+    };
+    Ok(Some(Usage {
+        input_tokens,
+        cache_read_tokens: get(row, "cache_read_tokens", C)?,
+        cache_write_tokens: get(row, "cache_write_tokens", C)?,
+        output_tokens: get(row, "output_tokens", C)?,
+    }))
 }
 
 #[async_trait]
@@ -107,14 +121,25 @@ impl UnitJournal for PgStore {
     }
 
     async fn list_journal(&self, unit_id: &str) -> Result<Vec<Record>> {
-        let sql =
-            format!("SELECT {JOURNAL_COLUMNS} FROM unit_journal WHERE unit_id = $1 ORDER BY seq");
+        let sql = format!(
+            "SELECT {JOURNAL_COLUMNS}, input_tokens, cache_read_tokens, cache_write_tokens,
+                    output_tokens
+             FROM unit_journal LEFT JOIN unit_journal_usage ON record_id = id
+             WHERE unit_id = $1 ORDER BY seq"
+        );
         let rows = sqlx::query(trusted(&sql))
             .bind(unit_id)
             .fetch_all(&self.pool)
             .await
             .map_err(Error::query("list journal"))?;
-        rows.iter().map(record).collect()
+        rows.iter()
+            .map(|row| {
+                Ok(Record {
+                    usage: usage(row)?,
+                    ..record(row)?
+                })
+            })
+            .collect()
     }
 
     async fn advance_unit(&self, id: &str, line_id: &str, actor: &str) -> Result<Move> {
@@ -169,6 +194,23 @@ impl UnitJournal for PgStore {
             .await
             .map_err(Error::query("write journal note"))?;
         row.as_ref().map(record).transpose()
+    }
+
+    async fn meter_record(&self, record_id: &str, usage: Usage) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO unit_journal_usage
+                 (record_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(record_id)
+        .bind(usage.input_tokens)
+        .bind(usage.cache_read_tokens)
+        .bind(usage.cache_write_tokens)
+        .bind(usage.output_tokens)
+        .execute(&self.pool)
+        .await
+        .map(drop)
+        .map_err(Error::query("write journal usage"))
     }
 }
 

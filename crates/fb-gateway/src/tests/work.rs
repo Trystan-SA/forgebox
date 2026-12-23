@@ -1498,6 +1498,7 @@ async fn the_runs_of_a_unit_are_given_oldest_first_with_their_meter() {
         given: fb_storage::Given {
             answer: "secret-answer".into(),
             changes: "secret-diff".into(),
+            ..fb_storage::Given::default()
         },
         meter: fb_workbench::Meter {
             turns: 3,

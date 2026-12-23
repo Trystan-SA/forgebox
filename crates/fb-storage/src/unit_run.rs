@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fb_workbench::Meter;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
@@ -52,6 +52,15 @@ pub enum Signal {
 pub struct Given {
     pub answer: String,
     pub changes: String,
+    pub origin: String,
+    pub answers: Vec<LineAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineAnswer {
+    pub line_id: String,
+    pub line_name: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

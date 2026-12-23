@@ -152,6 +152,9 @@ pub fn network_base() -> String {
         "iptables -A OUTPUT -p tcp -d \"$ns\" --dport 53 -j ACCEPT",
         "done",
         "ip6tables -P OUTPUT DROP",
+        "iptables -A OUTPUT -p tcp -j REJECT --reject-with tcp-reset",
+        "iptables -A OUTPUT -j REJECT",
+        "ip6tables -A OUTPUT -j REJECT",
         "iptables -S OUTPUT | grep -q -- '-P OUTPUT DROP'",
         "ip6tables -S OUTPUT | grep -q -- '-P OUTPUT DROP'",
     ]
@@ -173,7 +176,7 @@ pub fn network_allow(domains: &[String]) -> Result<String, Error> {
         lines.push(format!(
             "[ -n \"$ips\" ] || {{ echo 'cannot resolve {domain}' >&2; exit 1; }}"
         ));
-        lines.push("for ip in $ips; do iptables -A OUTPUT -d \"$ip\" -j ACCEPT; done".to_owned());
+        lines.push("for ip in $ips; do iptables -I OUTPUT -d \"$ip\" -j ACCEPT; done".to_owned());
     }
     Ok(lines.join("\n"))
 }
@@ -754,11 +757,29 @@ mod tests {
     }
 
     #[test]
+    fn the_base_policy_ends_by_refusing_what_it_does_not_accept() {
+        let run = run_script(&firewall("none", "-P OUTPUT DROP"), &network_base());
+        let appended: Vec<&str> = run
+            .log
+            .lines()
+            .filter(|line| line.contains(" -A OUTPUT "))
+            .collect();
+        assert_eq!(
+            appended[appended.len() - 3..],
+            [
+                "iptables -A OUTPUT -p tcp -j REJECT --reject-with tcp-reset",
+                "iptables -A OUTPUT -j REJECT",
+                "ip6tables -A OUTPUT -j REJECT",
+            ]
+        );
+    }
+
+    #[test]
     fn allowing_domains_accepts_the_addresses_they_resolve_to() {
         let script = network_allow(&["github.com".into(), "registry.npmjs.org".into()]).unwrap();
         assert!(script.contains("getent ahostsv4 github.com"));
         assert!(script.contains("getent ahostsv4 registry.npmjs.org"));
-        assert!(script.contains("iptables -A OUTPUT -d"));
+        assert!(script.contains("iptables -I OUTPUT -d"));
         assert_eq!(network_allow(&[]).unwrap(), "");
     }
 
@@ -844,7 +865,7 @@ mod tests {
     fn a_failing_accept_rule_fails_the_allowance() {
         let prelude = format!(
             "{}\ngetent() {{ echo '93.184.216.34 STREAM example.com'; }}",
-            firewall("-A OUTPUT -d 93.184.216.34 -j ACCEPT", "-P OUTPUT DROP")
+            firewall("-I OUTPUT -d 93.184.216.34 -j ACCEPT", "-P OUTPUT DROP")
         );
         let script = network_allow(&["example.com".into()]).unwrap();
         assert!(!run_script(&prelude, &script).success);
@@ -859,8 +880,8 @@ mod tests {
         let script = network_allow(&["example.com".into()]).unwrap();
         let run = run_script(&prelude, &script);
         assert!(run.success, "{}", run.log);
-        assert_eq!(run.log.matches("-A OUTPUT -d 1.1.1.1 -j ACCEPT").count(), 1);
-        assert_eq!(run.log.matches("-A OUTPUT -d 2.2.2.2 -j ACCEPT").count(), 1);
+        assert_eq!(run.log.matches("-I OUTPUT -d 1.1.1.1 -j ACCEPT").count(), 1);
+        assert_eq!(run.log.matches("-I OUTPUT -d 2.2.2.2 -j ACCEPT").count(), 1);
     }
 
     #[tokio::test]

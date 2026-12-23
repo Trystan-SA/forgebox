@@ -93,6 +93,24 @@ async fn the_network_is_closed_except_for_the_allowed_domains() {
     assert!(!other.success, "{}", other.output);
 }
 
+#[rstest]
+#[case::by_name("https://example.com")]
+#[case::by_address("http://93.184.216.34")]
+#[case::over_ipv6("http://[2606:4700:4700::1111]")]
+#[tokio::test]
+async fn a_blocked_connection_is_refused_at_once(#[case] url: &str) {
+    let (container, id) = sandbox(&[]).await;
+    let out = container
+        .exec(
+            &id,
+            &format!("curl -sS -g -m 30 -o /dev/null '{url}'; echo $?"),
+        )
+        .await
+        .unwrap();
+    container.destroy(&id).await.unwrap();
+    assert_eq!(out.output.lines().last(), Some("7"), "{}", out.output);
+}
+
 #[tokio::test]
 async fn a_working_copy_is_copied_in_and_owned_by_the_user() {
     let (container, id) = sandbox(&[]).await;

@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use chrono::{SubsecRound, Utc};
 use fb_storage::{
-    Factory, FactoryStore, Given, Harness, Line, LineKind, Move, Note, PgStore, Place, Progress,
-    Project, ProjectStore, RecordKind, RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun,
-    UnitRuns, UnitState, UnitStore,
+    Factory, FactoryStore, Given, Harness, Line, LineAnswer, LineKind, Move, Note, PgStore, Place,
+    Progress, Project, ProjectStore, RecordKind, RunEnd, RunStatus, Signal, Then, Unit,
+    UnitJournal, UnitRun, UnitRuns, UnitState, UnitStore,
 };
 use fb_workbench::Meter;
 use tokio::sync::Mutex;
@@ -379,6 +379,12 @@ async fn a_replayed_run_is_claimed_with_what_it_was_given() {
     let given = Given {
         answer: "Plan".into(),
         changes: "diff --git a/x b/x\n".into(),
+        origin: "line-a".into(),
+        answers: vec![LineAnswer {
+            line_id: "line-a".into(),
+            line_name: "Coder".into(),
+            text: "Done".into(),
+        }],
     };
     s.keep_given(&run.id, &given).await.unwrap();
     let busy = s.replay_unit(&unit.id, "ana", &run.id).await.unwrap();
@@ -487,6 +493,7 @@ async fn listed_runs_do_not_carry_what_they_were_given() {
     let given = Given {
         answer: "Plan".into(),
         changes: "eA==".into(),
+        ..Given::default()
     };
     s.keep_given(&run.id, &given).await.unwrap();
 

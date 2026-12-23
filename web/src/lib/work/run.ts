@@ -31,6 +31,23 @@ export function costLabel(run: UnitRun): string | null {
 	return `$${run.cost_usd.toFixed(2)}`;
 }
 
+export function costExplanation(run: UnitRun): { note: string; rows: { label: string; value: string }[] } | null {
+	if (costLabel(run) === null) return null;
+	const counts = [
+		['Input', run.input_tokens],
+		['Cache write', run.cache_write_tokens],
+		['Cache read', run.cache_read_tokens],
+		['Output', run.output_tokens]
+	] as const;
+	return {
+		note:
+			run.cost_usd === null
+				? 'Claude Code reports the cost only when a run ends, and this run did not report one. Tokens seen:'
+				: 'Claude Code computes it from these tokens at the list price of each model. A subscription is not billed this amount.',
+		rows: counts.map(([label, count]) => ({ label, value: count.toLocaleString('en-US') }))
+	};
+}
+
 export function contextShare(run: UnitRun): number | null {
 	if (!run.context_window) return null;
 	return Math.min(100, Math.round((run.context_tokens / run.context_window) * 100));
@@ -62,7 +79,7 @@ export function atBottom(box: { scrollTop: number; clientHeight: number; scrollH
 
 export function journalMoved(before: UnitRun[], after: UnitRun[]): boolean {
 	const mark = (runs: UnitRun[]) =>
-		runs.map((r) => [r.id, r.status, r.paused, r.activity, r.turns, r.tool_calls].join('|')).join();
+		runs.map((r) => [r.id, r.status, r.paused, r.activity, r.turns, r.tool_calls, r.output_tokens].join('|')).join();
 	return mark(before) !== mark(after);
 }
 

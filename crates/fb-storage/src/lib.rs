@@ -51,7 +51,7 @@ pub use journal::{
 };
 #[cfg(feature = "mocks")]
 pub use journal::{MockApprovalStore, MockJournalStore, MockTaskQueue};
-pub use links::{LinkError, check_links};
+pub use links::{LinkError, chain_order, check_links, leading_to};
 pub use migrate::MIGRATIONS;
 #[cfg(feature = "mocks")]
 pub use project::MockProjectStore;
@@ -73,11 +73,13 @@ pub use store::{MAX_CONNECTION_LIFETIME, MAX_CONNECTIONS, MIN_CONNECTIONS, PgSto
 pub use unit_journal::MockUnitJournal;
 pub use unit_journal::{
     AttachmentInfo, Kind as RecordKind, MAX_TEXT as MAX_RECORD_TEXT, Note, Record as UnitRecord,
-    TextError, UnitJournal, check_text as check_record_text,
+    TextError, UnitJournal, Usage, check_text as check_record_text,
 };
 #[cfg(feature = "mocks")]
 pub use unit_run::MockUnitRuns;
-pub use unit_run::{Given, Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns};
+pub use unit_run::{
+    Given, LineAnswer, Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns,
+};
 pub use work::{
     Direction, Edit, Entry, EntryError, EntryKind, Exit, ExitError, ExitKind, Factory,
     FactoryStore, FeedError, Handoff, Harness, HarnessInfo, Line, LineError, LineKind, Model, Move,

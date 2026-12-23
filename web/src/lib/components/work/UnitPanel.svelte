@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CostFigure from '#lib/components/work/CostFigure.svelte';
 	import { tick } from 'svelte';
 	import type { Factory, Unit, UnitRun } from '#lib/api/types';
 	import { listRuns, pauseRun } from '#lib/api/client';
@@ -229,7 +230,7 @@
 					</dd>
 				</div>
 				{#if cost}
-					<div><dt>Cost</dt><dd>{cost}</dd></div>
+					<div><dt>Cost</dt><dd><CostFigure run={latest} /></dd></div>
 				{/if}
 				{#if earlier.length > 0}
 					<div>

@@ -1,17 +1,19 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use fb_storage::{
-    FactoryStore, Given, Harness, Line, LineKind, MAX_RECORD_TEXT, Note, Progress, ProjectStore,
-    RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
+    FactoryStore, Given, Harness, Line, LineAnswer, LineKind, MAX_RECORD_TEXT, Note, Progress,
+    ProjectStore, RunEnd, RunStatus, Signal, Then, Unit, UnitJournal, UnitRun, UnitRuns, UnitStore,
+    Usage, chain_order, leading_to,
 };
 use fb_workbench::{
     Agent, CLAUDE_TOKEN_VARIABLE, Checked, Checkout, ClaudeTokens, Connections, Entry, Plan,
-    Sandbox, SandboxSpec, Token, Transcript, Verdict, headless_command, reason,
+    Sandbox, SandboxSpec, Token, Tokens, Transcript, Verdict, headless_command, reason,
 };
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
@@ -44,7 +46,6 @@ const NO_CLAUDE: &str =
 const REDACTED: &str = "[Claude token]";
 const LOST: &str = "the worker running it was lost";
 const LAST_LINE: &str = "The last line has finished";
-const SEVERAL: &str = "Several lines follow, which cannot run together yet";
 const STOPPING: &str = "ForgeBox stopped while the run was running";
 const MARK_BASE: &str = "cp .git/index .git/forgebox-index && export GIT_INDEX_FILE=.git/forgebox-index \
     && git add -A . && tree=$(git write-tree) \
@@ -60,22 +61,38 @@ fn runnable(line: &Line) -> bool {
     line.kind == LineKind::Agent && line.harness == Some(Harness::ClaudeCode)
 }
 
-fn after(lines: &[Line], line_id: &str) -> Then {
-    let next = lines
+fn after(lines: &[Line], origin: &str, line_id: &str) -> Then {
+    let order = chain_order(lines, origin);
+    let next = order
         .iter()
-        .find(|line| line.automation_id == line_id)
-        .map_or(&[][..], |line| &line.next);
+        .position(|id| *id == line_id)
+        .and_then(|at| order.get(at + 1))
+        .and_then(|next| lines.iter().find(|line| line.automation_id == *next));
     match next {
-        [] => Then::Wait(LAST_LINE.into()),
-        [one] => match lines.iter().find(|line| &line.automation_id == one) {
-            Some(line) if runnable(line) => Then::Run(one.clone()),
-            Some(line) => Then::MoveAndWait(
-                one.clone(),
-                format!("The line {} cannot run yet", line.name),
-            ),
-            None => Then::Wait(LAST_LINE.into()),
-        },
-        _ => Then::Wait(SEVERAL.into()),
+        Some(line) if runnable(line) => Then::Run(line.automation_id.clone()),
+        Some(line) => Then::MoveAndWait(
+            line.automation_id.clone(),
+            format!("The line {} cannot run yet", line.name),
+        ),
+        None => Then::Wait(LAST_LINE.into()),
+    }
+}
+
+fn carried(lines: &[Line], line_id: &str, answers: &[LineAnswer]) -> String {
+    let given: Vec<&LineAnswer> = leading_to(lines, line_id)
+        .filter_map(|line| {
+            answers
+                .iter()
+                .find(|answer| answer.line_id == line.automation_id)
+        })
+        .collect();
+    match given[..] {
+        [one] => one.text.clone(),
+        _ => given
+            .iter()
+            .map(|answer| format!("### {}\n{}", answer.line_name, answer.text))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
     }
 }
 
@@ -138,7 +155,8 @@ struct Job {
 #[derive(Default)]
 struct Chain {
     sandbox: Option<String>,
-    previous: String,
+    origin: String,
+    answers: Vec<LineAnswer>,
 }
 
 enum End {
@@ -207,8 +225,15 @@ impl Executor {
             let meter = seen.borrow().meter.clone();
             let (status, error, then) = match end {
                 End::Answered(job, answer) => {
-                    chain.previous = answer;
-                    let then = after(&job.lines, &run.line_id);
+                    chain
+                        .answers
+                        .retain(|kept| kept.line_id != job.line.automation_id);
+                    chain.answers.push(LineAnswer {
+                        line_id: job.line.automation_id.clone(),
+                        line_name: job.line.name.clone(),
+                        text: storable(&answer),
+                    });
+                    let then = after(&job.lines, &chain.origin, &run.line_id);
                     (RunStatus::Succeeded, String::new(), then)
                 }
                 End::Unwanted => (RunStatus::Stopped, String::new(), Then::Nothing),
@@ -304,10 +329,23 @@ impl Executor {
             .ok_or("no GitHub connection: connect GitHub in Settings, under GitHub")?;
         let secrets = [token.expose(), job.claude.expose()];
         let clean = |text: String| reason(&text, &secrets);
+        let starting = chain.sandbox.is_none();
+        if starting {
+            chain.origin = if run.given.origin.is_empty() {
+                run.line_id.clone()
+            } else {
+                run.given.origin.clone()
+            };
+            chain.answers.clone_from(&run.given.answers);
+        }
+        let previous = if starting && run.given.answers.is_empty() {
+            run.given.answer.clone()
+        } else {
+            carried(&job.lines, &run.line_id, &chain.answers)
+        };
         let sandbox = match &chain.sandbox {
             Some(sandbox) => sandbox.clone(),
             None => {
-                chain.previous.clone_from(&run.given.answer);
                 let sandbox = self
                     .prepare(&job, &token, chain, progress)
                     .await
@@ -318,11 +356,11 @@ impl Executor {
                 sandbox
             }
         };
-        self.keep(run, &job, &sandbox, &chain.previous)
+        self.keep(run, &job, &sandbox, chain, &previous)
             .await
             .map_err(clean)?;
         let answer = self
-            .converse(&job, &sandbox, &chain.previous, progress)
+            .converse(&job, &sandbox, &previous, progress)
             .await
             .map_err(clean)?;
         drop(gate.lock().await);
@@ -464,6 +502,7 @@ impl Executor {
         run: &UnitRun,
         job: &Job,
         sandbox: &str,
+        chain: &Chain,
         previous: &str,
     ) -> Result<(), String> {
         let diff = self
@@ -478,6 +517,8 @@ impl Executor {
         let given = Given {
             answer: clean(previous),
             changes: without_secret(&diff.output, job.claude.expose())?,
+            origin: chain.origin.clone(),
+            answers: chain.answers.clone(),
         };
         self.runs
             .keep_given(&run.id, &given)
@@ -511,6 +552,7 @@ impl Executor {
             .map_err(text)?;
         progress.send_modify(|p| p.agent_working = true);
         let mut transcript = Transcript::default();
+        let mut opened: HashMap<String, String> = HashMap::new();
         while let Some(line) = lines.next_line().await.map_err(text)? {
             for entry in transcript.read(&line) {
                 let (note, body) = match entry {
@@ -521,8 +563,19 @@ impl Executor {
                     Entry::Message(body) => (Note::Output, body),
                     Entry::Action(body) => (Note::Action, body),
                     Entry::Result(body) => (Note::Result, body),
+                    Entry::Spent { response, tokens } => {
+                        if let Some(record) = opened.remove(&response) {
+                            self.meter(&record, tokens).await?;
+                        }
+                        continue;
+                    }
                 };
-                self.record(job, note, &body).await?;
+                let written = self.record(job, note, &body).await?;
+                if let Some(record) = written
+                    && !transcript.response.is_empty()
+                {
+                    opened.entry(transcript.response.clone()).or_insert(record);
+                }
             }
             progress.send_modify(|p| {
                 if !transcript.model.is_empty() {
@@ -548,12 +601,25 @@ impl Executor {
         }
     }
 
-    async fn record(&self, job: &Job, note: Note, text: &str) -> Result<(), String> {
+    async fn meter(&self, record: &str, tokens: Tokens) -> Result<(), String> {
+        let usage = Usage {
+            input_tokens: tokens.input,
+            cache_read_tokens: tokens.cache_read,
+            cache_write_tokens: tokens.cache_write,
+            output_tokens: tokens.output,
+        };
+        self.journal
+            .meter_record(record, usage)
+            .await
+            .map_err(said("writing the journal failed"))
+    }
+
+    async fn record(&self, job: &Job, note: Note, text: &str) -> Result<Option<String>, String> {
         let text = text.replace(job.claude.expose(), REDACTED);
         self.journal
             .note_unit(&job.unit.id, &job.line.name, note, &bounded(&text))
             .await
-            .map(drop)
+            .map(|written| written.map(|record| record.id))
             .map_err(said("writing the journal failed"))
     }
 }
@@ -577,6 +643,7 @@ mod tests {
     #[derive(Default)]
     struct Seen {
         notes: Vec<(Note, String)>,
+        metered: Vec<(String, Usage)>,
         ends: Vec<(String, RunStatus, String, Option<f64>)>,
         states: Vec<(UnitState, String)>,
         prompts: Vec<String>,
@@ -647,6 +714,7 @@ mod tests {
         claude: bool,
         given: Given,
         applies: bool,
+        first: Option<UnitRun>,
     }
 
     impl Default for World {
@@ -659,6 +727,7 @@ mod tests {
                 claude: true,
                 given: Given::default(),
                 applies: true,
+                first: None,
             }
         }
     }
@@ -675,12 +744,11 @@ mod tests {
         let mut runs = MockUnitRuns::new();
         let first = UnitRun {
             given: world.given.clone(),
-            ..run("r1", "a")
+            ..world.first.clone().unwrap_or_else(|| run("r1", "a"))
         };
-        let claims = Arc::new(Mutex::new(vec![run("r2", "b"), first]));
-        let due = claims.clone();
+        let due = Mutex::new(Some(first));
         runs.expect_claim_run()
-            .returning(move |_| Ok(due.lock().unwrap().pop()));
+            .returning(move |_| Ok(due.lock().unwrap().take()));
         let wanted = world.wanted;
         runs.expect_report_run().returning(move |_, _| {
             Ok(if wanted {
@@ -711,7 +779,8 @@ mod tests {
                 Then::Nothing => {}
                 Then::Run(line) => {
                     seen.moved.push(line.clone());
-                    return Ok(claims.lock().unwrap().pop());
+                    let id = format!("r{}", seen.moved.len() + 1);
+                    return Ok(Some(run(&id, line)));
                 }
                 Then::MoveAndWait(line, reason) => {
                     seen.moved.push(line.clone());
@@ -732,9 +801,17 @@ mod tests {
                 if fails {
                     return Err(fb_storage::Error::NotFound("unit"));
                 }
-                s.lock().unwrap().notes.push((note, text.into()));
-                Ok(None)
+                let mut seen = s.lock().unwrap();
+                seen.notes.push((note, text.into()));
+                let mut record = fb_storage::UnitRecord::about(&unit(), note.kind(), "a", text);
+                record.id = format!("record-{}", seen.notes.len());
+                Ok(Some(record))
             });
+        let s = seen.clone();
+        journal.expect_meter_record().returning(move |id, usage| {
+            s.lock().unwrap().metered.push((id.into(), usage));
+            Ok(())
+        });
         let mut units = MockUnitStore::new();
         units.expect_get_unit().returning(|_| Ok(Some(unit())));
         let mut factories = MockFactoryStore::new();
@@ -917,6 +994,7 @@ mod tests {
         let given = Given {
             answer: "Plan".into(),
             changes: "diff --git a/x b/x".into(),
+            ..Given::default()
         };
         let seen = ran(World {
             given: given.clone(),
@@ -953,8 +1031,8 @@ mod tests {
     async fn changes_that_no_longer_apply_stall_the_unit() {
         let seen = ran(World {
             given: Given {
-                answer: String::new(),
                 changes: "diff".into(),
+                ..Given::default()
             },
             applies: false,
             ..World::default()
@@ -1271,6 +1349,66 @@ mod tests {
         assert_eq!((seen.created, seen.destroyed), (1, 1));
     }
 
+    fn fork() -> Vec<Line> {
+        vec![
+            line("a", &["b", "c"]),
+            line("b", &["d"]),
+            line("c", &["d"]),
+            line("d", &[]),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_fork_runs_each_branch_then_the_join_with_their_answers() {
+        let seen = ran(World {
+            lines: fork(),
+            ..World::default()
+        })
+        .await;
+        assert_eq!(seen.moved, ["b", "c", "d"]);
+        let from_a = "## Request\nMake it dark\n\n## Answer of the previous line\nDone";
+        assert_eq!(seen.prompts[1], format!("Instruction of b\n\n{from_a}"));
+        assert_eq!(seen.prompts[2], format!("Instruction of c\n\n{from_a}"));
+        assert_eq!(
+            seen.prompts[3],
+            "Instruction of d\n\n## Request\nMake it dark\n\n## Answer of the previous line\n### b\nDone\n\n### c\nDone"
+        );
+        assert_eq!(seen.states[0].1, "The last line has finished");
+        assert_eq!((seen.created, seen.destroyed), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_replayed_run_goes_on_with_the_rest_of_its_chain() {
+        let answered = |id: &str| LineAnswer {
+            line_id: id.into(),
+            line_name: id.into(),
+            text: format!("{id} said"),
+        };
+        let replayed = UnitRun {
+            line_id: "c".into(),
+            ..run("r1", "c")
+        };
+        let seen = ran(World {
+            lines: fork(),
+            first: Some(replayed),
+            given: Given {
+                origin: "a".into(),
+                answers: vec![answered("a"), answered("b")],
+                ..Given::default()
+            },
+            ..World::default()
+        })
+        .await;
+        assert_eq!(seen.moved, ["d"]);
+        assert!(seen.prompts[0].ends_with("\na said"), "{}", seen.prompts[0]);
+        assert!(
+            seen.prompts[1].ends_with("### b\nb said\n\n### c\nDone"),
+            "{}",
+            seen.prompts[1]
+        );
+        assert_eq!(seen.kept[1].1.origin, "a");
+    }
+
     #[tokio::test]
     async fn a_run_no_longer_wanted_stops_and_leaves_the_unit_alone() {
         let seen = ran(World {
@@ -1291,10 +1429,10 @@ mod tests {
     )]
     #[case(
         vec![line("a", &["b", "c"]), line("b", &[]), line("c", &[])],
-        Then::Wait("Several lines follow, which cannot run together yet".into())
+        Then::Run("b".into())
     )]
     fn where_a_unit_goes_after_a_line(#[case] lines: Vec<Line>, #[case] expected: Then) {
-        assert_eq!(after(&lines, "a"), expected);
+        assert_eq!(after(&lines, "a", "a"), expected);
     }
 
     #[rstest]
@@ -1418,6 +1556,32 @@ mod tests {
             seen.notes.contains(&(Note::Result, "two files".to_owned())),
             "{:?}",
             seen.notes
+        );
+    }
+
+    #[tokio::test]
+    async fn the_usage_of_a_response_goes_to_its_first_record() {
+        let start =
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}"#;
+        let thought = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"Hmm"}]}}"#;
+        let action = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#;
+        let end = r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"input_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4,"output_tokens":5}}}"#;
+        let seen = ran(World {
+            output: vec![start, thought, action, end, ANSWER],
+            ..World::default()
+        })
+        .await;
+        assert_eq!(
+            seen.metered,
+            [(
+                "record-2".to_owned(),
+                Usage {
+                    input_tokens: 2,
+                    cache_read_tokens: 3,
+                    cache_write_tokens: 4,
+                    output_tokens: 5
+                }
+            )]
         );
     }
 

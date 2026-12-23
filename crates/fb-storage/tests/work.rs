@@ -1358,6 +1358,32 @@ async fn a_note_needs_a_unit_in_a_factory_and_a_text_kept_whole() {
 }
 
 #[tokio::test]
+async fn a_record_keeps_the_usage_of_the_response_it_starts() {
+    let s = store().await;
+    let factory = factory(&s, &["Review"]).await;
+    let unit = sent(&s, "ana", &factory).await;
+    let noted = s
+        .note_unit(&unit.id, "Review", Note::Thought, "hm")
+        .await
+        .unwrap()
+        .unwrap();
+    let usage = fb_storage::Usage {
+        input_tokens: 2,
+        cache_read_tokens: 3,
+        cache_write_tokens: 4,
+        output_tokens: 5,
+    };
+
+    s.meter_record(&noted.id, usage).await.unwrap();
+
+    let kept = s.list_journal(&unit.id).await.unwrap();
+    assert_eq!(kept.last().unwrap().usage, Some(usage));
+    assert!(kept[..kept.len() - 1].iter().all(|r| r.usage.is_none()));
+    assert!(s.meter_record(&noted.id, usage).await.is_err());
+    assert!(s.meter_record(&id("missing"), usage).await.is_err());
+}
+
+#[tokio::test]
 async fn a_received_request_is_a_unit_in_the_line_and_its_first_record() {
     let s = store().await;
     let factory = factory(&s, &["Triage"]).await;

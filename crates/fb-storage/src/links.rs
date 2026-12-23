@@ -37,6 +37,38 @@ pub fn check_links(lines: &[Line]) -> Result<(), LinkError> {
     acyclic(lines)
 }
 
+#[must_use]
+pub fn chain_order<'a>(lines: &'a [Line], origin: &str) -> Vec<&'a str> {
+    let mut reached: HashSet<&str> = HashSet::new();
+    let mut open = vec![origin];
+    while let Some(id) = open.pop() {
+        if let Some(line) = lines.iter().find(|l| l.automation_id == id)
+            && reached.insert(line.automation_id.as_str())
+        {
+            open.extend(line.next.iter().map(String::as_str));
+        }
+    }
+    let mut order: Vec<&str> = Vec::new();
+    while let Some(free) = lines.iter().find(|line| {
+        let id = line.automation_id.as_str();
+        reached.contains(id)
+            && !order.contains(&id)
+            && leading_to(lines, id).all(|before| {
+                !reached.contains(before.automation_id.as_str())
+                    || order.contains(&before.automation_id.as_str())
+            })
+    }) {
+        order.push(&free.automation_id);
+    }
+    order
+}
+
+pub fn leading_to<'a>(lines: &'a [Line], id: &'a str) -> impl Iterator<Item = &'a Line> {
+    lines
+        .iter()
+        .filter(move |line| line.next.iter().any(|next| next == id))
+}
+
 fn acyclic(lines: &[Line]) -> Result<(), LinkError> {
     let next: HashMap<&str, Vec<&str>> = lines
         .iter()
@@ -138,5 +170,33 @@ mod tests {
     )]
     fn checks_the_links(#[case] lines: Vec<Line>, #[case] expected: Result<(), LinkError>) {
         assert_eq!(check_links(&lines), expected);
+    }
+
+    fn graph(links: &[(&str, &[&str])]) -> Vec<Line> {
+        links
+            .iter()
+            .map(|(id, next)| Line {
+                next: next.iter().map(|n| (*n).to_owned()).collect(),
+                ..Line::workflow(id, id)
+            })
+            .collect()
+    }
+
+    #[rstest::rstest]
+    #[case::from_the_start("code", &["code", "review", "security", "qa"])]
+    #[case::from_a_branch("security", &["security", "qa"])]
+    #[case::from_the_end("qa", &["qa"])]
+    #[case::from_nowhere("gone", &[])]
+    fn a_chain_runs_each_line_after_those_that_lead_to_it(
+        #[case] origin: &str,
+        #[case] expected: &[&str],
+    ) {
+        let lines = graph(&[
+            ("qa", &[]),
+            ("code", &["security", "review"]),
+            ("review", &["qa"]),
+            ("security", &["qa"]),
+        ]);
+        assert_eq!(chain_order(&lines, origin), expected);
     }
 }

@@ -31,6 +31,7 @@ function record(patch: Partial<UnitRecord>): UnitRecord {
 		from_state: '',
 		to_state: '',
 		text: '',
+		usage: null,
 		...patch
 	};
 }
@@ -64,7 +65,10 @@ const source = {
 	factories,
 	runs: [run],
 	records: [
-		record({ text: 'It fails.' }),
+		record({
+			text: 'It fails.',
+			usage: { input_tokens: 11, cache_read_tokens: 13, cache_write_tokens: 14, output_tokens: 12 }
+		}),
 		record({ at: '2026-12-23T10:00:09Z', kind: 'action', actor: 'Coder', text: 'Bash: ls' }),
 		record({
 			at: '2026-12-23T10:00:10Z',
@@ -79,6 +83,10 @@ const source = {
 
 describe('exportReport', () => {
 	const report = exportReport(source);
+
+	it('writes what a response spent under its first record', () => {
+		expect(report).toContain('- Tokens: 11 input, 12 output, 13 cache read, 14 cache write');
+	});
 
 	it.each([
 		'# Fix the login: état!',

@@ -29,4 +29,4 @@ pub use port::{
 pub use port::{MockCheckout, MockConnections, MockLines, MockSandbox, MockTerminal};
 pub use reason::{SANDBOX_STOPPED, reason};
 pub use state::{Event, State, Step, next};
-pub use transcript::{Entry, Meter, Transcript, Verdict, headless_command};
+pub use transcript::{Entry, Meter, Tokens, Transcript, Verdict, headless_command};

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Factory, Unit, UnitRun } from '#lib/api/types';
 	import { listRuns, pauseRun } from '#lib/api/client';
+	import CostFigure from '#lib/components/work/CostFigure.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
 	import UnitJournal from '#lib/components/work/UnitJournal.svelte';
@@ -236,7 +237,7 @@
 						<div><dt>Turns</dt><dd>{shown.turns}</dd></div>
 						<div><dt>Tool calls</dt><dd>{shown.tool_calls}</dd></div>
 						<div><dt>Tokens</dt><dd>{tokensLabel(runTokens(shown))}</dd></div>
-						{#if cost}<div><dt>Cost</dt><dd>{cost}</dd></div>{/if}
+						{#if cost}<div><dt>Cost</dt><dd><CostFigure run={shown} /></dd></div>{/if}
 						{#if shown.context_tokens}<div><dt>Context</dt><dd>{contextLabel(shown)}</dd></div>{/if}
 					</dl>
 					<div class="history__actions">

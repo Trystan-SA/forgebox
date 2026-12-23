@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use fb_workbench::Meter;
+use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
@@ -8,23 +9,39 @@ use crate::error::{Error, Result};
 use crate::rows::{get, opt_time, trusted};
 use crate::store::PgStore;
 use crate::unit_journal_pg::{advance_on, transition_on};
-use crate::unit_run::{Given, Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns};
+use crate::unit_run::{
+    Given, LineAnswer, Progress, RunEnd, RunStatus, Signal, Then, UnitRun, UnitRuns,
+};
 use crate::work::UnitState;
 
 const RUN_COLUMNS: &str = "id, unit_id, factory_id, line_id, line_name, model, status, activity, \
     sandbox_id, turns, tool_calls, paused, input_tokens, cache_read_tokens, cache_write_tokens, \
     output_tokens, context_tokens, context_window, cost_usd, error, started_at, ended_at, \
-    given_answer, given_changes";
+    given_answer, given_changes, given_chain";
 
 fn listed_columns() -> String {
     RUN_COLUMNS.replace(
-        "given_answer, given_changes",
-        "'' AS given_answer, '' AS given_changes",
+        "given_answer, given_changes, given_chain",
+        "'' AS given_answer, '' AS given_changes, '' AS given_chain",
     )
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct StoredChain {
+    origin: String,
+    answers: Vec<LineAnswer>,
+}
+
+fn stored_chain(raw: &str) -> Result<StoredChain> {
+    if raw.is_empty() {
+        return Ok(StoredChain::default());
+    }
+    serde_json::from_str(raw).map_err(|err| Error::data("run chain", err.to_string()))
 }
 
 fn run(row: &PgRow) -> Result<UnitRun> {
     const C: &str = "scan run";
+    let chain = stored_chain(&get::<String>(row, "given_chain", C)?)?;
     Ok(UnitRun {
         id: get(row, "id", C)?,
         unit_id: get(row, "unit_id", C)?,
@@ -39,6 +56,8 @@ fn run(row: &PgRow) -> Result<UnitRun> {
         given: Given {
             answer: get(row, "given_answer", C)?,
             changes: get(row, "given_changes", C)?,
+            origin: chain.origin,
+            answers: chain.answers,
         },
         meter: Meter {
             turns: get(row, "turns", C)?,
@@ -65,10 +84,12 @@ const ARRIVAL: &str = "SELECT COALESCE(MAX(j.seq), 0) AS arrival FROM unit_journ
 async fn claim_on(conn: &mut PgConnection, unit_id: Option<&str>) -> Result<Option<UnitRun>> {
     let sql = format!(
         "INSERT INTO unit_runs (id, unit_id, factory_id, line_id, line_name, model, arrival,
-                                status, started_at, reported_at, given_answer, given_changes)
+                                status, started_at, reported_at, given_answer, given_changes,
+                                given_chain)
          SELECT $1, u.id, u.factory_id, u.line_id, l.name, l.model, a.arrival,
                 'running', NOW(), NOW(),
-                COALESCE(src.given_answer, ''), COALESCE(src.given_changes, '')
+                COALESCE(src.given_answer, ''), COALESCE(src.given_changes, ''),
+                COALESCE(src.given_chain, '')
          FROM units_of_work u
          JOIN factory_lines l
            ON l.factory_id = u.factory_id AND l.automation_id = u.line_id
@@ -171,13 +192,22 @@ impl UnitRuns for PgStore {
     }
 
     async fn keep_given(&self, id: &str, given: &Given) -> Result<()> {
-        sqlx::query("UPDATE unit_runs SET given_answer = $2, given_changes = $3 WHERE id = $1")
-            .bind(id)
-            .bind(&given.answer)
-            .bind(&given.changes)
-            .execute(&self.pool)
-            .await
-            .map_err(Error::query("keep what a run was given"))?;
+        let chain = serde_json::to_string(&StoredChain {
+            origin: given.origin.clone(),
+            answers: given.answers.clone(),
+        })
+        .map_err(|err| Error::data("run chain", err.to_string()))?;
+        sqlx::query(
+            "UPDATE unit_runs SET given_answer = $2, given_changes = $3, given_chain = $4
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(&given.answer)
+        .bind(&given.changes)
+        .bind(chain)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::query("keep what a run was given"))?;
         Ok(())
     }
 

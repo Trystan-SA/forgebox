@@ -321,6 +321,13 @@ export type RecordKind =
 	| 'action'
 	| 'result';
 
+export interface Usage {
+	input_tokens: number;
+	cache_read_tokens: number;
+	cache_write_tokens: number;
+	output_tokens: number;
+}
+
 export type RunStatus = 'running' | 'succeeded' | 'failed' | 'stopped';
 
 export interface UnitRun {
@@ -360,6 +367,7 @@ export interface UnitRecord {
 	from_state: UnitState;
 	to_state: UnitState;
 	text: string;
+	usage: Usage | null;
 }
 
 export interface CreateUnitRequest {

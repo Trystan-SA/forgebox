@@ -26,6 +26,7 @@ function record(patch: Partial<UnitRecord>): UnitRecord {
 		from_state: '',
 		to_state: '',
 		text: '',
+		usage: null,
 		...patch
 	};
 }
@@ -228,5 +229,42 @@ describe('a prompt and a setup', () => {
 		['output', 'x'.repeat(401), true]
 	] as const)('folds a %s', (kind, text, folded) => {
 		expect(isFolded(kind, text)).toBe(folded);
+	});
+});
+
+describe('what a step cost', () => {
+	const at = (s: number) => `2026-12-23T10:00:${String(s).padStart(2, '0')}Z`;
+	const of = (...list: [RecordKind, number, Partial<UnitRecord>?][]) =>
+		rows(list.map(([kind, s, patch], i) => record({ id: `r${i}`, kind, at: at(s), text: 'x', ...patch })), []);
+
+	it.each([
+		['thought', '7 s'],
+		['output', '7 s'],
+		['setup', '7 s'],
+		['state', ''],
+		['prompt', '']
+	] as const)('times a %s from the record before: %j', (kind, took) => {
+		expect(of(['moved', 0], [kind, 7])[1].took).toBe(took);
+	});
+
+	it('times from a result that was joined to its action', () => {
+		const items = of(['action', 0], ['result', 4], ['thought', 9]);
+		expect(items[1].took).toBe('5 s');
+	});
+
+	it('has no time for the first record', () => {
+		expect(of(['thought', 3])[0].took).toBe('');
+	});
+
+	it('writes the tokens of a response and where they went', () => {
+		const usage = { input_tokens: 2, cache_read_tokens: 23_735, cache_write_tokens: 146, output_tokens: 109 };
+		expect(of(['thought', 0, { usage }])[0].tokens).toEqual({
+			label: '24k tokens',
+			detail: '2 input, 109 output, 23735 cache read, 146 cache write'
+		});
+	});
+
+	it('writes none when the record has no usage', () => {
+		expect(of(['thought', 0, { usage: null }])[0].tokens).toBeNull();
 	});
 });

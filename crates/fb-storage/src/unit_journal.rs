@@ -129,6 +129,14 @@ fn state_or_empty<S: Serializer>(
     serializer.serialize_str(state.map_or("", UnitState::as_str))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub input_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub output_tokens: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Record {
     pub id: String,
@@ -145,6 +153,7 @@ pub struct Record {
     #[serde(serialize_with = "state_or_empty")]
     pub to_state: Option<UnitState>,
     pub text: String,
+    pub usage: Option<Usage>,
 }
 
 impl Record {
@@ -163,6 +172,7 @@ impl Record {
             from_state: None,
             to_state: unit.state,
             text: text.to_owned(),
+            usage: None,
         }
     }
 }
@@ -211,6 +221,8 @@ pub trait UnitJournal: Send + Sync {
         note: Note,
         text: &str,
     ) -> Result<Option<Record>>;
+
+    async fn meter_record(&self, record_id: &str, usage: Usage) -> Result<()>;
 }
 
 #[cfg(test)]

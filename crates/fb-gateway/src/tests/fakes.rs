@@ -22,7 +22,7 @@ use fb_storage::{
     Factory, FactoryStore, GitHubApp, GitHubAppStore, GitHubConnection, GitHubConnectionStore,
     Handoff, Kept, Line, Move, Note, Place, Project, ProjectCommand, ProjectStore, RecordKind,
     Removal, Revision, Rewrite, Saved, Scope, Shift, SignIn, SignInStore, Skill, SkillRef,
-    SkillStore, SkillUse, Unit, UnitFilter, UnitJournal, UnitRecord, UnitState, UnitStore,
+    SkillStore, SkillUse, Unit, UnitFilter, UnitJournal, UnitRecord, UnitState, UnitStore, Usage,
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -1975,5 +1975,17 @@ impl UnitJournal for MemWork {
         let record = UnitRecord::about(&unit, note.kind(), actor, text);
         st.records.push(record.clone());
         Ok(Some(record))
+    }
+
+    async fn meter_record(&self, record_id: &str, usage: Usage) -> fb_storage::Result<()> {
+        self.check()?;
+        let mut st = self.lock();
+        let record = st
+            .records
+            .iter_mut()
+            .find(|r| r.id == record_id)
+            .ok_or(fb_storage::Error::NotFound("journal record"))?;
+        record.usage = Some(usage);
+        Ok(())
     }
 }

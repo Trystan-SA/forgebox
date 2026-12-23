@@ -149,12 +149,16 @@
 						title={records ? elapsed(records[0].at, row.record.at) : ''}>{row.time}</time
 					>
 					<div class="record__body">
-						{#if (!row.action && row.record.kind !== 'output') || row.who}
+						{#if (!row.action && (row.record.kind !== 'output' || row.took || row.tokens)) || row.who}
 							<div class="record__head">
 								{#if !row.action && row.record.kind !== 'output'}
 									<span class="record__kind">{kindLabel(row.record.kind)}</span>
 								{/if}
 								{#if row.who}<span>{row.who}</span>{/if}
+								{#if !row.action}
+									{#if row.took}<span>{row.took}</span>{/if}
+									{#if row.tokens}<span title={row.tokens.detail}>{row.tokens.label}</span>{/if}
+								{/if}
 							</div>
 						{/if}
 						{#if row.action}
@@ -168,6 +172,7 @@
 									{:else if live && waiting(items, index)}
 										<span class="action__running">Running {spent(row.record.at, now)}</span>
 									{/if}
+									{#if row.tokens}<span class="action__outcome" title={row.tokens.detail}>{row.tokens.label}</span>{/if}
 								</summary>
 								{#if row.action.target}<pre class="record__text record__text--raw">{row.action.target}</pre>{/if}
 								{#if row.action.result}<pre class="record__text record__text--raw action__result">{row.action.result}</pre>{/if}
@@ -354,8 +359,9 @@
 
 		summary {
 			display: flex;
+			flex-wrap: wrap;
 			align-items: center;
-			gap: $space-2;
+			gap: 0 $space-2;
 			min-height: 1.75rem;
 			padding: 0 $space-2;
 			font-size: $text-xs;
@@ -373,7 +379,7 @@
 		&__tool { font-weight: $font-semibold; color: $neutral-900; }
 
 		&__target {
-			flex: 1 1 auto;
+			flex: 1 1 8rem;
 			min-width: 0;
 			font-family: $font-mono;
 			color: $neutral-700;

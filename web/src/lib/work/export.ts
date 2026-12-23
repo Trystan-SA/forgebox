@@ -1,4 +1,4 @@
-import type { Factory, Unit, UnitAttachment, UnitRecord, UnitRun } from '#lib/api/types';
+import type { Factory, Unit, UnitAttachment, UnitRecord, UnitRun, Usage } from '#lib/api/types';
 import { sizeLabel } from '#lib/work/form';
 import { detail, kindLabel } from '#lib/work/journal';
 import { costLabel, durationLabel, runStatusLabel } from '#lib/work/run';
@@ -32,6 +32,10 @@ function fields(entries: [string, string][]): string {
 		.join('\n');
 }
 
+function tokens(usage: Usage): string {
+	return `${usage.input_tokens} input, ${usage.output_tokens} output, ${usage.cache_read_tokens} cache read, ${usage.cache_write_tokens} cache write`;
+}
+
 function runSection(run: UnitRun, number: number, exportedAt: string): string[] {
 	return [
 		`### ${run.started_at} · Run ${number} · ${oneLine(run.line_name)} · ${runStatusLabel(run.status)}`,
@@ -42,10 +46,7 @@ function runSection(run: UnitRun, number: number, exportedAt: string): string[] 
 			['Duration', durationLabel(run, Date.parse(exportedAt))],
 			['Turns', String(run.turns)],
 			['Tool calls', String(run.tool_calls)],
-			[
-				'Tokens',
-				`${run.input_tokens} input, ${run.output_tokens} output, ${run.cache_read_tokens} cache read, ${run.cache_write_tokens} cache write`
-			],
+			['Tokens', tokens(run)],
 			['Context', `${run.context_tokens} of ${run.context_window || 'Unknown'}`],
 			['Cost', costLabel(run) ?? 'Unknown']
 		]),
@@ -58,7 +59,11 @@ function recordSection(record: UnitRecord, factories: Factory[]): string[] {
 		.filter(Boolean)
 		.map(oneLine)
 		.join(' · ');
-	return [`### ${head}`, ...(record.text ? [block(record.text)] : [])];
+	return [
+		`### ${head}`,
+		...(record.usage ? [fields([['Tokens', tokens(record.usage)]])] : []),
+		...(record.text ? [block(record.text)] : [])
+	];
 }
 
 function timeline({ runs, records, factories, exportedAt }: ExportSource): string[] {

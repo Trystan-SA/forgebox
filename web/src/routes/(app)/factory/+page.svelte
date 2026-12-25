@@ -847,14 +847,14 @@
 		gap: $space-2;
 		padding-left: $space-4;
 		padding-right: $space-5;
-		color: $neutral-0;
-		background: $primary-600;
+		color: $white;
+		background: $solid-primary-600;
 		border-radius: $radius-full;
 		box-shadow: $shadow-md;
 		transform: translateX(-50%);
 
 		svg { width: 1rem; height: 1rem; }
-		&:hover { background: $primary-700; }
+		&:hover { background: $solid-primary-700; }
 		&:focus-visible { outline: 2px solid $primary-500; outline-offset: 2px; }
 	}
 

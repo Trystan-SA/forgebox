@@ -25,7 +25,11 @@ SvelteKit auto-injects `_variables.scss` and `_mixins.scss` into all `<style lan
 
 ## Color Palette
 
-All colors use a numeric scale (50-900). Use semantic names, not hex values.
+All colors use a numeric scale (50-900). Use semantic names, not hex values. The dashboard has a light
+and a dark theme (`specs/21.0.0-design.md`, 21.3.0): the tokens change with it, so write transparency with
+`color-mix`, never `rgba`. On a surface that is dark in both themes use `$ink-*`; on a filled button, badge
+or chip use `$solid-*` with `$white`; behind a dialog use `$scrim`. The assignments below give the light
+values.
 
 | Role | Token Prefix | Primary Use |
 |------|-------------|-------------|

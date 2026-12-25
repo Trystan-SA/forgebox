@@ -194,12 +194,12 @@
 <style lang="scss">
 	$sb-expanded: $sidebar-width;
 	$sb-collapsed: 52px;
-	$sb-bg: $neutral-900;
+	$sb-bg: $ink-900;
 	$sb-hover: rgba(255, 255, 255, 0.06);
-	$sb-active: rgba($primary-400, 0.12);
+	$sb-active: color-mix(in srgb, #{$primary-400} 12%, transparent);
 	$sb-border: rgba(255, 255, 255, 0.07);
-	$sb-text: $neutral-400;
-	$sb-bright: $neutral-100;
+	$sb-text: $ink-400;
+	$sb-bright: $ink-100;
 	$sb-accent: $primary-400;
 	$sb-ease: cubic-bezier(0.4, 0, 0.2, 1);
 
@@ -209,6 +209,7 @@
 		width: $sb-expanded;
 		height: 100%;
 		background: $sb-bg;
+		border-right: 1px solid $sb-border;
 		overflow: hidden;
 		transition: width 0.22s $sb-ease;
 		flex-shrink: 0;
@@ -386,7 +387,7 @@
 			width: 1.75rem;
 			padding: 0;
 			color: #fff;
-			background: $primary-600;
+			background: $solid-primary-600;
 			border: 1px solid $primary-600;
 			border-radius: 0 $radius-md $radius-md 0;
 			cursor: pointer;
@@ -484,7 +485,7 @@
 
 			svg {
 				display: block;
-				filter: drop-shadow(0 0 4px rgba($warning-500, 0.45));
+				filter: drop-shadow(0 0 4px color-mix(in srgb, #{$warning-500} 45%, transparent));
 			}
 		}
 
@@ -496,7 +497,7 @@
 			height: 8px;
 			border-radius: 50%;
 			background: $warning-500;
-			box-shadow: 0 0 0 2px $sb-bg, 0 0 6px rgba($warning-500, 0.6);
+			box-shadow: 0 0 0 2px $sb-bg, 0 0 6px color-mix(in srgb, #{$warning-500} 60%, transparent);
 		}
 
 		&__link-name {
@@ -519,7 +520,7 @@
 			left: calc(100% + 10px);
 			top: 50%;
 			transform: translateY(-50%);
-			background: $neutral-800;
+			background: $ink-800;
 			color: $sb-bright;
 			font-size: $text-xs;
 			font-weight: $font-medium;
@@ -539,7 +540,7 @@
 				top: 50%;
 				transform: translateY(-50%);
 				border: 4px solid transparent;
-				border-right-color: $neutral-800;
+				border-right-color: $ink-800;
 			}
 
 			.sb__link:hover & {
@@ -588,7 +589,7 @@
 
 				.sb__sub-dot {
 					background: $sb-accent;
-					box-shadow: 0 0 0 2px rgba($primary-400, 0.2);
+					box-shadow: 0 0 0 2px color-mix(in srgb, #{$primary-400} 20%, transparent);
 				}
 			}
 		}

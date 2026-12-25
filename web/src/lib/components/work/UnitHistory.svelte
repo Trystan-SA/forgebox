@@ -628,13 +628,13 @@
 			height: 1.25rem;
 			font-size: $text-xs;
 			font-weight: $font-bold;
-			color: $neutral-0;
+			color: $white;
 			background: $neutral-500;
 			border-radius: $radius-full;
 
-			&--failed { background: $error-700; }
-			&--succeeded { background: $success-700; }
-			&--running { background: $primary-600; }
+			&--failed { background: $solid-error-700; }
+			&--succeeded { background: $solid-success-700; }
+			&--running { background: $solid-primary-600; }
 		}
 
 		&__text { display: flex; flex-direction: column; }

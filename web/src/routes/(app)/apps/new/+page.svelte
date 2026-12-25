@@ -374,8 +374,8 @@
 			align-items: flex-end;
 
 			.msg__bubble {
-				background: $primary-600;
-				color: $neutral-0;
+				background: $solid-primary-600;
+				color: $white;
 				border-radius: $radius-xl $radius-xl $radius-sm $radius-xl;
 			}
 		}

@@ -202,10 +202,10 @@
 			font-family: $font-mono;
 			font-size: $text-xs;
 			line-height: $leading-normal;
-			color: $neutral-100;
+			color: $ink-100;
 			white-space: pre-wrap;
 			word-break: break-word;
-			background: $neutral-900;
+			background: $ink-900;
 		}
 
 		&__work {

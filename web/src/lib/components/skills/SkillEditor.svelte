@@ -371,7 +371,7 @@
 
 
 			input[aria-invalid='true'] {
-				border-color: $error-600;
+				border-color: $solid-error-600;
 			}
 		}
 
@@ -425,7 +425,7 @@
 
 			&:has(input:checked) {
 				background: $primary-50;
-				border-color: $primary-600;
+				border-color: $solid-primary-600;
 			}
 
 			&:has(input:focus-visible) {

@@ -140,7 +140,7 @@
 		flex-direction: column;
 		flex: 1;
 		min-height: 16rem;
-		background: $neutral-900;
+		background: $ink-900;
 		overflow: hidden;
 
 		&__screen {
@@ -156,11 +156,11 @@
 			gap: $space-3;
 			padding: $space-2 $space-3;
 			font-size: $text-sm;
-			color: $neutral-100;
-			border-top: 1px solid $neutral-700;
+			color: $ink-100;
+			border-top: 1px solid $ink-700;
 
 			&--problem {
-				color: $error-100;
+				color: $ink-danger;
 			}
 		}
 	}

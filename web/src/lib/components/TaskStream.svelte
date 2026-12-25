@@ -162,7 +162,7 @@
 			max-height: 500px;
 			overflow-y: auto;
 			@include scrollbar-thin;
-			background: $neutral-900;
+			background: $ink-900;
 			padding: $space-4;
 			font-family: $font-mono;
 			font-size: $text-sm;
@@ -174,9 +174,9 @@
 			gap: $space-2;
 			margin: $space-2 0;
 			padding: $space-2;
-			border: 1px solid $neutral-700;
+			border: 1px solid $ink-700;
 			border-radius: $radius-md;
-			background: $neutral-800;
+			background: $ink-800;
 			color: $primary-300;
 		}
 
@@ -188,23 +188,23 @@
 		&__tool-input {
 			margin-top: $space-1;
 			font-size: $text-xs;
-			color: $neutral-400;
+			color: $ink-400;
 			overflow-x: auto;
 		}
 
 		&__result {
 			margin: $space-1 0;
 			padding: $space-2;
-			border: 1px solid $neutral-700;
+			border: 1px solid $ink-700;
 			border-radius: $radius-md;
-			background: $neutral-800;
-			color: $neutral-300;
+			background: $ink-800;
+			color: $ink-300;
 			font-size: $text-xs;
 			white-space: pre-wrap;
 
 			&--error {
-				border-color: $error-700;
-				background: rgba($error-600, 0.15);
+				border-color: $solid-error-700;
+				background: color-mix(in srgb, #{$error-500} 15%, transparent);
 				color: $error-500;
 			}
 		}
@@ -224,21 +224,21 @@
 		&__done {
 			margin-top: $space-3;
 			padding-top: $space-2;
-			border-top: 1px solid $neutral-700;
+			border-top: 1px solid $ink-700;
 			font-size: $text-xs;
-			color: $neutral-500;
+			color: $ink-500;
 		}
 
 		&__cursor {
 			display: inline-block;
 			width: 8px;
 			height: 16px;
-			background: $neutral-400;
+			background: $ink-400;
 			animation: pulse 1s ease-in-out infinite;
 		}
 
 		&__prose {
-			color: $neutral-100;
+			color: $ink-100;
 			font-family: $font-sans;
 			font-size: $text-sm;
 			line-height: 1.55;
@@ -252,7 +252,7 @@
 			:global(h2),
 			:global(h3) {
 				margin: $space-3 0 $space-2 0;
-				color: $neutral-50;
+				color: $ink-50;
 				font-weight: $font-semibold;
 				line-height: 1.3;
 			}
@@ -280,7 +280,7 @@
 			}
 
 			:global(strong) {
-				color: $neutral-0;
+				color: $white;
 				font-weight: $font-semibold;
 			}
 
@@ -291,8 +291,8 @@
 			:global(code) {
 				padding: 0 $space-1;
 				border-radius: $radius-sm;
-				background: $neutral-800;
-				color: $primary-200;
+				background: $ink-800;
+				color: $primary-300;
 				font-family: $font-mono;
 				font-size: 0.9em;
 			}
@@ -300,15 +300,15 @@
 			:global(pre) {
 				margin: $space-2 0;
 				padding: $space-2;
-				border: 1px solid $neutral-700;
+				border: 1px solid $ink-700;
 				border-radius: $radius-md;
-				background: $neutral-800;
+				background: $ink-800;
 				overflow-x: auto;
 
 				:global(code) {
 					padding: 0;
 					background: transparent;
-					color: $neutral-100;
+					color: $ink-100;
 					font-size: $text-xs;
 				}
 			}
@@ -318,15 +318,15 @@
 				text-decoration: underline;
 
 				&:hover {
-					color: $primary-200;
+					color: $primary-300;
 				}
 			}
 
 			:global(blockquote) {
 				margin: $space-2 0;
 				padding-left: $space-3;
-				border-left: 3px solid $neutral-600;
-				color: $neutral-300;
+				border-left: 3px solid $ink-600;
+				color: $ink-300;
 			}
 		}
 	}
